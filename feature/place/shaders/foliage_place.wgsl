@@ -1,4 +1,5 @@
 //!use helio_foliage_common
+//!use frame_hash
 //!use helio_foliage_ground
 // Foliage placement — stage 1 of `FoliagePlacePass`, on any ground (`contract::ground`),
 // in every band (`contract::bands`).
@@ -304,7 +305,7 @@ fn frame_point(frame: TileFrame, uv: vec2<f32>, h: f32) -> vec3<f32> {
 
 /// A lattice hash in `[0, 1)`.
 fn lattice(i: vec2<i32>, salt: u32) -> f32 {
-    return foliage_unit(foliage_hash(bitcast<u32>(i.x) * 73856093u ^ bitcast<u32>(i.y) * 19349663u ^ salt));
+    return frame_unit(frame_hash(bitcast<u32>(i.x) * 73856093u ^ bitcast<u32>(i.y) * 19349663u ^ salt));
 }
 
 /// Value noise in `[0, 1]` over the chart at the point `uv` of the tile at band `coord`

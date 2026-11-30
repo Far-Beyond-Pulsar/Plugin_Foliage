@@ -89,8 +89,8 @@ pub use components::FOLIAGE_WIND;
 pub use frame_data::FoliageTerrainViews;
 pub use pass::{FoliagePlacePass, INTERACTOR_BYTES, MAX_FOLIAGE_LAYERS, MAX_FOLIAGE_TYPES};
 pub use reference::{
-    chart_noise, flat_ground, foliage_hash, patch_weight, place_tile_reference, type_grows,
-    ReferenceCandidate, ReferenceGround, ReferencePlacement,
+    chart_noise, flat_ground, patch_weight, place_tile_reference, type_grows, ReferenceCandidate,
+    ReferenceGround, ReferencePlacement,
 };
 pub use residency::{RingUpdate, TileRing};
 pub use settings::{FoliageSettings, FOLIAGE};
