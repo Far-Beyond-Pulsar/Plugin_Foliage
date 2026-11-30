@@ -30,7 +30,7 @@ pub fn foliage_passes(
     view: helio_core::ViewDescription,
 ) -> FoliagePasses {
     let defaults = FoliageRange::default();
-    let place = FoliagePlacePass::new_with_portal_eyes(
+    let mut place = FoliagePlacePass::new_with_portal_eyes(
         device,
         settings.quality,
         stats,
@@ -54,6 +54,7 @@ pub fn foliage_passes(
         view,
     );
     draw.quality = settings.quality;
+    draw.lod_distance_scale = settings.lod_distance_scale;
     let mut occurrences = FoliageGBufferPass::new_portal_occurrences(
         device,
         Arc::clone(&place.blade_arena),
@@ -70,6 +71,9 @@ pub fn foliage_passes(
         },
     );
     occurrences.quality = settings.quality;
+    occurrences.lod_distance_scale = settings.lod_distance_scale;
+    place.density_scale = settings.density_scale;
+    place.lod_distance_scale = settings.lod_distance_scale;
     let mut boxes = draw.boxes_pass(device);
     boxes.expand_for(device, &occurrences);
     FoliagePasses {

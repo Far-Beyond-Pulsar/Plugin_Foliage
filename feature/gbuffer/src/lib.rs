@@ -464,6 +464,8 @@ pub struct FoliageGBufferPass {
     /// what `FoliagePlacePass` was configured with — the two independently apply the
     /// same scale, and a mismatch shears the switch.
     pub quality: FoliageQuality,
+    /// Times the quality's near LOD distances, as placement scales them.
+    pub lod_distance_scale: f32,
     /// Width of the band (metres) the near tufts switch from L0 to L1 across, a tuft at a
     /// time ([`lod_draws`]): wide enough that tufts change one by one, narrow enough
     /// that the doubled cull output inside it stays small.
@@ -780,6 +782,7 @@ impl FoliageGBufferPass {
             uploaded_generation: None,
             type_liveness: helio_pass_foliage_place::foliage_type_liveness(),
             quality: FoliageQuality::default(),
+            lod_distance_scale: 1.0,
             lod_fade_band: 4.0,
             interaction_strength: 1.0,
             occurrences,
@@ -1047,7 +1050,7 @@ impl RenderPass for FoliageGBufferPass {
             // Sanitised here so the shader does not have to repeat
             // `select_blade_lod`'s defensive branch on every vertex.
             lod_quality_scale: {
-                let scale = self.quality.lod_distance_scale();
+                let scale = self.quality.lod_distance_scale() * self.lod_distance_scale;
                 if scale.is_finite() && scale > 0.0 {
                     scale
                 } else {

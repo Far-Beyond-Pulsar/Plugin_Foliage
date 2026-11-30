@@ -29,6 +29,11 @@ pub struct FoliageSettings {
     /// tile rings, about the arena's memory again. 0: foliage shows only
     /// where the camera's rings reach.
     pub portal_eyes: u32,
+    /// Times the quality's density, 0.1 to 1: thins foliage without moving
+    /// its range or LOD distances.
+    pub density_scale: f32,
+    /// Times the quality's near LOD distances, 0.25 to 2.
+    pub lod_distance_scale: f32,
 }
 
 impl Default for FoliageSettings {
@@ -40,6 +45,8 @@ impl Default for FoliageSettings {
             quality: FoliageQuality::Medium,
             range: None,
             portal_eyes: 1,
+            density_scale: 1.0,
+            lod_distance_scale: 1.0,
         }
     }
 }
@@ -98,6 +105,22 @@ pub static FOLIAGE: Group = Group {
             0.0,
             "Blades a tuft averages, sizing the near band; 0: 10",
         ),
+        number(
+            "density_scale",
+            "Foliage Density Scale",
+            "Foliage",
+            (0.1, 1.0, 0.05),
+            1.0,
+            "Times the quality's density: thins foliage without shortening its range",
+        ),
+        number(
+            "lod_distance_scale",
+            "Foliage Detail Distance",
+            "Foliage",
+            (0.25, 2.0, 0.05),
+            1.0,
+            "Times the quality's distances at which foliage drops to simpler forms: farther \n             keeps full blades longer and costs more to draw",
+        ),
         integer(
             "portal_eyes",
             "Foliage Through Portals",
@@ -125,6 +148,8 @@ impl FoliageSettings {
             tufts_per_m2: settings.optional("tufts_per_m2").map(|n| n as f32),
             blades_per_tuft: settings.optional("blades_per_tuft").map(|n| n as f32),
             portal_eyes: settings.number("portal_eyes").clamp(0.0, 4.0) as u32,
+            density_scale: settings.number("density_scale") as f32,
+            lod_distance_scale: settings.number("lod_distance_scale") as f32,
         }
     }
 
@@ -167,6 +192,48 @@ mod tests {
                 is_default,
                 "{}",
                 option.value
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod scale_tests {
+    use super::*;
+    use helio_settings::{Kind, Value};
+
+    /// Changing any one setting changes what the passes are built with.
+    #[test]
+    fn every_setting_reaches_the_configuration() {
+        for setting in FOLIAGE.settings {
+            let other = match (setting.kind, &setting.default) {
+                (Kind::Toggle, Value::Bool(on)) => Value::Bool(!on),
+                (Kind::Number { min, max, .. }, Value::Number(n)) => {
+                    Value::Number(if *n == max { min } else { max })
+                }
+                (Kind::Integer { min, max }, Value::Number(n)) => {
+                    Value::Number(if *n == max as f64 {
+                        min as f64
+                    } else {
+                        max as f64
+                    })
+                }
+                (Kind::Choice(options), Value::Text(default)) => Value::Text(
+                    options
+                        .iter()
+                        .find(|option| option.value != default)
+                        .expect("another choice")
+                        .value
+                        .into(),
+                ),
+                _ => panic!("`{}`: a kind this test does not vary", setting.key),
+            };
+            let changed = FOLIAGE.resolve(|key| (key == setting.key).then(|| other.clone()));
+            assert_ne!(
+                FoliageSettings::from_settings(&changed),
+                FoliageSettings::default(),
+                "`{}` reaches nothing",
+                setting.key
             );
         }
     }
