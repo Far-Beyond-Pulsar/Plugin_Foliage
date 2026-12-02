@@ -79,7 +79,9 @@ pub const COMMON_MARKER: &str = "//!use helio_foliage_common";
 
 /// The records placement, the cull and the draw share (type, tile, frame, blade, bands)
 /// and the bands' functions, as a `helio-core` shader snippet. A shader including it
-/// declares `foliage_bands: FoliageBands` (a uniform).
+/// declares `foliage_bands: FoliageBands` (a uniform) and includes the frame's hash
+/// (`//!use frame_hash`, `helio_frame_api::sampling::HASH_SNIPPET`), which a tuft's
+/// blades are drawn from.
 pub const COMMON: &str = include_str!("shaders/foliage_common.wgsl");
 
 /// [`helio_core::shader::ShaderSnippet`] for [`COMMON`].

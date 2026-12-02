@@ -6,7 +6,8 @@
 // 128-byte table drift.
 //
 // A shader including this declares `foliage_bands: FoliageBands` (a uniform, the
-// pass's band table): the bands' functions below read it.
+// pass's band table): the bands' functions below read it. It also includes the
+// frame's hash (`//!use frame_hash`): a tuft's blades are drawn from it.
 
 /// Mirrors `GpuFoliageType` (Rust, 128 bytes). Every field a scalar — see the struct's
 /// doc in `contract/gpu_types.rs` (a `vec3` would shift every field after it).
@@ -237,18 +238,6 @@ fn foliage_blade_root(tile: FoliageTile, frame: TileFrame, blade: BladeInstance)
         + frame.up * (tile.bounds_center + foliage_blade_height(blade));
 }
 
-/// A 32-bit integer hash (PCG output permutation).
-fn foliage_hash(x: u32) -> u32 {
-    let state = x * 747796405u + 2891336453u;
-    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
-    return (word >> 22u) ^ word;
-}
-
-/// `hash` to `[0, 1)`: its top 24 bits.
-fn foliage_unit(hash: u32) -> f32 {
-    return f32(hash >> 8u) * (1.0 / 16777216.0);
-}
-
 // ── A tuft's blades (`crate::blade`): shared by placement and the draw ──────────
 
 const FOLIAGE_TAU: f32 = 6.283185307179586;
@@ -277,27 +266,27 @@ struct Blade {
 
 fn tuft_blade(ty: FoliageType, record: BladeInstance, j: u32, n: u32) -> Blade {
     let seed = record.packed_colour_seed >> 16u;
-    let h = foliage_hash(seed * 0x9e3779b1u + j * 0x85ebca6bu + 0x27d4eb2fu);
-    let h2 = foliage_hash(h ^ 0x165667b1u);
+    let h = frame_hash(seed * 0x9e3779b1u + j * 0x85ebca6bu + 0x27d4eb2fu);
+    let h2 = frame_hash(h ^ 0x165667b1u);
     let turn = f32((record.packed_scale_type >> 8u) & 0xffu) / 256.0;
     var b: Blade;
     // The first blade is the tuft's centre; the others spread over the rim.
-    b.rim = select(0.35 + 0.65 * foliage_unit(h), 0.0, j == 0u);
-    b.angle = FOLIAGE_TAU * (turn + (f32(j) + 0.35 * foliage_unit(h2)) / f32(max(n, 1u)));
+    b.rim = select(0.35 + 0.65 * frame_unit(h), 0.0, j == 0u);
+    b.angle = FOLIAGE_TAU * (turn + (f32(j) + 0.35 * frame_unit(h2)) / f32(max(n, 1u)));
     // Eight compass steps, the blades taking every third so up to eight point apart.
     b.compass = (u32(turn * 8.0) + j * 3u) % 8u;
-    b.fallen = foliage_unit(foliage_hash(h ^ 0x9e3779b9u)) < ty.fall_chance && j != 0u;
-    b.lean = mix(ty.lean_min, ty.lean_max, b.rim) * (0.75 + 0.5 * foliage_unit(h2 >> 3u));
-    b.curve = ty.curve * (0.6 + 0.8 * foliage_unit(h >> 5u));
+    b.fallen = frame_unit(frame_hash(h ^ 0x9e3779b9u)) < ty.fall_chance && j != 0u;
+    b.lean = mix(ty.lean_min, ty.lean_max, b.rim) * (0.75 + 0.5 * frame_unit(h2 >> 3u));
+    b.curve = ty.curve * (0.6 + 0.8 * frame_unit(h >> 5u));
     let tuft_height = mix(ty.height_min, ty.height_max, f32(record.packed_scale_type & 0xffu) / 255.0);
-    b.height = tuft_height * (1.0 - 0.35 * b.rim) * (0.75 + 0.5 * foliage_unit(h >> 11u));
+    b.height = tuft_height * (1.0 - 0.35 * b.rim) * (0.75 + 0.5 * frame_unit(h >> 11u));
     if b.fallen {
         b.lean = max(b.lean, 1.0) * 2.5;
         b.height = b.height * 0.6;
     }
-    b.width = mix(ty.width_min, ty.width_max, foliage_unit(h2 >> 7u));
-    b.tint = vec2<f32>(foliage_unit(h2 >> 13u), foliage_unit(h >> 17u));
-    b.seed = foliage_hash(h2) & 0xffffu;
+    b.width = mix(ty.width_min, ty.width_max, frame_unit(h2 >> 7u));
+    b.tint = vec2<f32>(frame_unit(h2 >> 13u), frame_unit(h >> 17u));
+    b.seed = frame_hash(h2) & 0xffffu;
     return b;
 }
 
