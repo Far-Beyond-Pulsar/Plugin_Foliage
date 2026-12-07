@@ -209,7 +209,7 @@ pub const FOLIAGE_COUNTER_COUNT: usize = 8;
 /// Default wind displacement extent used to dilate cull bounds, in metres.
 ///
 /// Foliage bounds must be dilated by however far wind can push a vertex, or blades blow
-/// outside their tile and get culled while still on screen — the failure Unreal papers
+/// outside their tile and get culled while still on screen — the failure other engines paper
 /// over with a manual bounds scale. This is a conservative global default until
 /// `wpo_extent` lands per type in `InstanceCullData` (plan §7.2, phase 4).
 pub const DEFAULT_WPO_EXTENT_METERS: f32 = 0.5;

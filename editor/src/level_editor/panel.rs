@@ -74,7 +74,7 @@ pub struct FoliageSetsPanel {
     /// Which set the rename box currently shows, so its text is replaced only
     /// when the selection moves (never while the user is typing).
     rename_for: Option<SetId>,
-    /// Filters the sets list by set or mesh name (Unreal's "Search Foliage").
+    /// Filters the sets list by set or mesh name (another engine's "Search Foliage").
     search_input: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
