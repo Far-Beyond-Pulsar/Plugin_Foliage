@@ -258,7 +258,9 @@ pub fn reference_candidate(
     let snap = |x: f32| {
         helio_foliage_api::packing::unpack_unorm16(helio_foliage_api::packing::pack_unorm16(x))
     };
-    let pick = [hash_to_unit(seed), hash_to_unit(seed.rotate_left(11))];
+    // `candidate_uv`: two independent draws (a rotation of the same word would tie
+    // v to the low bits of u).
+    let pick = [hash_to_unit(seed), hash_to_unit(foliage_hash(seed ^ 0x68bc_21eb))];
     let cubes = cube_cells(types, band.tile_size);
     let mut candidate = ReferenceCandidate {
         index,

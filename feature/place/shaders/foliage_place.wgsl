@@ -282,7 +282,10 @@ fn candidate_cell(candidate: u32, band: FoliageBand) -> vec2<u32> {
 fn candidate_uv(candidate: u32, seed: u32, cubes: vec2<u32>, band: FoliageBand) -> vec2<f32> {
     let grid = max(band.candidate_grid, 1u);
     let cell = candidate_cell(candidate, band);
-    let pick = vec2<f32>(hash_to_unit(seed), hash_to_unit(rotl(seed, 11u)));
+    // Two independent draws: a rotation of the same word would tie v to the low
+    // bits of u (v = frac(2048 u)), so the spots a cell's seeds give would not be
+    // spread over the cell in two dimensions.
+    let pick = vec2<f32>(hash_to_unit(seed), hash_to_unit(foliage_hash(seed ^ 0x68bc21ebu)));
     if cubes.x > 0u {
         let ku = owned_cube(cell.x, grid, cubes.x, pick.x);
         let kv = owned_cube(cell.y, grid, cubes.y, pick.y);
