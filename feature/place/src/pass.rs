@@ -562,7 +562,11 @@ impl FoliagePlacePass {
         });
 
         // ── Pipelines ──────────────────────────────────────────────────────────
-        let snippets = [crate::COMMON_SNIPPET, crate::GROUND_SNIPPET];
+        let snippets = [
+            crate::COMMON_SNIPPET,
+            helio_frame_api::sampling::HASH_SNIPPET,
+            crate::GROUND_SNIPPET,
+        ];
         let place_shader = helio_core::shader::module_with(
             device,
             "Foliage Place Shader",
@@ -575,6 +579,7 @@ impl FoliagePlacePass {
             helio_core::include_wgsl!("../shaders/foliage_cull.wgsl"),
             &[
                 crate::COMMON_SNIPPET,
+                helio_frame_api::sampling::HASH_SNIPPET,
                 crate::GROUND_SNIPPET,
                 helio_portal_api::PORTAL_CHAIN_SNIPPET,
             ],

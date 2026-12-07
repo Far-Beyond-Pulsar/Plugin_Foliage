@@ -24,6 +24,7 @@ use crate::{
 };
 
 use crate::uniforms::PlaceUniforms;
+use helio_frame_api::sampling::hash;
 
 /// One candidate, before the accept/reject decision is applied.
 ///
@@ -153,15 +154,8 @@ pub fn candidate_cell(candidate: u32, band: &GpuFoliageBand, cluster_edge: u32) 
     ]
 }
 
-/// The PCG output permutation (`foliage_hash`).
-pub fn foliage_hash(x: u32) -> u32 {
-    let state = x.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
-    let word = ((state >> ((state >> 28) + 4)) ^ state).wrapping_mul(277_803_737);
-    (word >> 22) ^ word
-}
-
 fn lattice(i: [i32; 2], salt: u32) -> f32 {
-    hash_to_unit(foliage_hash(
+    hash_to_unit(hash(
         (i[0] as u32).wrapping_mul(73_856_093) ^ (i[1] as u32).wrapping_mul(19_349_663) ^ salt,
     ))
 }

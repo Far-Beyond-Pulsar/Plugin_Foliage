@@ -3,6 +3,7 @@
 //!use helio_prelude
 //!use helio_foliage_wind
 //!use helio_foliage_common
+//!use frame_hash
 //!use portal_chain
 
 // Foliage G-buffer rasterisation — tufts of blades, smooth or blocky, at four LODs.
@@ -626,7 +627,7 @@ fn foliage_instance(lod: u32, region_base: u32, index: u32, eye: vec3<f32>) -> I
     if lod <= 1u {
         let boundary = out.ty.lod0 * globals.lod_quality_scale;
         let f = smoothstep(boundary - globals.lod_fade_band, boundary, d);
-        let t = foliage_unit(foliage_hash((out.record.packed_colour_seed >> 16u) ^ 0x6c8e9cf5u));
+        let t = frame_unit(frame_hash((out.record.packed_colour_seed >> 16u) ^ 0x6c8e9cf5u));
         out.drawn = out.drawn && ((lod == 0u) == (t < 1.0 - f));
     }
     return out;
