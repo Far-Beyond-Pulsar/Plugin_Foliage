@@ -29,6 +29,16 @@ const FRAME_BYTES: u64 = std::mem::size_of::<GpuTileFrame>() as u64;
 /// How far over the eye's height along a tile's up a ground query starts, and how far
 /// under it it ends: ground within this band of the eye's height is found, which a reach
 /// of a few hundred metres never leaves outside cliffs that tall.
+/// The snippets `foliage_place.wgsl` is compiled with (the pass and the
+/// shader validation test share this list, so they cannot drift).
+pub const PLACE_SNIPPETS: [helio_core::shader::ShaderSnippet; 2] =
+    [crate::COMMON_SNIPPET, crate::GROUND_SNIPPET];
+/// The snippets `foliage_cull.wgsl` is compiled with.
+pub const CULL_SNIPPETS: [helio_core::shader::ShaderSnippet; 3] = [
+    crate::COMMON_SNIPPET,
+    crate::GROUND_SNIPPET,
+    helio_portal_api::PORTAL_CHAIN_SNIPPET,
+];
 const SEARCH_ABOVE_METRES: f32 = 256.0;
 const SEARCH_BELOW_METRES: f32 = 512.0;
 
@@ -182,9 +192,10 @@ pub struct FoliagePlacePass {
     ground_args: Arc<wgpu::Buffer>,
     /// The ground: its tiling, and who answers its queries.
     ground: Arc<GroundLink>,
-    /// The ground a terrain offered ([`Self::set_ground`]), grown on while it is
-    /// present (`GroundGeometry::present`); the built-in one meanwhile.
-    offered: Option<Arc<GroundLink>>,
+    /// The grounds terrains offered ([`Self::set_grounds`]), in offer order: the
+    /// first present one (`GroundGeometry::present`) is grown on; the built-in one
+    /// while none is.
+    offered: Vec<Arc<GroundLink>>,
     built_in: Arc<GroundLink>,
     /// The renderer's world origin the frames were written for.
     world_origin: Option<DVec3>,
@@ -562,22 +573,17 @@ impl FoliagePlacePass {
         });
 
         // ── Pipelines ──────────────────────────────────────────────────────────
-        let snippets = [crate::COMMON_SNIPPET, crate::GROUND_SNIPPET];
         let place_shader = helio_core::shader::module_with(
             device,
             "Foliage Place Shader",
             helio_core::include_wgsl!("../shaders/foliage_place.wgsl"),
-            &snippets,
+            &PLACE_SNIPPETS,
         );
         let cull_shader = helio_core::shader::module_with(
             device,
             "Foliage Cull Shader",
             helio_core::include_wgsl!("../shaders/foliage_cull.wgsl"),
-            &[
-                crate::COMMON_SNIPPET,
-                crate::GROUND_SNIPPET,
-                helio_portal_api::PORTAL_CHAIN_SNIPPET,
-            ],
+            &CULL_SNIPPETS,
         );
         let gather_shader = helio_core::shader::module_with(
             device,
@@ -848,7 +854,7 @@ impl FoliagePlacePass {
             hits,
             ground_args,
             ground: built_in.clone(),
-            offered: None,
+            offered: Vec::new(),
             built_in,
             world_origin: None,
             batch: 0,
@@ -919,11 +925,13 @@ impl FoliagePlacePass {
         }
     }
 
-    /// Grow on `ground` from now on (`contract::ground`): its chart tiles the bands, and
-    /// its answers place the tufts. Every resident tile is placed again.
-    pub fn set_ground(&mut self, ground: Arc<GroundLink>) {
-        self.offered = Some(ground.clone());
-        self.grow_on(ground);
+    /// The grounds offered (`contract::ground`), in order: from the next frame the
+    /// first present one is grown on (its chart tiles the bands, its answers place the
+    /// tufts), the built-in one while none is. A voxel terrain and a terrain mesh in one
+    /// level: the first offered that holds content wins.
+    pub fn set_grounds(&mut self, grounds: Vec<Arc<GroundLink>>) {
+        self.offered = grounds;
+        self.follow_present_ground();
     }
 
     /// Grow on `ground` (the active one) from now on: every resident tile is
@@ -936,12 +944,14 @@ impl FoliagePlacePass {
         self.asked.clear();
     }
 
-    /// The offered ground while it is present, else the built-in one.
+    /// The first offered ground that is present, else the built-in one.
     fn follow_present_ground(&mut self) {
-        let want = match &self.offered {
-            Some(offered) if offered.geometry().present() => offered.clone(),
-            _ => self.built_in.clone(),
-        };
+        let want = self
+            .offered
+            .iter()
+            .find(|offered| offered.geometry().present())
+            .unwrap_or(&self.built_in)
+            .clone();
         if !Arc::ptr_eq(&want, &self.ground) {
             self.grow_on(want);
         }

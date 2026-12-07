@@ -2,19 +2,15 @@
 //! with: placement, the culls (the frame's and the portal chains'), and the
 //! G-buffer draw and boxes (both draws).
 
-use helio_pass_foliage_place::{COMMON_SNIPPET, GROUND_SNIPPET, WIND_SNIPPET};
-use helio_portal_api::PORTAL_CHAIN_SNIPPET;
+use helio_pass_foliage_place::{CULL_SNIPPETS, PLACE_SNIPPETS};
 
+/// Each module with the snippet list its pass compiles it with (the passes'
+/// own constants, so a snippet a pass adds is validated here too).
 #[test]
 fn the_foliage_shaders_validate() {
-    let place = [COMMON_SNIPPET, GROUND_SNIPPET];
-    let cull = [COMMON_SNIPPET, GROUND_SNIPPET, PORTAL_CHAIN_SNIPPET];
-    let draw = [
-        WIND_SNIPPET,
-        COMMON_SNIPPET,
-        helio_frame_api::gbuffer::OUTPUT_SNIPPET,
-        PORTAL_CHAIN_SNIPPET,
-    ];
+    let place = PLACE_SNIPPETS;
+    let cull = CULL_SNIPPETS;
+    let draw = helio_pass_foliage_gbuffer::SHADER_SNIPPETS;
     for (name, text, snippets) in [
         (
             "foliage_place.wgsl",
@@ -25,6 +21,11 @@ fn the_foliage_shaders_validate() {
             "foliage_cull.wgsl",
             include_str!("../../place/shaders/foliage_cull.wgsl"),
             &cull[..],
+        ),
+        (
+            "foliage_interactors.wgsl",
+            include_str!("../../place/shaders/foliage_interactors.wgsl"),
+            &[][..],
         ),
         (
             "foliage_gbuffer.wgsl",

@@ -115,15 +115,16 @@ impl Feature for FoliageFeature {
             helio_core::graph::type_name_of::<FoliageGBufferPass>(),
             helio_core::graph::type_name_of::<FoliageBoxesPass>(),
         ]);
-        // Foliage grows on the first ground a terrain offered while the graph
-        // was built (the voxel terrain's, say); with none, on its built-in one.
+        // Foliage grows on the first present ground a terrain offered while
+        // the graph was built (the voxel terrain's, a terrain mesh's); with
+        // none, on its built-in one.
         registrar.finish(Arc::new(|env, graph| {
-            let ground = env
+            let grounds = env
                 .shared_existing::<OfferedGrounds>()
-                .and_then(|offered| offered.0.first().cloned());
-            if let (Some(ground), Some(place)) = (ground, graph.find_pass_mut::<FoliagePlacePass>())
-            {
-                place.set_ground(ground);
+                .map(|offered| offered.0.clone())
+                .unwrap_or_default();
+            if let Some(place) = graph.find_pass_mut::<FoliagePlacePass>() {
+                place.set_grounds(grounds);
             }
             Ok(())
         }));

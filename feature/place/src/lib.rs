@@ -87,7 +87,10 @@ pub use components::FOLIAGE_LAYERS;
 pub use components::FOLIAGE_TYPES;
 pub use components::FOLIAGE_WIND;
 pub use frame_data::FoliageTerrainViews;
-pub use pass::{FoliagePlacePass, INTERACTOR_BYTES, MAX_FOLIAGE_LAYERS, MAX_FOLIAGE_TYPES};
+pub use pass::{
+    FoliagePlacePass, CULL_SNIPPETS, INTERACTOR_BYTES, MAX_FOLIAGE_LAYERS, MAX_FOLIAGE_TYPES,
+    PLACE_SNIPPETS,
+};
 pub use reference::{
     chart_noise, flat_ground, foliage_hash, patch_weight, place_tile_reference, type_grows,
     ReferenceCandidate, ReferenceGround, ReferencePlacement,
