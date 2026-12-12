@@ -21,10 +21,19 @@
 //! This crate registers nothing itself: the plugin's root crate
 //! (`foliage_plugin`) submits every registration above, in one place.
 
+pub mod canopy;
 pub mod foliage;
+pub mod stored;
+pub mod stored_host;
+pub mod stored_level;
+pub mod stored_instances;
+pub mod stored_pick;
 pub mod wind;
 
 pub use foliage::*;
+pub use stored::{StoredFoliageComponent, StoredLayerKey, STORED_FOLIAGE_ASSET_KIND, STORED_FOLIAGE_CLASS_NAME};
+pub use stored_instances::STORED_SUB_OBJECTS;
+pub use stored_pick::{StoredPickGrid, stored_hit, stored_local_bounds, stored_pick_shape};
 pub use wind::*;
 
 use pulsar_scenedb::gpu::{GpuMirrorHandle, SceneGpuStore};
@@ -168,6 +177,8 @@ derived_row!(
 /// Registers the foliage and wind source rows (the scene rows' columns).
 pub fn register_columns(store: &mut SceneGpuStore, device: &std::sync::Arc<wgpu::Device>) {
     FoliageSourceRow::register_gpu_columns_growable(store, 8, device);
+    // A stored layer's packed plants and cells, uploaded once per file (content-interned).
+    stored::StoredFoliageComponent::register_gpu_columns_growable(store, 8, device);
     GlobalWindSourceRow::register_gpu_columns_growable(store, 2, device);
 }
 

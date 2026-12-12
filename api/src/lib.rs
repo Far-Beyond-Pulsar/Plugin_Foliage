@@ -41,6 +41,8 @@ pub mod packing;
 pub mod placement;
 pub mod quality;
 pub mod stats;
+pub mod stored;
+pub mod stored_cull;
 
 pub use bands::*;
 pub use gpu_types::*;
@@ -48,6 +50,8 @@ pub use ground::*;
 pub use packing::*;
 pub use placement::*;
 pub use quality::*;
+pub use stored::*;
+pub use stored_cull::*;
 
 pub mod components;
 #[cfg(feature = "host-rows")]
@@ -85,6 +89,19 @@ pub const COMMON: &str = include_str!("shaders/foliage_common.wgsl");
 /// [`helio_core::shader::ShaderSnippet`] for [`COMMON`].
 pub const COMMON_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!(COMMON_MARKER, "shaders/foliage_common.wgsl");
+
+/// Marker opting a shader into [`VISIBILITY_SNIPPET`].
+pub const VISIBILITY_MARKER: &str = "//!use helio_foliage_visibility";
+/// The frustum planes, sphere test and Hi-Z occlusion test that the streamed placement cull and
+/// the stored foliage cull share (what the including shader declares is in the file's header).
+pub const VISIBILITY_SNIPPET: helio_core::shader::ShaderSnippet =
+    helio_core::wgsl_snippet!(VISIBILITY_MARKER, "shaders/foliage_visibility.wgsl");
+
+/// Marker opting a shader into [`STORED_SNIPPET`].
+pub const STORED_MARKER: &str = "//!use helio_foliage_stored";
+/// A stored plant's record and cell and how they decode (`stored`).
+pub const STORED_SNIPPET: helio_core::shader::ShaderSnippet =
+    helio_core::wgsl_snippet!(STORED_MARKER, "shaders/stored_instance.wgsl");
 
 /// Marker opting a shader into [`GROUND_SNIPPET`].
 pub const GROUND_MARKER: &str = "//!use helio_foliage_ground";

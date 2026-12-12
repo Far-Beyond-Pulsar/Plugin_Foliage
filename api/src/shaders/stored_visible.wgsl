@@ -1,0 +1,103 @@
+// What the stored foliage cull lists (`helio_foliage_api::StoredVisible`,
+// `StoredCounters`, `StoredTypeGpu`) and the atlas key of each type
+// (`StoredTypeAtlas`), for the cull that writes them and the drawers that read
+// them.
+
+// `helio_foliage_api::StoredTypeGpu` (16 bytes): one type of plant.
+struct StoredType {
+    radius: f32,
+    height: f32,
+    asset_slot: u32,
+    flags: u32,
+}
+
+// `helio_foliage_api::StoredVisible` (16 bytes): a plant that survived the cull.
+struct StoredVisible {
+    // The plant's index in the instances pool.
+    instance: u32,
+    // Its cell's index in the cells pool.
+    cell: u32,
+    // The layer: the component's row.
+    layer: u32,
+    // `kind | class << 16`.
+    kind_class: u32,
+}
+
+// `helio_foliage_api::StoredTypeAtlas` (16 bytes): the key of the impostor
+// atlas a type's mesh was baked to, low word first (`impostor_ready`'s key);
+// all zero: the type has none yet.
+struct StoredTypeAtlas {
+    key: vec4<u32>,
+}
+
+// `helio_foliage_api::CLASS_NEAR`, `CLASS_FAR` and `CLASS_CLASSIC`.
+const CLASS_NEAR: u32 = 1u;
+const CLASS_FAR: u32 = 2u;
+const CLASS_CLASSIC: u32 = 4u;
+
+// `kind_class`'s depth bin and size octave (`helio_foliage_api::DEPTH_BIN_SHIFT`,
+// `SIZE_SHIFT`, `DEPTH_BINS`, `DEPTH_BIN_FIRST_METRES`, `DEPTH_BIN_LOG2`, `depth_bin_of_distance`,
+// `size_octave`).
+const STORED_DEPTH_BIN_SHIFT: u32 = 20u;
+const STORED_SIZE_SHIFT: u32 = 26u;
+const STORED_DEPTH_BINS: u32 = 64u;
+const STORED_DEPTH_BIN_FIRST_METRES: f32 = 8.0;
+const STORED_DEPTH_BIN_LOG2: f32 = 0.2;
+
+fn stored_depth_bin_of(away: f32) -> u32 {
+    return u32(clamp(floor(log2(max(away, 1e-3) / STORED_DEPTH_BIN_FIRST_METRES) / STORED_DEPTH_BIN_LOG2 + 1.0), 0.0, f32(STORED_DEPTH_BINS - 1u)));
+}
+
+fn stored_size_octave(pixels: f32) -> u32 {
+    return u32(clamp(floor(log2(max(pixels, 1.0))), 0.0, 15.0));
+}
+
+// Thinning by size (the size schedule of the far field's own references: a plant narrower than `thin_pixels`
+// is kept in proportion to its area, the kept ones drawn that much wider). The cull decides it, so a thinned
+// plant is never listed; the expansion reads the same share to widen the survivors. Never fewer than a
+// four-thousandth are kept (only a guard against a zero share: the reference has no cap).
+const STORED_SIZE_SHARE_MIN: f32 = 0.0002441;
+
+// The share of a size octave kept: its middle width over `thin_pixels`, squared. 1: every plant (also off, 0).
+fn stored_size_share(octave: u32, thin_pixels: f32) -> f32 {
+    if thin_pixels <= 0.0 {
+        return 1.0;
+    }
+    let ratio = exp2(f32(octave) + 0.5) / thin_pixels;
+    return clamp(ratio * ratio, STORED_SIZE_SHARE_MIN, 1.0);
+}
+
+// A plant's rank in 0..65535: a hash of its index, so the same plants are thinned every frame and a plant
+// kept at some share is kept at every larger one.
+fn stored_rank(instance: u32) -> u32 {
+    var h = instance * 747796405u + 2891336453u;
+    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+    return ((h >> 22u) ^ h) & 0xffffu;
+}
+
+fn stored_depth_bin(v: StoredVisible) -> u32 {
+    return (v.kind_class >> STORED_DEPTH_BIN_SHIFT) & (STORED_DEPTH_BINS - 1u);
+}
+
+fn stored_octave(v: StoredVisible) -> u32 {
+    return (v.kind_class >> STORED_SIZE_SHIFT) & 0xfu;
+}
+
+// The counters' words (`helio_foliage_api::StoredCounters`).
+const C_VISIBLE: u32 = 0u;
+const C_OVERFLOW: u32 = 1u;
+const C_CELLS: u32 = 2u;
+const C_CELLS_TESTED: u32 = 3u;
+const C_TESTED: u32 = 4u;
+const C_NEAR: u32 = 5u;
+const C_FAR: u32 = 6u;
+const C_POINTS: u32 = 7u;
+
+// `helio_foliage_api::StoredTypeGeometry` (16 bytes): the key of a type's
+// geometry in the meshes' `owned_geometry` rows, low word first; zero: none.
+struct StoredTypeGeometry {
+    key: vec4<u32>,
+}
+
+// `helio_foliage_api::LAYER_VIRTUAL_GEOMETRY`: a bit of a layer's flags.
+const LAYER_VIRTUAL_GEOMETRY: u32 = 1u;
