@@ -12,6 +12,9 @@ gpu = []
 [dependencies]
 # The layers' buffer, declared untraced geometry.
 helio-foliage-api = { workspace = true }
+helio-mesh-api = { workspace = true }
+# Whether rays shadow the sun's surfaces (`ShadowSettings::sun_mode`), which decides where stored plants cast.
+helio-light-api = { workspace = true }
 helio-frame-api = { workspace = true }
 helio-feature-api = { workspace = true }
 helio-core         = { workspace = true }

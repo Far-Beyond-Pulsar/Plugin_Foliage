@@ -28,12 +28,15 @@ foliage_editor = { workspace = true, optional = true }
 # The engine seams the plugin registers into.
 engine_backend = { path = "../../../crates/core/engine_backend", default-features = false, features = ["render"] }
 pulsar_world_registry = { workspace = true }
+helio_component = { workspace = true }
 pulsar_settings = { workspace = true }
 helio-pass-foliage-place = { workspace = true }
 # The editor's extension points.
 ui_level_editor = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The viewport pick test (`tests/layer_pick.rs`): a stored layer to click.
+helio-foliage-api = { workspace = true }
 pulsar_scenedb = { workspace = true }
 # The row join suite (`tests/scene_rows.rs`): the engine's join harness.
 helio = { workspace = true }

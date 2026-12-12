@@ -6,7 +6,11 @@ use std::sync::Arc;
 
 use helio_feature_api::{missing, pass_node, Feature, FeatureRegistrar};
 use helio_frame_api::{FrameNode, Phase};
-use helio_pass_foliage_place::{FoliagePlacePass, FoliageRange, FoliageSettings, OfferedGrounds};
+use helio_pass_foliage_place::{
+    FoliagePlacePass, FoliageRange, FoliageSettings, OfferedGrounds, StoredCullPass, StoredExpandPass,
+    DEFAULT_INSTANCE_CAPACITY,
+};
+use helio_pass_foliage_place::StoredVgPass;
 
 use crate::{FoliageBoxesPass, FoliageGBufferPass, OccurrenceInputs};
 
@@ -55,6 +59,7 @@ pub fn foliage_passes(
     );
     draw.quality = settings.quality;
     draw.lod_distance_scale = settings.lod_distance_scale;
+    draw.blade_transmission = settings.blade_transmission;
     let mut occurrences = FoliageGBufferPass::new_portal_occurrences(
         device,
         Arc::clone(&place.blade_arena),
@@ -72,6 +77,7 @@ pub fn foliage_passes(
     );
     occurrences.quality = settings.quality;
     occurrences.lod_distance_scale = settings.lod_distance_scale;
+    occurrences.blade_transmission = settings.blade_transmission;
     place.density_scale = settings.density_scale;
     place.lod_distance_scale = settings.lod_distance_scale;
     let mut boxes = draw.boxes_pass(device);
@@ -86,6 +92,12 @@ pub fn foliage_passes(
 
 /// What the placement node made for the nodes after it: the boxes expansion
 /// and the G-buffer draws, which share its buffers, each taken by its own node.
+/// The stored plants' virtual-geometry run gate, shared by the cull (which
+/// sends plants classic while the run's pipelines compile) and the pass that
+/// opens it.
+#[derive(Default)]
+struct StoredVgGate(helio_mesh_api::VgRunGate);
+
 #[derive(Default)]
 struct PendingFoliage {
     boxes: Option<FoliageBoxesPass>,
@@ -106,6 +118,12 @@ impl Feature for FoliageFeature {
         registrar.consumes(helio_foliage_api::FOLIAGE_WIND);
         registrar.consumes(helio_foliage_api::FOLIAGE_LAYERS);
         registrar.consumes(helio_foliage_api::FOLIAGE_INTERACTORS);
+        registrar.consumes(helio_foliage_api::STORED_INSTANCES);
+        registrar.consumes(helio_foliage_api::STORED_CELLS);
+        registrar.consumes(helio_foliage_api::STORED_TYPES);
+        registrar.consumes(helio_foliage_api::STORED_TYPE_ATLAS);
+        registrar.consumes(helio_foliage_api::STORED_LAYER_ROWS);
+        registrar.consumes(helio_mesh_api::IMPOSTOR_READY);
         // Blades and tufts are placed on the GPU from the layers: no
         // acceleration structure holds them.
         registrar.untraced_geometry(helio_foliage_api::FOLIAGE_LAYERS.name());
@@ -163,6 +181,192 @@ impl Feature for FoliageFeature {
                 },
             )
             .before_phase(Phase::GBuffer, 0),
+        );
+
+        registrar.node(
+            pass_node(
+                "foliage_stored_cull",
+                "Foliage: Cull Stored Plants",
+                CATEGORY,
+                "Culls the level's stored foliage layers (cells, then plants) against the view and the                  depth pyramid and lists the survivors, near or far by the impostor switch, for the                  passes that draw them.",
+                |build| {
+                    let enabled = build
+                        .env
+                        .setting::<FoliageSettings>()
+                        .is_none_or(|settings| settings.enabled);
+                    if !enabled {
+                        return Ok(());
+                    }
+                    let switch = build
+                        .env
+                        .setting::<helio_mesh_api::ImpostorSwitch>()
+                        .copied()
+                        .unwrap_or_default();
+                    let occlusion = build.env.setting::<FoliageSettings>().is_some_and(|settings| settings.stored_occlusion);
+                    build.graph.add_pass(Box::new(
+                        StoredCullPass::new(build.env.device, switch, 0.0).with_occlusion(occlusion).with_thin_pixels(
+                            build.env.setting::<FoliageSettings>().map_or(0.0, |settings| settings.stored_thin_pixels as f32),
+                        )
+                        .with_point_pixels(
+                            build.env.setting::<FoliageSettings>().map_or(0.0, |settings| settings.far_point_pixels as f32),
+                        )
+                        .with_clade_budget(
+                            build.env.setting::<FoliageSettings>().map_or(0, |settings| settings.clade_max_placements),
+                        )
+                        .with_vg_gate(build.env.shared(StoredVgGate::default).0.clone()),
+                    ));
+                    Ok(())
+                },
+            )
+            .before_phase(Phase::GBuffer, 1),
+        );
+
+        registrar.node(
+            pass_node(
+                "foliage_stored_expand",
+                "Foliage: Stored Plants As Impostors",
+                CATEGORY,
+                "Turns the stored plants the cull listed as far into impostor instances, a run a \
+                 baked atlas, and offers them to the mesh impostor drawer, which draws them with \
+                 the atlases it holds. A plant whose atlas is not resident draws nothing here.",
+                |build| {
+                    let settings = build.env.setting::<FoliageSettings>().copied().unwrap_or_default();
+                    if !settings.enabled {
+                        return Ok(());
+                    }
+                    let pass = StoredExpandPass::new(build.env.device, DEFAULT_INSTANCE_CAPACITY)
+                        .with_budget(settings.impostor_row_budget_mb, settings.thin_distant_impostors)
+                        .with_thin_pixels(settings.stored_thin_pixels as f32)
+                        .with_bands(settings.impostor_depth_bands, settings.impostor_row_shrink_frames)
+                        .with_stats(build.env.stats);
+                    let sources = build.env.shared(helio_mesh_api::ImpostorSources::default).clone();
+                    let pass = pass.with_far_quads(sources.clone());
+                    sources.offer("foliage.stored", pass.source());
+                    // The same plants cast the sun's shadows: traced per pixel by the impostor feature's tracer
+                    // (each plant's atlas along the ray to the sun), drawn into the sun's static faces, or
+                    // both where rays shadow the surfaces and the faces serve only fog, flare and
+                    // transparency (`stored_sun_shadows`): no surface counts a plant twice.
+                    let shadows = build.env.setting::<helio_light_api::ShadowSettings>().copied().unwrap_or_default();
+                    let surfaces_traced = shadows.sun_mode.traces(build.env.device)
+                        && helio_frame_api::view::view_of(build.env).is_primary();
+                    let casts = helio_pass_foliage_place::stored_sun_shadows(&settings, surfaces_traced);
+                    let proxies = build.env.shared(helio_mesh_api::ShadowProxies::default).clone();
+                    if casts.traced {
+                        proxies.offer_traced(
+                            "foliage.stored",
+                            pass.traced_source(settings.stored_traced_casters_k.saturating_mul(1024)),
+                        );
+                    }
+                    if casts.faces {
+                        pass.shadow_source()
+                            .set_row_limit(helio_pass_foliage_place::rows_in(settings.stored_shadow_row_budget_mb));
+                        proxies.offer_source("foliage.stored", pass.shadow_source());
+                    }
+                    build.graph.add_pass(Box::new(pass));
+                    Ok(())
+                },
+            )
+            .before_phase(Phase::GBuffer, 2),
+        );
+
+        registrar.node(
+            pass_node(
+                "foliage_stored_near",
+                "Foliage: Stored Plants As Geometry",
+                CATEGORY,
+                "Turns the stored plants the cull listed as near into instances of the meshes' classic G-buffer \
+                 drawer (real geometry from the plants' records, a counting sort into one draw a mesh section), \
+                 which dissolves them into the impostors over the impostor switch's band. A plant whose mesh the \
+                 meshes' host does not hold yet stays an impostor.",
+                |build| {
+                    let settings = build.env.setting::<FoliageSettings>().copied().unwrap_or_default();
+                    if !settings.enabled || !settings.near_geometry {
+                        return Ok(());
+                    }
+                    let Some(link) = build.env.setting::<helio_mesh_api::OwnedGeometryLink>().cloned() else {
+                        return Ok(());
+                    };
+                    let pass = helio_pass_foliage_place::StoredNearPass::new(
+                        build.env.device,
+                        link,
+                        settings.near_max_plants,
+                        settings.near_hashed_alpha,
+                        settings.near_ground_conform,
+                    );
+                    build.env.shared(helio_mesh_api::ClassicSources::default).offer("foliage.stored.near", pass.source());
+                    build.graph.add_pass(Box::new(pass));
+                    Ok(())
+                },
+            )
+            .before_phase(Phase::GBuffer, 4),
+        );
+
+        registrar.node(
+            pass_node(
+                "foliage_stored_vg",
+                "Foliage: Stored Plants With Virtual Geometry",
+                CATEGORY,
+                "Turns the stored plants the cull listed as near into virtual-geometry instances for the meshes' \
+                 foliage virtual-geometry run. A member only while some stored layer asked for virtual geometry \
+                 (off by default): with none, nothing of it, or of the run, is scheduled.",
+                |build| {
+                    let enabled = build
+                        .env
+                        .setting::<FoliageSettings>()
+                        .is_none_or(|settings| settings.enabled);
+                    if !enabled {
+                        return Ok(());
+                    }
+                    // The run's passes follow the gate this pass opens while it is a member.
+                    let gate = build.env.shared(StoredVgGate::default).0.clone();
+                    build
+                        .env
+                        .shared(helio_mesh_api::VgRunOffers::default)
+                        .offer("foliage.stored", gate.clone());
+                    build.graph.add_pass(Box::new(StoredVgPass::new(build.env.device, gate).with_stats(build.env.stats)));
+                    Ok(())
+                },
+            )
+            .before_phase(Phase::GBuffer, 3),
+        );
+
+        registrar.node(
+            pass_node(
+                "foliage_stored_points",
+                "Foliage: Stored Far Points",
+                CATEGORY,
+                "Rasterises the stored plants the cull handed over as points (a far plant under the handover size) by compute from their atlas's mean look, nearest sample per pixel, for the resolve that writes them into the G-buffer. A member only while `foliage.far_point_pixels` is above 0.",
+                |build| {
+                    let settings = build.env.setting::<FoliageSettings>().copied().unwrap_or_default();
+                    if !settings.enabled || settings.far_point_pixels == 0 {
+                        return Ok(());
+                    }
+                    build.graph.add_pass(Box::new(helio_pass_foliage_place::StoredPointsPass::new(build.env.device)));
+                    Ok(())
+                },
+            )
+            .before_phase(Phase::GBuffer, 4),
+        );
+
+        registrar.node(
+            pass_node(
+                "foliage_stored_points_resolve",
+                "Foliage: Draw Stored Far Points",
+                CATEGORY,
+                "Writes each pixel's far point into the G-buffer (colour, normal, roughness, depth), so the lighting shadows and lights it like geometry. Needs Foliage: Stored Far Points before it.",
+                |build| {
+                    let settings = build.env.setting::<FoliageSettings>().copied().unwrap_or_default();
+                    if !settings.enabled || settings.far_point_pixels == 0 {
+                        return Ok(());
+                    }
+                    build.graph.add_pass(Box::new(crate::StoredPointsResolvePass::new(
+                        build.env.device,
+                        helio_frame_api::view::view_of(build.env),
+                    )));
+                    Ok(())
+                },
+            )
+            .drawer(Phase::GBuffer, 21),
         );
 
         registrar.node(
