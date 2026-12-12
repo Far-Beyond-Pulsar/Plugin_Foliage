@@ -13,6 +13,7 @@ default = ["gpu"]
 gpu = []
 
 [dependencies]
+engine_fs = { workspace = true }
 engine_class_derive = { workspace = true }
 pulsar_reflection = { workspace = true }
 pulsar_scenedb = { workspace = true }

@@ -149,7 +149,7 @@ fn property_written(component: &mut StoredFoliageComponent, property: Option<&st
 
 /// Decodes a stored foliage file (the asset loader; runs on a worker).
 pub fn load(source: &str) -> Result<AssetPayload, String> {
-    let bytes = std::fs::read(source).map_err(|e| format!("reading '{source}': {e}"))?;
+    let bytes = engine_fs::virtual_fs::read_file(std::path::Path::new(source)).map_err(|e| format!("reading '{source}': {e}"))?;
     let layer = StoredFoliage::decode(&bytes).map_err(|e: StoredError| format!("'{source}': {e}"))?;
     // The cull visits at most this many cells a layer: a larger file would lose the rest without a word.
     if layer.cells.len() as u64 > u64::from(helio_foliage_api::MAX_CELLS_PER_LAYER) {
