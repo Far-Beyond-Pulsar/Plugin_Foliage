@@ -34,8 +34,9 @@ const FRAME_BYTES: u64 = std::mem::size_of::<GpuTileFrame>() as u64;
 pub const PLACE_SNIPPETS: [helio_core::shader::ShaderSnippet; 2] =
     [crate::COMMON_SNIPPET, crate::GROUND_SNIPPET];
 /// The snippets `foliage_cull.wgsl` is compiled with.
-pub const CULL_SNIPPETS: [helio_core::shader::ShaderSnippet; 3] = [
+pub const CULL_SNIPPETS: [helio_core::shader::ShaderSnippet; 4] = [
     crate::COMMON_SNIPPET,
+    crate::VISIBILITY_SNIPPET,
     crate::GROUND_SNIPPET,
     helio_portal_api::PORTAL_CHAIN_SNIPPET,
 ];
@@ -1299,7 +1300,7 @@ impl FoliagePlacePass {
         );
 
         self.pump_readback();
-        if ctx.frame_num % 120 == 0 {
+        if ctx.frame_num.is_multiple_of(120) {
             let c = self.debug_counters;
             log::debug!(
                 "[foliage] ground {} chart {:?} resident {:?} batch {} answered {:?} queued_tiles={} \

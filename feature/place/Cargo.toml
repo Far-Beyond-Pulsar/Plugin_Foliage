@@ -19,6 +19,10 @@ pulsar_reflection = { workspace = true }
 glam = { workspace = true }
 helio-core = { workspace = true }
 helio-foliage-api = { workspace = true }
+# The shadow views (`LightMatrix`) the stored plants' shadow casters are listed against (an api crate).
+helio-light-api = { workspace = true }
+# The impostor switch rule that splits listed plants into near and far (an api crate).
+helio-mesh-api = { workspace = true }
 # What portals show (`PORTAL_LIVE_CHAINS`, the chains' rows): foliage keeps
 # it resident and culls it per chain.
 helio-portal-api = { workspace = true }
@@ -27,3 +31,7 @@ bytemuck = { workspace = true, features = ["derive"] }
 log = { workspace = true }
 pulsar_scenedb = { workspace = true }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+# The expansion runs on a software adapter over a synthetic list (tests/stored_expand_gpu.rs).
+pollster = "0.4"

@@ -19,6 +19,7 @@ pulsar_scenedb = { workspace = true }
 pulsar_scenedb_derive = { workspace = true }
 pulsar_world_registry = { workspace = true }
 pulsar_scene_model = { workspace = true }
+engine_state = { workspace = true }
 helio_component = { workspace = true }
 # The level rules' ordering and the project's resolved settings. The game's
 # slim feature set (as pulsar_game): linking the plugin must not pull the
@@ -28,11 +29,14 @@ engine_backend = { path = "../../../../crates/core/engine_backend", default-feat
 # The engine-class derive logs through it.
 tracing = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 bytemuck = { workspace = true, features = ["derive"] }
 wgpu = { workspace = true }
 helio = { workspace = true }
 helio-feature-api = { workspace = true }
+helio-core = { workspace = true }
+# The impostor atlas wants (an api crate): a stored type asks the meshes host for its atlas.
+helio-mesh-api = { workspace = true }
 helio-scene-join = { workspace = true }
 helio-foliage-api = { workspace = true }
 helio-pass-foliage-place = { workspace = true }

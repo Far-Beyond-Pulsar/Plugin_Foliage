@@ -1,0 +1,283 @@
+//!use helio_foliage_stored
+//!use helio_foliage_stored_visible
+//!use helio_foliage_stored_geometry
+//!use mesh_owned_geometry
+//!use mesh_impostor_ready
+//!use mesh_object_row
+//!use mesh_draw_rows
+
+// Stored foliage near the camera as real geometry for the meshes' classic G-buffer drawer
+// (`helio_mesh_api::ClassicSources`). Reads the plants the cull listed with CLASS_NEAR
+// (`stored_cull.wgsl`: a plant is near only where the meshes hold its type's sections and its layer
+// did not ask for virtual geometry) and writes what the drawer reads of an instance source: a
+// `GpuInstanceData` row a plant and section, the `visible` list, and one indexed indirect draw a
+// section of the meshes' section table (`OWNED_GEOMETRY_SECTIONS`, the draw's index is the section's
+// row, so the draws of one type's sections are the table's rows).
+//
+// The structure is the reference's near drawer (a counting sort of the near plants into one draw per
+// variant and part, `refsrc/.../near.rs`): count, lay out, fill.
+//
+//   cs_args    one lane    the list's length -> the dispatch of the next stages
+//   cs_count   a lane a plant -> instances a section (`table[row].count`)
+//   cs_layout  one lane    -> each section's first row and room, its draw (instance count zero)
+//   cs_list    a lane a plant -> the rows, `visible`, the draws' instance counts
+//
+// Rows past the capacity are dropped and counted (`work[W_OVERFLOW]`). A plant keeps the
+// impostor's bounding sphere (`stored_sphere`) and, where its type's atlas is resident,
+// `INSTANCE_FLAG_IMPOSTOR_READY`: the classic vertex stage then dissolves the geometry against
+// the impostor with the same sphere, key and level the impostor drawer uses
+// (`mesh_dissolve_level`), so a pixel belongs to exactly one of them.
+
+struct NearUniforms {
+    // Entries the visible list holds.
+    visible_capacity: u32,
+    // Rows of `out_instances` and `out_visible`.
+    row_capacity: u32,
+    // Draws the table and `out_draws` hold (sections of the meshes' table, at most MAX_DRAWS).
+    draw_count: u32,
+    // Atlas slots the impostor drawer holds (a row of `ready` past it is not resident).
+    slot_count: u32,
+    // The frame's world origin: rows are frame-relative like every other drawer's.
+    origin: vec4<f32>,
+    // The view's left, right, bottom, top and near planes in frame space (`helio_core::depth::frustum_planes`).
+    planes: array<vec4<f32>, 5>,
+}
+
+@group(0) @binding(0) var<uniform> near: NearUniforms;
+@group(0) @binding(1) var<storage, read> visible: array<StoredVisible>;
+@group(0) @binding(2) var<storage, read> counters: array<u32>;
+@group(0) @binding(3) var<storage, read> instances: array<StoredInstance>;
+@group(0) @binding(4) var<storage, read> cells: array<StoredCell>;
+@group(0) @binding(5) var<storage, read> types: array<StoredType>;
+@group(0) @binding(6) var<storage, read> type_handles: array<vec2<u32>>;
+@group(0) @binding(7) var<storage, read> type_geometry: array<StoredTypeGeometry>;
+@group(0) @binding(8) var<storage, read> owned_geometry: array<OwnedGeometry>;
+@group(0) @binding(9) var<storage, read> section_rows: array<StaticObjectRow>;
+@group(0) @binding(10) var<storage, read> layer_flags: array<u32>;
+@group(0) @binding(11) var<storage, read> layer_flag_handles: array<vec2<u32>>;
+@group(0) @binding(12) var<storage, read> type_atlas: array<StoredTypeAtlas>;
+@group(0) @binding(13) var<storage, read> ready: array<ImpostorReady>;
+// The stage's words: the next dispatch, then counters (the W_* below).
+@group(0) @binding(14) var<storage, read_write> work: array<atomic<u32>>;
+// Four words a draw: instances asked for, first row, room, instances written.
+@group(0) @binding(15) var<storage, read_write> table: array<atomic<u32>>;
+// Five words a draw (`DrawIndexedIndirect`): index count, instance count, first index, base vertex,
+// first instance.
+@group(0) @binding(16) var<storage, read_write> draws: array<atomic<u32>>;
+@group(0) @binding(17) var<storage, read_write> out_instances: array<GpuInstanceData>;
+@group(0) @binding(18) var<storage, read_write> out_visible: array<u32>;
+
+const LANES: u32 = 64u;
+const GROUPS_X: u32 = 65535u;
+const NO_SLOT: u32 = 0xffffffffu;
+
+const W_NEXT_DISPATCH: u32 = 0u;
+const W_ROWS_ASKED: u32 = 4u;
+const W_OVERFLOW: u32 = 5u;
+const W_PLANTS: u32 = 6u;
+
+fn plants_listed() -> u32 {
+    return min(counters[C_VISIBLE], near.visible_capacity);
+}
+
+fn find_ready(key: vec4<u32>) -> u32 {
+    let n = arrayLength(&ready);
+    var low = 0u;
+    var high = n;
+    loop {
+        if low >= high { break; }
+        let mid = low + (high - low) / 2u;
+        if content_less(ready[mid].key, key) {
+            low = mid + 1u;
+        } else {
+            high = mid;
+        }
+    }
+    if low < n && all(ready[low].key == key) {
+        return low;
+    }
+    return NO_SLOT;
+}
+
+// Whether the plant's type has its impostor atlas resident: only then does the impostor draw the
+// other share of the dissolve band, so only then does the geometry give pixels up.
+fn atlas_resident(layer: u32, kind: u32) -> bool {
+    let handle = type_handles[layer];
+    if kind >= handle.y || handle.x + kind >= arrayLength(&type_atlas) {
+        return false;
+    }
+    let key = type_atlas[handle.x + kind].key;
+    if all(key == vec4<u32>(0u)) {
+        return false;
+    }
+    let found = find_ready(key);
+    return found != NO_SLOT && ready[found].slot < near.slot_count;
+}
+
+// The geometry row a listed plant draws with: OWNED_NONE where it is not drawn here (not near,
+// a virtual-geometry layer, or no sections).
+// Whether a section's own bounding sphere (the part's `bounds`, in the plant's space) is in the view:
+// the reference's per-part test (`near.rs`), so a plant's parts the view does not reach cost no row and
+// no draw. The same function in the count and the fill, so they agree.
+fn section_visible(model: mat4x4<f32>, scale: f32, bounds: array<f32, 4>) -> bool {
+    let center = (model * vec4<f32>(bounds[0], bounds[1], bounds[2], 1.0)).xyz;
+    let radius = bounds[3] * scale;
+    for (var i = 0u; i < 5u; i++) {
+        if dot(near.planes[i].xyz, center) + near.planes[i].w < -radius {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The plant a listed entry stands for, placed in the frame: its model and uniform scale.
+struct Placed {
+    model: mat4x4<f32>,
+    scale: f32,
+    position: vec3<f32>,
+}
+
+fn placed(v: StoredVisible) -> Placed {
+    let record = instances[v.instance];
+    let cell = cells[v.cell];
+    let position = stored_position(record, cell, cell.edge) - near.origin.xyz;
+    return Placed(stored_model(record, position), stored_scale(record), position);
+}
+
+fn near_geometry(v: StoredVisible) -> u32 {
+    if ((v.kind_class >> 16u) & CLASS_NEAR) == 0u || v.layer >= arrayLength(&type_handles) {
+        return OWNED_NONE;
+    }
+    // Virtual geometry draws it, unless the cull gave a Clade past its budget back to this drawer.
+    let classic = ((v.kind_class >> 16u) & CLASS_CLASSIC) != 0u;
+    if !classic && stored_near_draws_vg(v.layer, v.kind_class & 0xffffu) {
+        return OWNED_NONE;
+    }
+    return stored_classic_geometry(v.layer, v.kind_class & 0xffffu);
+}
+
+@compute @workgroup_size(1)
+fn cs_args() {
+    let groups = (plants_listed() + LANES - 1u) / LANES;
+    atomicStore(&work[W_NEXT_DISPATCH], min(groups, GROUPS_X));
+    atomicStore(&work[W_NEXT_DISPATCH + 1u], max((groups + GROUPS_X - 1u) / GROUPS_X, 1u));
+    atomicStore(&work[W_NEXT_DISPATCH + 2u], 1u);
+}
+
+fn entry_index(workgroup: vec3<u32>, lane: u32) -> u32 {
+    return (workgroup.y * GROUPS_X + workgroup.x) * LANES + lane;
+}
+
+@compute @workgroup_size(64)
+fn cs_count(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let entry = entry_index(workgroup, lane);
+    if entry >= plants_listed() {
+        return;
+    }
+    let found = near_geometry(visible[entry]);
+    if found == OWNED_NONE {
+        return;
+    }
+    let geometry = owned_geometry[found];
+    let at = placed(visible[entry]);
+    for (var s = 0u; s < geometry.section_count; s++) {
+        let row = geometry.section_first + s;
+        if row < near.draw_count && row < arrayLength(&section_rows) && section_rows[row].index_count != 0u
+            && section_visible(at.model, at.scale, section_rows[row].bounds) {
+            atomicAdd(&table[row * 4u], 1u);
+        }
+    }
+}
+
+// One lane over the draws: the sections' rows laid end to end, each with the room the capacity
+// leaves it, and its draw with no instances yet.
+@compute @workgroup_size(1)
+fn cs_layout() {
+    var next = 0u;
+    for (var row = 0u; row < near.draw_count; row++) {
+        let asked = atomicLoad(&table[row * 4u]);
+        let room = min(asked, near.row_capacity - min(next, near.row_capacity));
+        atomicStore(&table[row * 4u + 1u], next);
+        atomicStore(&table[row * 4u + 2u], room);
+        next += room;
+        atomicAdd(&work[W_ROWS_ASKED], asked);
+        var index_count = 0u;
+        var first_index = 0u;
+        var base_vertex = 0u;
+        if row < arrayLength(&section_rows) {
+            let part = section_rows[row];
+            index_count = part.index_count;
+            first_index = part.first_index;
+            base_vertex = bitcast<u32>(part.vertex_offset);
+        }
+        atomicStore(&draws[row * 5u], index_count);
+        atomicStore(&draws[row * 5u + 1u], 0u);
+        atomicStore(&draws[row * 5u + 2u], first_index);
+        atomicStore(&draws[row * 5u + 3u], base_vertex);
+        atomicStore(&draws[row * 5u + 4u], atomicLoad(&table[row * 4u + 1u]));
+    }
+}
+
+@compute @workgroup_size(64)
+fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let entry = entry_index(workgroup, lane);
+    if entry >= plants_listed() {
+        return;
+    }
+    let v = visible[entry];
+    let found = near_geometry(v);
+    if found == OWNED_NONE {
+        return;
+    }
+    let geometry = owned_geometry[found];
+    let record = instances[v.instance];
+    let cell = cells[v.cell];
+    let kind = stored_kind(record);
+    let info = types[type_handles[v.layer].x + kind];
+    let position = stored_position(record, cell, cell.edge) - near.origin.xyz;
+    let model = stored_model(record, position);
+    let scale = stored_scale(record);
+    let inverse = 1.0 / max(scale * scale, 1e-12);
+    let sphere = stored_sphere(position, scale, info.radius, info.height);
+    // The plant's tint seed (its record's variant, 0 none), as its impostor and far point take it.
+    let seed = stored_variant(record);
+    var flags = INSTANCE_FLAG_RECEIVES_SHADOW | select(0u, INSTANCE_FLAG_TINT_SEED, seed != 0u);
+    if atlas_resident(v.layer, kind) {
+        flags = flags | INSTANCE_FLAG_IMPOSTOR_READY;
+    }
+    var written = 0u;
+    for (var s = 0u; s < geometry.section_count; s++) {
+        let row = geometry.section_first + s;
+        if row >= near.draw_count || row >= arrayLength(&section_rows) {
+            continue;
+        }
+        let part = section_rows[row];
+        if part.index_count == 0u || !section_visible(model, scale, part.bounds) {
+            continue;
+        }
+        let rank = atomicAdd(&table[row * 4u + 3u], 1u);
+        if rank >= atomicLoad(&table[row * 4u + 2u]) {
+            atomicAdd(&work[W_OVERFLOW], 1u);
+            continue;
+        }
+        let at = atomicLoad(&table[row * 4u + 1u]) + rank;
+        out_instances[at] = GpuInstanceData(
+            model,
+            vec4<f32>(model[0].xyz * inverse, 0.0),
+            vec4<f32>(model[1].xyz * inverse, 0.0),
+            vec4<f32>(model[2].xyz * inverse, 0.0),
+            sphere,
+            model,
+            seed,
+            part.material_slot,
+            flags,
+            0xffffffffu,
+        );
+        out_visible[at] = at;
+        atomicMax(&draws[row * 5u + 1u], rank + 1u);
+        written += 1u;
+    }
+    if written != 0u {
+        atomicAdd(&work[W_PLANTS], 1u);
+    }
+}

@@ -75,6 +75,8 @@ pub mod feature;
 pub use feature::FoliageFeature;
 
 mod geometry;
+mod points_resolve;
+pub use points_resolve::{StoredPointsResolvePass, POINTS_RESOLVE_SNIPPETS};
 
 pub use geometry::*;
 
@@ -234,7 +236,7 @@ pub struct FoliageGlobals {
     pub flags: u32,
     /// xy = the wind clock: the frame clock `t` and the previous frame's `t - dt`
     /// (`PrepareContext::time`, `time_delta`; host-driven, so wind stops with a frozen
-    /// or paused clock), zw unused. A `vec4` because WGSL aligns one to 16 bytes: a run
+    /// or paused clock); z the blades' transmission (`blade_transmission`), w unused. A `vec4` because WGSL aligns one to 16 bytes: a run
     /// of scalars here against the shader's `vec4` once fed every blade a zero height.
     pub clock: [f32; 4],
     /// `FoliageQuality::lod_distance_scale`, already sanitised here so the shader does
@@ -473,6 +475,8 @@ pub struct FoliageGBufferPass {
     /// Global multiplier on how far interactors (`FoliageInteractorRow` rows) press
     /// foliage over.
     pub interaction_strength: f32,
+    /// The light a blade lets through from behind, a multiple of its colour (`FoliageSettings::blade_transmission`).
+    pub blade_transmission: f32,
     /// The occurrence draw ([`Self::new_portal_occurrences`]); `None` for the frame's.
     occurrences: Option<Occurrences>,
 }
@@ -679,7 +683,7 @@ impl FoliageGBufferPass {
         let targets = color_target_states();
         let raster = |label: &str, entry: &str| {
             helio_core::shader::create_render_pipeline_deferred(
-                &device,
+                device,
                 wgpu::RenderPipelineDescriptor {
                     label: Some(label),
                     layout: Some(&pipeline_layout),
@@ -785,6 +789,7 @@ impl FoliageGBufferPass {
             lod_distance_scale: 1.0,
             lod_fade_band: 4.0,
             interaction_strength: 1.0,
+            blade_transmission: 1.0,
             occurrences,
         }
     }
@@ -1046,7 +1051,7 @@ impl RenderPass for FoliageGBufferPass {
             } else {
                 0
             },
-            clock: [ctx.time, ctx.time - ctx.time_delta, 0.0, 0.0],
+            clock: [ctx.time, ctx.time - ctx.time_delta, self.blade_transmission.max(0.0), 0.0],
             // Sanitised here so the shader does not have to repeat
             // `select_blade_lod`'s defensive branch on every vertex.
             lod_quality_scale: {
@@ -1066,7 +1071,7 @@ impl RenderPass for FoliageGBufferPass {
     }
 
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
-        if ctx.frame_num < 3 || ctx.frame_num % 120 == 0 {
+        if ctx.frame_num < 3 || ctx.frame_num.is_multiple_of(120) {
             log::debug!(
                 "[foliage][raster] frame={} enabled={} render_pass_open={} interactors={}",
                 ctx.frame_num,

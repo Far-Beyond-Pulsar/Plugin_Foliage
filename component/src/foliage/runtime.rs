@@ -10,14 +10,14 @@ pub(crate) fn gpu_type(
 ) -> helio_pass_foliage_place::components::FoliageTypeRow {
     use helio_pass_foliage_place::{FoliageKind, pack_kind_and_flags};
 
-    let flags = u32::from(component.rendering.two_sided)
-        * helio_pass_foliage_place::FOLIAGE_FLAG_TWO_SIDED
-        | u32::from(component.rendering.casts_shadow)
-            * helio_pass_foliage_place::FOLIAGE_FLAG_CASTS_SHADOW
-        | u32::from(component.interaction.receives_interaction)
-            * helio_pass_foliage_place::FOLIAGE_FLAG_RECEIVES_INTERACTION
-        | u32::from(component.rendering.ground_colour)
-            * helio_pass_foliage_place::FOLIAGE_FLAG_GROUND_COLOUR;
+    let flags = (u32::from(component.rendering.two_sided)
+        * helio_pass_foliage_place::FOLIAGE_FLAG_TWO_SIDED)
+        | (u32::from(component.rendering.casts_shadow)
+            * helio_pass_foliage_place::FOLIAGE_FLAG_CASTS_SHADOW)
+        | (u32::from(component.interaction.receives_interaction)
+            * helio_pass_foliage_place::FOLIAGE_FLAG_RECEIVES_INTERACTION)
+        | (u32::from(component.rendering.ground_colour)
+            * helio_pass_foliage_place::FOLIAGE_FLAG_GROUND_COLOUR);
     let kind = match component.general.kind {
         super::FoliageForm::Blade => FoliageKind::Blade,
         super::FoliageForm::Block => FoliageKind::Block,
