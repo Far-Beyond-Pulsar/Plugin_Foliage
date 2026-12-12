@@ -7,11 +7,13 @@ name = "Foliage"
 description = "Foliage and the level's wind: their components, rows, settings and the renderer feature that places and draws them"
 enabled_by_default = true
 provides = [
-    { id = "pulsar.foliage.rows", kind = "buffer", members = ["foliage_types", "foliage_layers", "foliage_interactors", "foliage_wind"], version = 1 },
+    { id = "pulsar.foliage.rows", kind = "buffer", members = ["foliage_types", "foliage_layers", "foliage_interactors", "foliage_wind", "foliage_stored_instances", "foliage_stored_cells", "foliage_stored_types", "foliage_stored_type_atlas", "foliage_stored_layer_rows", "foliage_stored_layer_flags", "foliage_stored_type_geometry"], version = 1 },
     { id = "pulsar.foliage.api", kind = "api", members = ["helio-foliage-api"], version = 1 },
 ]
 requires = [
     { id = "pulsar.portals.api", optional = true },
+    { id = "pulsar.meshes.api", optional = true },
+    { id = "pulsar.meshes.rows", optional = true },
 ]
 
 # The plugin's root crate (the package in this directory): the one place it
