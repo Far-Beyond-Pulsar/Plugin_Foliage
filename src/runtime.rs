@@ -4,8 +4,10 @@
 use engine_backend::scene::helio_bridge::SceneRowsRegistration;
 use engine_backend::scene::level_rules::LevelSingletonRegistration;
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
+use engine_backend::subsystems::render::helio_renderer::{PickRegistration, RenderHostPartRegistration};
 use engine_backend::subsystems::render::{AnimatedContentRegistration, RenderFeatureRegistration};
-use foliage_component::{FoliageComponent, WIND_CLASS_NAME, WindComponent};
+use foliage_component::{FoliageComponent, StoredFoliageComponent, WIND_CLASS_NAME, WindComponent};
+use helio_component::asset_component::AssetLoaderRegistration;
 use pulsar_settings::project::rendering::SettingsGroupRegistration;
 
 /// Everything the plugin registers for a game (and the editor).
@@ -14,7 +16,31 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
 
     p.components()
         .class::<FoliageComponent>(ClassSpec::default())
-        .class::<WindComponent>(ClassSpec::default());
+        .class::<WindComponent>(ClassSpec::default())
+        .class::<StoredFoliageComponent>(ClassSpec::default());
+
+    // ── Stored foliage ──────────────────────────────────────────────────────
+
+    // A stored layer's file decodes on a SceneDB worker; the binding hands the
+    // finished layer to the component on the frame thread.
+    foliage_component::stored::register_binding();
+    p.add(AssetLoaderRegistration {
+        origin: p.origin(),
+        kind: foliage_component::STORED_FOLIAGE_ASSET_KIND,
+        load: foliage_component::stored::load,
+        size: Some(foliage_component::stored::payload_size),
+        compose: None,
+    });
+
+    // A stored layer is clickable in the viewport: its cells are its pick shape.
+    p.add(PickRegistration {
+        origin: p.origin(),
+        name: "foliage.stored",
+        shape: foliage_component::stored_pick_shape,
+        hit: Some(foliage_component::stored_hit),
+        triangles: None,
+        sub_objects: Some(&foliage_component::STORED_SUB_OBJECTS),
+    });
 
     // ── Rendering ───────────────────────────────────────────────────────────
 
@@ -24,6 +50,13 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         features: foliage_component::render_features,
         configure: foliage_component::configure_renderer,
+    });
+
+    // Stored layers: the atlas wants of their types and the atlas key each type has.
+    p.add(RenderHostPartRegistration {
+        origin: p.origin(),
+        name: "foliage",
+        new: || Box::new(foliage_component::stored_host::FoliageHostPart::new()),
     });
 
     // The foliage and wind source rows and the row join that places them.

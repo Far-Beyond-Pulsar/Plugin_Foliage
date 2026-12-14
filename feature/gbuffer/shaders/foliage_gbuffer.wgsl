@@ -103,7 +103,8 @@ struct FoliageGlobals {
     frame: u32,
     /// `FOLIAGE_FLAG_*` bits.
     flags: u32,
-    /// xy = the wind clock (the frame clock t, and t - dt), zw unused.
+    /// xy = the wind clock (the frame clock t, and t - dt), z = the blades' transmission (a multiple of
+    /// their colour, `foliage.blade_transmission`), w unused.
     clock: vec4<f32>,
     /// `FoliageQuality::lod_distance_scale`, already sanitised on the CPU.
     lod_quality_scale: f32,
@@ -1046,7 +1047,7 @@ fn foliage_velocity(clip_position: vec2<f32>, prev_clip: vec4<f32>) -> vec2<f32>
 
 @fragment
 fn fs_main(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> GBufferOutput {
-    if HELIO_VIEW_CLIP && helio_view_clipped(cameras[0], input.world_position) { discard; }
+    if HELIO_VIEW_CLIP && helio_view_clipped(cameras[0].view_info.y, cameras[0].clip_plane, input.world_position) { discard; }
     return foliage_fragment(input, front_facing);
 }
 
@@ -1129,6 +1130,11 @@ fn foliage_fragment(input: VertexOutput, front_facing: bool) -> GBufferOutput {
     var surface = surface_data(albedo, normal, roughness, metallic, vec3<f32>(0.0));
     surface.ao = ao;
     surface.specular_f0 = mix(vec3<f32>(FOLIAGE_F0), albedo, metallic);
+    // A blade is a thin leaf: light from behind passes through it (the frame's two-sided transmission, which
+    // the lighting takes from behind as the leaf's cosine, as a stored plant's leaf card). A blocky shape is solid.
+    if input.blocky == 0u {
+        surface = surface_with_transmission(surface, albedo * globals.clock.z);
+    }
     // w: 1 where the blade moved by itself, in the wind or pushed aside
     // (helio-pass-tsr MOTION_VECTORS); still, it moves with the camera.
     let velocity = vec4<f32>(foliage_velocity(input.clip_position.xy, input.prev_clip_position), 0.0,

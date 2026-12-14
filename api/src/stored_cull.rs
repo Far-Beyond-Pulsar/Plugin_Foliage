@@ -1,0 +1,291 @@
+//! What the stored foliage cull publishes, for the passes that turn visible plants into draws.
+//!
+//! The cull tests cells, then the plants of the cells that survive, against the camera's
+//! frustum and the depth pyramid, and lists the survivors once. Each drawer that follows (the
+//! virtual-geometry run for plants near the camera, the impostor draw for far ones) reads the
+//! list and writes the rows its own draw needs, so the cull knows nothing of how a plant is
+//! drawn and no drawer re-tests visibility.
+
+use crate::{StoredCell, StoredInstance};
+use bytemuck::{Pod, Zeroable};
+
+/// The visible plants: [`VISIBLE_CAPACITY`] [`StoredVisible`] entries.
+pub const STORED_VISIBLE: &str = "foliage_stored_visible";
+/// The list's counters ([`StoredCounters`]); the first word is also the drawers' indirect
+/// dispatch count (`x`), followed by `y = 1`, `z = 1` ([`StoredCounters::dispatch`]).
+pub const STORED_COUNTERS: &str = "foliage_stored_counters";
+
+/// The component's per-type table ([`StoredTypeGpu`]): its pool, and `::handles` for the
+/// layer's range in it. The instances and cells pools are the component's own.
+pub const STORED_TYPES: helio_core::BufferContract<StoredTypeGpu> =
+    helio_core::BufferContract::new("foliage_stored_types");
+/// The component's packed plants ([`StoredInstance`]).
+pub const STORED_INSTANCES: helio_core::BufferContract<StoredInstance> =
+    helio_core::BufferContract::new("foliage_stored_instances");
+/// The component's cells ([`StoredCell`]).
+pub const STORED_CELLS: helio_core::BufferContract<StoredCell> =
+    helio_core::BufferContract::new("foliage_stored_cells");
+pub const STORED_TYPES_BUFFER: &str = STORED_TYPES.name();
+pub const STORED_INSTANCES_BUFFER: &str = STORED_INSTANCES.name();
+pub const STORED_CELLS_BUFFER: &str = STORED_CELLS.name();
+
+/// Each pool's per-row `{offset, count}` table (`VarLenHandle`s): a layer's range in the pool.
+pub const STORED_INSTANCES_HANDLES: &str = "foliage_stored_instances::handles";
+pub const STORED_CELLS_HANDLES: &str = "foliage_stored_cells::handles";
+pub const STORED_TYPES_HANDLES: &str = "foliage_stored_types::handles";
+
+/// Entries the visible list holds. A frame with more drops the rest and counts them in
+/// [`StoredCounters::overflow`]; 16 bytes each, so 64 MiB.
+pub const VISIBLE_CAPACITY: u32 = 1 << 22;
+/// Layers (component rows) the cull covers a frame.
+pub const MAX_LAYERS: u32 = 64;
+/// Cells a layer may have: a thread each in the first pass (one workgroup of 64 a 64 cells, most of them
+/// ending at once on a smaller layer). A file with more does not load (`foliage_component::stored::load`):
+/// 23 km of 128 m cells is 32 400. It was 8 192 (11.5 km) and a 15 km file loaded and lost every cell past
+/// that silently: the reference layout forest had no trees in its last third.
+pub const MAX_CELLS_PER_LAYER: u32 = 32768;
+
+/// One type of plant, as the cull needs it: the size to test, and where the drawers find its
+/// geometry. 16 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct StoredTypeGpu {
+    /// Radius of a sphere around the plant at scale 1, from its base, metres.
+    pub radius: f32,
+    /// Height of the plant at scale 1, metres.
+    pub height: f32,
+    /// Reserved for the drawers (the virtual-geometry asset slot, resolved on the CPU).
+    pub asset_slot: u32,
+    pub flags: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<StoredTypeGpu>() == 16);
+// SAFETY: four plain words, no padding (the size assert above), every bit pattern valid.
+unsafe impl pulsar_scenedb::Pod for StoredTypeGpu {}
+
+/// A plant that survived the cull. 16 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct StoredVisible {
+    /// The plant's index in the instances pool.
+    pub instance: u32,
+    /// Its cell's index in the cells pool.
+    pub cell: u32,
+    /// The layer (the component's row), for its type table and, later, its transform.
+    pub layer: u32,
+    /// `kind | class << 16 | depth_bin << 20 | octave << 26`: the type in the layer's table, the
+    /// [`CLASS_NEAR`] and [`CLASS_FAR`] bits, the plant's depth bin ([`depth_bin_of_distance`]) and the
+    /// octave of its width on screen ([`size_octave`]).
+    pub kind_class: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<StoredVisible>() == 16);
+
+/// Where the depth bin and the size octave sit in [`StoredVisible::kind_class`].
+pub const DEPTH_BIN_SHIFT: u32 = 20;
+pub const SIZE_SHIFT: u32 = 26;
+/// Depth bins: fine, fixed distance steps. The expansion groups them into the impostor drawer's
+/// draw bands each frame so that every band holds as many plants (`stored_expand.wgsl`, `cs_policy`):
+/// the distance a band ends at follows what the camera sees, from a walk among trees to a view
+/// over the whole forest, which fixed edges cannot.
+pub const DEPTH_BINS: u32 = 64;
+/// The nearest depth bin ends at this many metres; each bin after it is [`DEPTH_BIN_LOG2`] octaves
+/// deeper (1.15 times), so the last bin starts past 40 km.
+pub const DEPTH_BIN_FIRST_METRES: f32 = 8.0;
+pub const DEPTH_BIN_LOG2: f32 = 0.2;
+
+/// The depth bin of a plant `away` metres from the eye: 0 inside [`DEPTH_BIN_FIRST_METRES`], then one
+/// more every [`DEPTH_BIN_LOG2`] octaves, at most [`DEPTH_BINS`] - 1. Twin of `stored_depth_bin_of` in
+/// `stored_visible.wgsl`.
+pub fn depth_bin_of_distance(away: f32) -> u32 {
+    ((away.max(1e-3) / DEPTH_BIN_FIRST_METRES).log2() / DEPTH_BIN_LOG2 + 1.0)
+        .floor()
+        .clamp(0.0, (DEPTH_BINS - 1) as f32) as u32
+}
+
+/// The octave of a plant's width in pixels: `floor(log2(pixels))`, 0 below 2 pixels, at most 15.
+/// Twin of `stored_size_octave` in `stored_visible.wgsl`.
+pub fn size_octave(pixels: f32) -> u32 {
+    pixels.max(1.0).log2().floor().clamp(0.0, 15.0) as u32
+}
+
+/// A bit of [`StoredVisible::class`]: the plant draws with its geometry (close enough, or within
+/// the impostor switch's dissolve band, where both bits are set).
+pub const CLASS_NEAR: u32 = 1;
+/// A bit of [`StoredVisible::class`]: the plant draws as an impostor (far enough, or within the band).
+pub const CLASS_FAR: u32 = 2;
+/// A bit of [`StoredVisible::class`], with [`CLASS_NEAR`]: the plant's layer draws near plants with
+/// virtual geometry, but this one draws with the classic drawer. The cull sets it on a plant drawn
+/// as its placements (a Clade) past the frame's Clade budget, so the nearest plants keep the
+/// placements and the farthest go back to the classic drawer (`stored_cull.wgsl`, `CLADE_*`).
+pub const CLASS_CLASSIC: u32 = 4;
+
+impl StoredVisible {
+    pub fn kind(&self) -> u32 {
+        self.kind_class & 0xffff
+    }
+    /// The [`CLASS_NEAR`] and [`CLASS_FAR`] bits.
+    pub fn class(&self) -> u32 {
+        (self.kind_class >> 16) & 0xf
+    }
+    /// The depth bin ([`depth_bin_of_distance`]).
+    pub fn depth_bin(&self) -> u32 {
+        (self.kind_class >> DEPTH_BIN_SHIFT) & (DEPTH_BINS - 1)
+    }
+    /// The octave of the plant's width on screen ([`size_octave`]).
+    pub fn octave(&self) -> u32 {
+        (self.kind_class >> SIZE_SHIFT) & 0xf
+    }
+}
+
+/// The counters the cull writes. 32 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct StoredCounters {
+    /// Plants listed (also the indirect dispatch's `x` workgroups when a drawer runs one lane a
+    /// plant, rounded up by the drawer's own args pass).
+    pub visible: u32,
+    /// Plants that passed but did not fit in [`VISIBLE_CAPACITY`].
+    pub overflow: u32,
+    /// Cells that passed the cell test.
+    pub cells: u32,
+    /// Cells tested.
+    pub cells_tested: u32,
+    /// Plants tested.
+    pub tested: u32,
+    /// Plants listed with [`CLASS_NEAR`] set.
+    pub near: u32,
+    /// Plants listed with [`CLASS_FAR`] set.
+    pub far: u32,
+    /// Far points listed from the end of the visible list (`CLASS_FAR`, under the handover size).
+    pub points: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<StoredCounters>() == 32);
+
+/// The key of the impostor atlas of each type of a layer, indexed like the type table
+/// ([`STORED_TYPES`]: the layer's range of the pool, plus the type): 16 bytes.
+///
+/// Not part of the component's write-once type table: which atlas a type has is known only
+/// once its mesh is loaded, and what an atlas slot is differs per renderer. The slot is
+/// found on the GPU from this key in `impostor_ready` (`helio_mesh_api::IMPOSTOR_READY`),
+/// so a type whose atlas is not resident draws nothing as an impostor.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
+pub struct StoredTypeAtlas {
+    /// The atlas's content key, low word first; all zero: none.
+    pub key: [u32; 4],
+}
+
+const _: () = assert!(std::mem::size_of::<StoredTypeAtlas>() == 16);
+
+impl StoredTypeAtlas {
+    /// The row of an atlas of `key` (low word first, as `helio_mesh_api::ImpostorReadyRow`
+    /// lists it); all zero for a type with none.
+    pub fn of(key: Option<u128>) -> Self {
+        let key = key.unwrap_or(0);
+        Self { key: [key as u32, (key >> 32) as u32, (key >> 64) as u32, (key >> 96) as u32] }
+    }
+}
+
+/// The per-type atlas keys ([`StoredTypeAtlas`]): a buffer the type's owner publishes,
+/// row for row with the type table's pool.
+pub const STORED_TYPE_ATLAS: helio_core::BufferContract<StoredTypeAtlas> =
+    helio_core::BufferContract::new("foliage_stored_type_atlas");
+
+/// The stored layers the cull visits, as a list: word 0 the count, then the rows (entity indices,
+/// the index into every pool's `::handles` table) of the layers. A layer's row is its entity's
+/// index, so it can be any number a level has entities; the list lets the cull find a layer
+/// without a bound on that number (only on how many layers there are, [`MAX_LAYERS`]).
+/// Published by the layers' owner next to the type atlas keys.
+pub const STORED_LAYER_ROWS: helio_core::BufferContract<u32> =
+    helio_core::BufferContract::new("foliage_stored_layer_rows");
+
+/// The drawn-as-impostor draws of the stored plants (`DrawIndirectArgs`, one a atlas slot),
+/// published by the expansion for whoever draws them.
+pub const STORED_IMPOSTOR_ARGS: &str = "foliage_stored_impostor_args";
+
+/// The far field's debug views of stored plants (slice 5b), ids after the near field's `158..=161`
+/// (`debug_views`; `140..=157` are the meshes'). Reserved only: nothing paints or advertises them
+/// yet. Near/far class is `debug_views::NEAR_FAR_CLASS`.
+pub mod far_debug_views {
+    /// Plants coloured by type (the type row's index in its layer).
+    pub const TYPE: u32 = 162;
+    /// Plants coloured by the cell they are stored in.
+    pub const CELL: u32 = 163;
+    /// Far plants coloured by the atlas slot they draw from (a plant whose type has no atlas yet: black).
+    pub const ATLAS_SLOT: u32 = 164;
+    /// Far plants listed and plants without an atlas (the `W_LISTED` / `W_NO_ATLAS` counters).
+    pub const FAR_COUNTS: u32 = 165;
+}
+
+/// Marker opting a shader into [`STORED_VISIBLE_SNIPPET`].
+pub const STORED_VISIBLE_MARKER: &str = "//!use helio_foliage_stored_visible";
+/// [`StoredTypeGpu`], [`StoredVisible`], [`StoredTypeAtlas`], the class bits and the
+/// counters' words, as WGSL.
+pub const STORED_VISIBLE_SNIPPET: helio_core::shader::ShaderSnippet =
+    helio_core::wgsl_snippet!(STORED_VISIBLE_MARKER, "shaders/stored_visible.wgsl");
+
+/// The component's per-layer flags (one `u32` a layer, found through the pool's `::handles`,
+/// [`LAYER_VIRTUAL_GEOMETRY`]).
+/// A column of its own, so the cull reads a layer's choice with one load, and the render graph
+/// sees (`SceneContent::holds_rows`) whether any layer draws near plants with virtual geometry:
+/// every flag zero is a column of dead rows, and the virtual-geometry run is not scheduled.
+pub const STORED_LAYER_FLAGS: &str = "foliage_stored_layer_flags";
+pub const STORED_LAYER_FLAG_HANDLES: &str = "foliage_stored_layer_flags::handles";
+/// A bit of the layer's flags: draw its near plants with virtual geometry. Off: the layer's plants
+/// draw as impostors at every distance, no geometry is asked of the meshes' host for its types,
+/// and nothing of it enters the virtual-geometry run.
+pub const LAYER_VIRTUAL_GEOMETRY: u32 = 1;
+
+/// The key of the geometry of each type of a layer (`helio_mesh_api::owned_geometry_key` of its
+/// mesh and materials), indexed like the type table. 16 bytes; content-interned with the file,
+/// as the type table is: the key depends on the file alone. The slot, sections and materials of
+/// that key are the meshes' rows (`helio_mesh_api::OWNED_GEOMETRY`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
+pub struct StoredTypeGeometry {
+    /// The key, low word first; zero: none.
+    pub key: [u32; 4],
+}
+
+const _: () = assert!(std::mem::size_of::<StoredTypeGeometry>() == 16);
+// SAFETY: four plain words, no padding (the size assert above), every bit pattern valid.
+unsafe impl pulsar_scenedb::Pod for StoredTypeGeometry {}
+
+impl StoredTypeGeometry {
+    /// The row of the geometry key `key`.
+    pub fn new(key: u128) -> Self {
+        Self { key: [key as u32, (key >> 32) as u32, (key >> 64) as u32, (key >> 96) as u32] }
+    }
+}
+
+/// The per-type geometry keys ([`StoredTypeGeometry`]): the component's column, row for row with
+/// the type table's pool (`::handles` for a layer's range).
+pub const STORED_TYPE_GEOMETRY: helio_core::BufferContract<StoredTypeGeometry> =
+    helio_core::BufferContract::new("foliage_stored_type_geometry");
+pub const STORED_TYPE_GEOMETRY_BUFFER: &str = STORED_TYPE_GEOMETRY.name();
+
+/// Marker opting a shader into [`STORED_GEOMETRY_SNIPPET`].
+pub const STORED_GEOMETRY_MARKER: &str = "//!use helio_foliage_stored_geometry";
+/// `stored_layer_draws_vg` and `stored_ready_geometry`: whether a layer draws near plants with
+/// virtual geometry, and the meshes' geometry row of a plant's type when its asset is resident.
+/// The reader declares `layer_flags`, `type_handles`, `type_geometry` and `owned_geometry` and
+/// includes the stored-visible, `mesh_owned_geometry` and `mesh_impostor_ready` snippets.
+pub const STORED_GEOMETRY_SNIPPET: helio_core::shader::ShaderSnippet =
+    helio_core::wgsl_snippet!(STORED_GEOMETRY_MARKER, "shaders/stored_geometry.wgsl");
+
+/// Debug view ids reserved for the near field (category "Stored Foliage"; `158..=165` is ours,
+/// `140..=157` are the meshes'). Reserved only: nothing paints or advertises them yet, so no menu
+/// lists them. The class and the dissolve band of a near plant are already painted by the meshes'
+/// "Representation" (`140`) and "Switch band" (`141`) views, which the VG shade honours.
+pub mod debug_views {
+    /// Near or far, per plant, as the cull classed it.
+    pub const NEAR_FAR_CLASS: u32 = 158;
+    /// Which layers opted in to virtual geometry (`virtual_geometry`).
+    pub const VG_OPT_IN_LAYERS: u32 = 159;
+    /// Near plants listed this frame against the run's capacity.
+    pub const NEAR_PLANT_COUNT: u32 = 160;
+    /// Rows written per plant (one per material section).
+    pub const SECTION_ROWS: u32 = 161;
+}

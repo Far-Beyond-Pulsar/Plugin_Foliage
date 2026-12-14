@@ -1,7 +1,7 @@
 //! Foliage in the level editor, which the plugin's root crate registers
 //! through the level editor's extension points (`ui_level_editor::extend`):
 //! - the **Foliage** tool mode: the palette of foliage sets and its brush
-//!   ([`panel::FoliageSetsPanel`]), Unreal's Foliage mode beside its
+//!   ([`panel::FoliageSetsPanel`]), another engine's Foliage mode beside its
 //!   Landscape mode (the voxel worlds' Terrain mode is the voxel plugin's);
 //! - the palette saved with the level (the level file's editor section,
 //!   key `foliage_sets`);

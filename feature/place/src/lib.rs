@@ -74,6 +74,47 @@ mod frame_data;
 mod pass;
 mod reference;
 mod residency;
+mod stored_expand;
+mod stored_pass;
+mod stored_points;
+mod stored_shadow;
+mod stored_traced;
+mod stored_near;
+mod stored_vg;
+pub use stored_expand::{
+    dispatch_of, expand_layout, expand_pipelines, far_split, grown_rows, near_bands_of, record_expand, rows_in, work_bytes, StoredExpandBuffers,
+    StoredExpandInputs, StoredExpandPass, StoredExpandStages, StoredExpandUniforms, StoredImpostorSource,
+    DEFAULT_INSTANCE_CAPACITY, MAX_ENTRIES, OCTAVES, ROW_BYTES, STORED_EXPAND_SNIPPETS, STORED_EXPAND_SOURCE, TAIL_WORD,
+    WORK_HEADER_WORDS, W_DEMAND, W_LISTED, W_NO_ATLAS, W_OVERFLOW, W_THINNED,
+};
+pub use stored_shadow::{
+    shadow_cull_layout, shadow_cull_pipelines, stored_sun_shadows, StoredShadowParams, StoredShadowPools,
+    StoredShadowSource, StoredShadowStages, StoredSunShadows, JOB_STRIDE, STORED_SHADOW_SNIPPETS, STORED_SHADOW_SOURCE,
+};
+pub use stored_traced::{
+    traced_layout, traced_pipelines, StoredTracedParams, StoredTracedSource, StoredTracedStages, STORED_TRACED_SNIPPETS,
+    STORED_TRACED_SOURCE,
+};
+pub use stored_points::{
+    points_layout, points_pipelines, record_points, StoredPointsBuffers, StoredPointsInputs, StoredPointsPass,
+    StoredPointsStages, StoredPointsUniforms, STORED_POINTS_DEPTH, STORED_POINTS_PIXELS, STORED_POINTS_SNIPPETS,
+    STORED_POINTS_SOURCE,
+};
+pub use stored_pass::{
+    cull_layout, cull_pipelines, origin_of, StoredCullPass, StoredCullStages, StoredCullUniforms, CELL_CAPACITY,
+    CLADE_ASKED, CLADE_KEPT, CLADE_LAST_BIN, CLADE_WORDS,
+    STORED_CULL_SNIPPETS,
+};
+pub use stored_near::{
+    near_layout, near_pipelines, record_near, rows_for, segments_of, view_planes, OPEN_PLANES, StoredNearBuffers, StoredNearInputs, StoredNearPass,
+    StoredNearSource, StoredNearStages, StoredNearUniforms, MAX_DRAWS, NEAR_W_OVERFLOW, NEAR_W_PLANTS, NEAR_W_ROWS_ASKED,
+    NEAR_WORK_WORDS, ROWS_PER_PLANT, STORED_NEAR_GROUND_SNIPPETS, STORED_NEAR_GROUND_SOURCE, STORED_NEAR_SNIPPETS, STORED_NEAR_SOURCE,
+};
+pub use stored_vg::{
+    grown_capacities, record_vg, vg_layout, vg_pipelines, StoredVgBuffers, StoredVgInputs, StoredVgPass, StoredVgStages,
+    StoredVgUniforms, MIN_INSTANCES, MIN_OBJECTS, STORED_VG_SNIPPETS, STORED_VG_SOURCE, VG_W_INSTANCES, VG_W_LISTED,
+    VG_W_OBJECTS, VG_W_OVERFLOW, WORK_WORDS,
+};
 pub mod settings;
 mod uniforms;
 pub mod wind;
@@ -87,7 +128,10 @@ pub use components::FOLIAGE_LAYERS;
 pub use components::FOLIAGE_TYPES;
 pub use components::FOLIAGE_WIND;
 pub use frame_data::FoliageTerrainViews;
-pub use pass::{FoliagePlacePass, INTERACTOR_BYTES, MAX_FOLIAGE_LAYERS, MAX_FOLIAGE_TYPES};
+pub use pass::{
+    FoliagePlacePass, CULL_SNIPPETS, INTERACTOR_BYTES, MAX_FOLIAGE_LAYERS, MAX_FOLIAGE_TYPES,
+    PLACE_SNIPPETS,
+};
 pub use reference::{
     chart_noise, flat_ground, patch_weight, place_tile_reference, type_grows, ReferenceCandidate,
     ReferenceGround, ReferencePlacement,
@@ -209,7 +253,7 @@ pub const FOLIAGE_COUNTER_COUNT: usize = 8;
 /// Default wind displacement extent used to dilate cull bounds, in metres.
 ///
 /// Foliage bounds must be dilated by however far wind can push a vertex, or blades blow
-/// outside their tile and get culled while still on screen — the failure Unreal papers
+/// outside their tile and get culled while still on screen — the failure other engines paper
 /// over with a manual bounds scale. This is a conservative global default until
 /// `wpo_extent` lands per type in `InstanceCullData` (plan §7.2, phase 4).
 pub const DEFAULT_WPO_EXTENT_METERS: f32 = 0.5;

@@ -20,6 +20,9 @@ use super::sub_props::{
 #[category("Wind", category_color = "#7EE787")]
 #[category("Interaction", category_color = "#A78BFA", default_collapsed = true)]
 #[category("Rendering", category_color = "#FB7185", default_collapsed = true)]
+// Two categories collapse by default: the lint reads the repeated `default_collapsed` key of
+// two different `category` attributes as one attribute written twice.
+#[allow(clippy::duplicated_attributes)]
 pub struct FoliageComponent {
     #[sub_props]
     pub general: GeneralFoliageProps,

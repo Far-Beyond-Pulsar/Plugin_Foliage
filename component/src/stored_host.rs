@@ -1,0 +1,500 @@
+//! The foliage plugin's per-renderer part for stored layers: it asks the meshes' host for the
+//! impostor atlas of each type of plant, and publishes which atlas each type has.
+//!
+//! ```text
+//! file decoded (worker) -> StoredFoliageComponent bound -> types known
+//! prepare_frame         one ImpostorWant a type, put on the layer's own entity
+//!                       (`helio_mesh_api::ImpostorWants`); no mesh object per plant or type
+//! meshes' host          loads the mesh, keys the atlas, loads or bakes it, holds it resident
+//!                       and writes the key into the want            (`impostor_owned`)
+//! TypeAtlasPublisher    each type's key at its pool offset -> `foliage_stored_type_atlas`,
+//!                       written only when an offset or a key changes
+//! StoredExpandPass      key -> slot in `impostor_ready`; a type whose atlas is not resident
+//!                       (no key yet, still loading, evicted) draws nothing as an impostor
+//! ```
+//!
+//! A plant of a type with no resident atlas is not lost: the cull still lists it and the
+//! expansion counts it (`W_NO_ATLAS`); it draws the frame its atlas becomes resident.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use engine_backend::scene::SharedScene;
+use engine_backend::subsystems::render::helio_renderer::RenderHostPart;
+use helio_core::{BufferHandle, SceneDerivation, SceneDerivationContext, SceneDerivationOutput};
+use helio_foliage_api::{StoredTypeAtlas, MAX_LAYERS, STORED_LAYER_ROWS, STORED_TYPE_ATLAS};
+use helio_mesh_api::{CanopyVolumes, ImpostorWant, ImpostorWants, OwnedGeometryWant, OwnedGeometryWants};
+use pulsar_scenedb::gpu::GpuMirrorHandle;
+use pulsar_scenedb::{Entity, World};
+
+use crate::stored::{StoredFoliageComponent, StoredLayerKey};
+
+/// What the type table's pool holds of one layer, and the wants of its types.
+#[derive(Clone)]
+struct Layer {
+    /// The layer's row in the component's pools (its entity's index).
+    row: u32,
+    wants: Vec<ImpostorWant>,
+}
+
+/// The layers' wants, shared by the part that makes them and the publisher that reads them.
+type Layers = Arc<Mutex<Vec<Layer>>>;
+
+/// A layer's types as the table is written: where they start in the pool and their atlas keys
+/// (`None`: none yet).
+pub struct LayerTypes {
+    pub offset: u32,
+    pub keys: Vec<Option<u128>>,
+}
+
+/// The rows of `foliage_stored_type_atlas`: one [`StoredTypeAtlas`] for each row of the types
+/// pool up to the last type of any layer, a type's at `offset + its index`, all zero where no
+/// layer has a type or a type has no key. Layers that share a range (equal files share one,
+/// the pool is content-interned) write the same keys.
+pub fn atlas_rows(layers: &[LayerTypes]) -> Vec<StoredTypeAtlas> {
+    let rows = layers
+        .iter()
+        .map(|layer| layer.offset as usize + layer.keys.len())
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    let mut table = vec![StoredTypeAtlas::default(); rows];
+    for layer in layers {
+        for (index, key) in layer.keys.iter().enumerate() {
+            table[layer.offset as usize + index] = StoredTypeAtlas::of(*key);
+        }
+    }
+    table
+}
+
+/// The words of `foliage_stored_layer_rows` for layers at `rows` (their entity indices): the
+/// count, then the rows, at most [`MAX_LAYERS`] of them (the cull visits no more). Padded with
+/// zeros to a power of two words, two at least, so the buffer's size says how many layers it
+/// has room for.
+pub fn layer_row_words(rows: &[u32]) -> Vec<u32> {
+    let rows = &rows[..rows.len().min(MAX_LAYERS as usize)];
+    let mut words = vec![rows.len() as u32];
+    words.extend_from_slice(rows);
+    words.resize(words.len().next_power_of_two().max(2), 0);
+    words
+}
+
+/// Publishes the types' atlas keys. A scene derivation: it writes the buffer when something
+/// it is made of changed, and publishes it every frame.
+struct TypeAtlasPublisher {
+    layers: Layers,
+    mirror: GpuMirrorHandle,
+    buffer: wgpu::Buffer,
+    rows: u32,
+    epoch: u64,
+    generation: u64,
+    /// What the buffer was last written from: each layer's row, range and key revisions.
+    written: Option<Vec<(u32, u32, u32, Vec<u64>)>>,
+    layer_rows: LayerRows,
+}
+
+/// The layers' rows as the cull lists them (`foliage_stored_layer_rows`).
+struct LayerRows {
+    buffer: wgpu::Buffer,
+    words: u32,
+    epoch: u64,
+    generation: u64,
+    written: Option<Vec<u32>>,
+}
+
+fn allocate_words(device: &wgpu::Device, words: u32) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Stored Foliage Layer Rows"),
+        size: u64::from(words.max(2)) * 4,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+fn allocate(device: &wgpu::Device, rows: u32) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Stored Foliage Type Atlas"),
+        size: u64::from(rows.max(1)) * std::mem::size_of::<StoredTypeAtlas>() as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+impl SceneDerivation for TypeAtlasPublisher {
+    fn name(&self) -> &'static str {
+        "StoredFoliageTypeAtlas"
+    }
+
+    fn derive(
+        &mut self,
+        ctx: &SceneDerivationContext<'_>,
+        _encoder: &mut wgpu::CommandEncoder,
+    ) -> SceneDerivationOutput {
+        let layers = self.layers.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        // Where each layer's types are in the pool: read from SceneDB's CPU copy of the
+        // handle table, a few layers a frame.
+        let store = self.mirror.store();
+        let ranges: Vec<(u32, u32)> = layers
+            .iter()
+            .map(|layer| {
+                StoredFoliageComponent::type_params_gpu_handle(store, layer.row)
+                    .map_or((0, 0), |handle| (handle.offset, handle.count))
+            })
+            .collect();
+        let signature: Vec<_> = layers
+            .iter()
+            .zip(&ranges)
+            .map(|(layer, &(offset, count))| {
+                (layer.row, offset, count, layer.wants.iter().map(ImpostorWant::revision).collect())
+            })
+            .collect();
+        if self.written.as_ref() != Some(&signature) {
+            let types: Vec<LayerTypes> = layers
+                .iter()
+                .zip(&ranges)
+                .map(|(layer, &(offset, count))| LayerTypes {
+                    offset,
+                    keys: layer.wants.iter().take(count as usize).map(ImpostorWant::key).collect(),
+                })
+                .collect();
+            let rows = atlas_rows(&types);
+            if rows.len() as u32 > self.rows {
+                self.rows = (rows.len() as u32).next_power_of_two();
+                self.buffer = allocate(ctx.device, self.rows);
+                self.epoch += 1;
+            }
+            ctx.queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&rows));
+            self.generation += 1;
+            self.written = Some(signature);
+        }
+        // The layers' rows, for the cull: written when the set of layers changes.
+        let layer_rows: Vec<u32> = layers.iter().map(|layer| layer.row).collect();
+        if self.layer_rows.written.as_ref() != Some(&layer_rows) {
+            let words = layer_row_words(&layer_rows);
+            if words.len() as u32 > self.layer_rows.words {
+                self.layer_rows.words = words.len() as u32;
+                self.layer_rows.buffer = allocate_words(ctx.device, self.layer_rows.words);
+                self.layer_rows.epoch += 1;
+            }
+            ctx.queue.write_buffer(&self.layer_rows.buffer, 0, bytemuck::cast_slice(&words));
+            self.layer_rows.generation += 1;
+            self.layer_rows.written = Some(layer_rows);
+        }
+        SceneDerivationOutput {
+            buffers: vec![(
+                STORED_TYPE_ATLAS.key(),
+                BufferHandle {
+                    buffer: self.buffer.clone(),
+                    epoch: self.epoch,
+                    row_bytes: std::mem::size_of::<StoredTypeAtlas>() as u64,
+                    content_generation: self.generation,
+                },
+            ),
+            (
+                STORED_LAYER_ROWS.key(),
+                BufferHandle {
+                    buffer: self.layer_rows.buffer.clone(),
+                    epoch: self.layer_rows.epoch,
+                    row_bytes: 4,
+                    content_generation: self.layer_rows.generation,
+                },
+            )],
+            flushed: Vec::new(),
+            recorded: false,
+        }
+    }
+}
+
+/// Whether the project asks for stored plants near the camera as real geometry.
+fn near_geometry_on() -> bool {
+    use engine_backend::subsystems::render::helio_renderer::project_settings;
+    helio_pass_foliage_place::FoliageSettings::from_settings(&project_settings::resolved(&helio_pass_foliage_place::FOLIAGE))
+        .near_geometry
+}
+
+/// Puts the layer's meshes on its entity as real-geometry wants, or takes them off (`None`).
+fn set_near(world: &mut World, entity: Entity, types: Option<&Arc<Vec<helio_foliage_api::StoredType>>>) {
+    match types {
+        Some(types) => world.insert(
+            entity,
+            OwnedGeometryWants(types.iter().map(|t| OwnedGeometryWant::new(t.mesh.clone(), t.materials.clone())).collect()),
+        ),
+        None => {
+            world.remove::<OwnedGeometryWants>(entity);
+        }
+    }
+}
+
+/// The stored layers of a scene and the wants made for them.
+#[derive(Default)]
+struct Wants {
+    /// Each layer's entity, the file it holds and the wants of its types.
+    held: HashMap<Entity, (StoredLayerKey, Vec<ImpostorWant>)>,
+    /// Whether the layers' meshes were asked for as real geometry (`foliage.near_geometry`).
+    near: bool,
+}
+
+impl Wants {
+    /// The bound layers of `world` that draw: entity, file and types. A layer whose
+    /// component instance is disabled on its object (the editor's component toggle,
+    /// `attachments::set_enabled`) is left out, so it leaves the cull's layer list and its
+    /// wants are let go, as with its own `enabled` off.
+    fn bound(world: &World) -> Vec<(Entity, StoredLayerKey, Arc<Vec<helio_foliage_api::StoredType>>, Arc<[helio_foliage_api::StoredCell]>, Arc<[helio_foliage_api::StoredInstance]>)> {
+        world
+            .query::<&StoredFoliageComponent>()
+            .filter(|(entity, layer)| {
+                layer.key != StoredLayerKey::default()
+                    && !layer.types.is_empty()
+                    && world
+                        .get::<pulsar_scene_model::attachments::ComponentOwner>(*entity)
+                        .is_none_or(|owner| owner.is_enabled())
+            })
+            .map(|(entity, layer)| (entity, layer.key, Arc::clone(&layer.types), Arc::clone(&layer.cells), Arc::clone(&layer.instances)))
+            .collect()
+    }
+
+    /// Whether the layers differ from what the wants were made for. Reads the few stored
+    /// components only; cheap enough for every frame.
+    fn differs(&self, world: &World) -> bool {
+        let bound = Self::bound(world);
+        near_geometry_on() != self.near
+            || bound.len() != self.held.len()
+            || bound
+                .iter()
+                .any(|(entity, key, _, _, _)| self.held.get(entity).is_none_or(|(held, _)| held != key))
+    }
+
+    /// Makes the wants of new and changed layers, puts them on the layers' entities, and lets
+    /// go of the ones of layers that are gone. The layers' wants, for the publisher.
+    fn apply(&mut self, world: &mut World) -> Vec<Layer> {
+        let bound = Self::bound(world);
+        let near = near_geometry_on();
+        let near_changed = near != self.near;
+        self.near = near;
+        let gone: Vec<Entity> = self
+            .held
+            .keys()
+            .filter(|entity| !bound.iter().any(|(e, _, _, _, _)| e == *entity))
+            .copied()
+            .collect();
+        for entity in gone {
+            self.held.remove(&entity);
+            // The component goes with a removed entity; a live one still holds wants.
+            if world.is_alive(entity) {
+                world.remove::<ImpostorWants>(entity);
+                world.remove::<OwnedGeometryWants>(entity);
+                world.remove::<CanopyVolumes>(entity);
+            }
+        }
+        for (entity, key, types, cells, plants) in bound {
+            if self.held.get(&entity).is_some_and(|(held, _)| *held == key) {
+                if near_changed {
+                    set_near(world, entity, near.then_some(&types));
+                }
+                continue;
+            }
+            let wants: Vec<ImpostorWant> = types
+                .iter()
+                .map(|t| ImpostorWant::new(t.mesh.clone(), t.materials.clone()))
+                .collect();
+            world.insert(entity, ImpostorWants(wants.clone()));
+            // The same meshes as real geometry for the near field, held resident by the meshes' host.
+            set_near(world, entity, near.then_some(&types));
+            // The layer's canopy, for the ray scene to trace when ray tracing is on (nothing is built until it asks).
+            world.insert(entity, CanopyVolumes(Arc::new(crate::canopy::StoredCanopy::new(cells, plants, &types))));
+            self.held.insert(entity, (key, wants));
+        }
+        let mut layers: Vec<Layer> = self
+            .held
+            .iter()
+            .map(|(entity, (_, wants))| Layer { row: entity.index(), wants: wants.clone() })
+            .collect();
+        layers.sort_by_key(|layer| layer.row);
+        layers
+    }
+}
+
+/// The foliage plugin's part of one renderer.
+#[derive(Default)]
+pub struct FoliageHostPart {
+    wants: Wants,
+    layers: Layers,
+}
+
+impl FoliageHostPart {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl RenderHostPart for FoliageHostPart {
+    fn derivations(
+        &mut self,
+        device: &Arc<wgpu::Device>,
+        mirror: &GpuMirrorHandle,
+    ) -> Vec<Box<dyn SceneDerivation>> {
+        vec![Box::new(TypeAtlasPublisher {
+            layers: Arc::clone(&self.layers),
+            mirror: mirror.clone(),
+            buffer: allocate(device, 1),
+            rows: 1,
+            epoch: 1,
+            generation: 1,
+            written: None,
+            layer_rows: LayerRows { buffer: allocate_words(device, 2), words: 2, epoch: 1, generation: 1, written: None },
+        })]
+    }
+
+    fn prepare_frame(&mut self, scene: &SharedScene) {
+        if !self.wants.differs(&scene.read().world) {
+            return;
+        }
+        let layers = self.wants.apply(&mut scene.write().world);
+        *self.layers.lock().unwrap_or_else(|p| p.into_inner()) = layers;
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use helio_foliage_api::StoredType;
+    use helio_mesh_api::ImpostorReadyRow;
+
+    fn layer(key: u128, meshes: &[&str]) -> StoredFoliageComponent {
+        StoredFoliageComponent {
+            key: StoredLayerKey(key),
+            types: Arc::new(
+                meshes
+                    .iter()
+                    .map(|mesh| StoredType {
+                        mesh: (*mesh).into(),
+                        materials: String::new(),
+                        radius: 1.0,
+                        height: 2.0,
+                    })
+                    .collect(),
+            ),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_layer_rows_are_listed_with_their_count_whatever_the_row_numbers_are() {
+        assert_eq!(layer_row_words(&[]), [0, 0], "no layer: count 0, room for one");
+        assert_eq!(layer_row_words(&[2050]), [1, 2050], "a row past MAX_LAYERS is kept");
+        assert_eq!(layer_row_words(&[7, 9]), [2, 7, 9, 0], "padded to a power of two words");
+        let many: Vec<u32> = (0..100).collect();
+        let words = layer_row_words(&many);
+        assert_eq!(words[0], MAX_LAYERS, "no more layers than the cull visits");
+        assert_eq!(words.len(), 128);
+    }
+
+    #[test]
+    fn a_row_is_the_key_low_word_first_as_the_ready_table_lists_it() {
+        let key = 0x0000_0004_0000_0003_0000_0002_0000_0001u128;
+        assert_eq!(StoredTypeAtlas::of(Some(key)).key, ImpostorReadyRow::new(key, 0).key);
+        assert_eq!(StoredTypeAtlas::of(Some(key)).key, [1, 2, 3, 4]);
+        assert_eq!(StoredTypeAtlas::of(None).key, [0; 4], "no key: none");
+        assert_eq!(std::mem::size_of::<StoredTypeAtlas>(), 16);
+    }
+
+    #[test]
+    fn the_table_holds_each_layers_keys_at_its_offset_and_zero_elsewhere() {
+        let rows = atlas_rows(&[
+            LayerTypes { offset: 2, keys: vec![Some(5), None, Some(7)] },
+            LayerTypes { offset: 0, keys: vec![Some(9)] },
+        ]);
+        let keys: Vec<[u32; 4]> = rows.iter().map(|row| row.key).collect();
+        assert_eq!(keys.len(), 5, "up to the last type of any layer");
+        assert_eq!(keys[0], StoredTypeAtlas::of(Some(9)).key);
+        assert_eq!(keys[1], [0; 4], "a pool row no layer owns");
+        assert_eq!(keys[2], StoredTypeAtlas::of(Some(5)).key);
+        assert_eq!(keys[3], [0; 4], "a type whose atlas is not known");
+        assert_eq!(keys[4], StoredTypeAtlas::of(Some(7)).key);
+    }
+
+    #[test]
+    fn layers_that_share_a_range_write_one_table_and_an_empty_one_has_a_row() {
+        let rows = atlas_rows(&[
+            LayerTypes { offset: 4, keys: vec![Some(1), Some(2)] },
+            LayerTypes { offset: 4, keys: vec![Some(1), Some(2)] },
+        ]);
+        assert_eq!(rows.len(), 6);
+        assert_eq!(rows[5], StoredTypeAtlas::of(Some(2)));
+        assert_eq!(atlas_rows(&[]).len(), 1, "a buffer is never empty");
+    }
+
+    #[test]
+    fn a_bound_layer_gets_a_want_a_type_on_its_own_entity_and_a_gone_one_lets_go() {
+        let mut world = World::new();
+        let (a, b) = (world.spawn(), world.spawn());
+        let mut wants = Wants::default();
+        assert!(!wants.differs(&world), "no layer: nothing to do");
+        // A layer whose file has not decoded yet has no types: nothing wanted.
+        world.insert(a, StoredFoliageComponent::default());
+        assert!(!wants.differs(&world));
+
+        world.insert(a, layer(11, &["assets/tree.mesh", "assets/rock.mesh"]));
+        world.insert(b, layer(11, &["assets/tree.mesh", "assets/rock.mesh"]));
+        assert!(wants.differs(&world));
+        let layers = wants.apply(&mut world);
+        assert_eq!(layers.len(), 2);
+        assert!(world.get::<CanopyVolumes>(a).is_some(), "the layer offers its canopy to the ray scene");
+        let on_a = &world.get::<ImpostorWants>(a).expect("wants on the layer's entity").0;
+        assert_eq!(on_a.len(), 2, "one a type, not one a plant");
+        assert_eq!(on_a[0].mesh_asset(), "assets/tree.mesh");
+        assert_eq!(on_a[1].mesh_asset(), "assets/rock.mesh");
+        assert!(!wants.differs(&world), "nothing changed since");
+
+        // The keys the host writes are what the publisher reads.
+        on_a[0].publish(Some(42));
+        assert_eq!(layers[0].wants[0].key(), Some(42));
+
+        // A rewritten file is a new key: new wants, the old ones let go with the component.
+        let before = world.get::<ImpostorWants>(a).unwrap().0[0].clone();
+        world.insert(a, layer(12, &["assets/tree.mesh"]));
+        assert!(wants.differs(&world));
+        wants.apply(&mut world);
+        let after = &world.get::<ImpostorWants>(a).unwrap().0;
+        assert_eq!(after.len(), 1);
+        assert!(!after[0].is(&before));
+
+        // A layer gone (its component removed): its wants go.
+        world.remove::<StoredFoliageComponent>(b);
+        assert!(wants.differs(&world));
+        wants.apply(&mut world);
+        assert!(world.get::<ImpostorWants>(b).is_none());
+        assert!(world.get::<CanopyVolumes>(b).is_none(), "and takes it back with the layer");
+        assert!(world.get::<ImpostorWants>(a).is_some());
+    }
+
+    /// The editor's component toggle (`attachments::set_enabled`) takes a layer out of the
+    /// cull's list, and turning it back on brings it back.
+    #[test]
+    fn a_disabled_component_instance_draws_nothing() {
+        use pulsar_scene_model::attachments::ComponentOwner;
+        let mut world = World::new();
+        let (object, layer_entity) = (world.spawn(), world.spawn());
+        world.insert(layer_entity, layer(21, &["assets/tree.mesh"]));
+        world.insert(layer_entity, ComponentOwner::new(object, true));
+        let mut wants = Wants::default();
+        assert_eq!(wants.apply(&mut world).len(), 1);
+
+        world.insert(layer_entity, ComponentOwner::new(object, false));
+        assert!(wants.differs(&world), "disabling is a change");
+        assert!(wants.apply(&mut world).is_empty(), "a disabled layer is not visited");
+        assert!(world.get::<ImpostorWants>(layer_entity).is_none(), "and lets go of its wants");
+
+        world.insert(layer_entity, ComponentOwner::new(object, true));
+        assert!(wants.differs(&world));
+        assert_eq!(wants.apply(&mut world).len(), 1);
+    }
+}
