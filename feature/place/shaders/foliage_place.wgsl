@@ -143,9 +143,9 @@ fn blade_seed(coord_x: i32, coord_z: i32, lane: u32, generation: u32) -> u32 {
     return h;
 }
 
-/// Transcription of `crate::hash_to_unit`: top 24 bits over 2^24, strictly below 1.0.
+/// Delegates to `frame_unit` (`//!use frame_hash`): top 24 bits over 2^24, strictly below 1.0.
 fn hash_to_unit(hash: u32) -> f32 {
-    return f32(hash >> 8u) * (1.0 / 16777216.0);
+    return frame_unit(hash);
 }
 
 /// The seed generation of band `band`'s tiles: the bands' tiles are distinct draws.
