@@ -138,7 +138,7 @@ status = "verified"
 [[pass]]
 crate = "helio-pass-foliage-place"
 in_default_graph = false
-reads = ["foliage_interactors", "foliage_layers", "foliage_types", "foliage_wind"]
+reads = ["foliage_interactors", "foliage_layers", "foliage_stored_layer_rows", "foliage_stored_type_atlas", "foliage_types", "foliage_wind", "impostor_mean", "impostor_ready", "owned_composed", "owned_composed_parts", "owned_geometry", "owned_geometry_sections", "owned_placements"]
 owner = "helio-presets (mapping); helio-pass-foliage-place (algorithm)"
 disposition = "keep: reads the environment join's foliage outputs, derived from FoliageComponent (Phase 4); limitations #1061-#1064"
 target_contract = "Phase 6; 03-gpu-reflection-and-rendering.md"
@@ -196,3 +196,85 @@ disposition = "keep: one wind row for all foliage: the first placed foliage comp
 target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
 test = "plugins/vendor/foliage/tests/scene_rows.rs (foliage_types_layers_and_wind_are_packed, foliage_sways_in_the_global_wind_unless_it_opts_out); plugins/installed/tests/render_acceptance.rs (foliage_sways_in_the_global_wind_on_the_frame_clock)"
 status = "verified"
+
+# -- Stored-foliage GPU buffer rows (Pulsar-Native#2312 gate run) --
+
+[[buffer]]
+key = "foliage_stored_cells"
+producers = ["StoredFoliageComponent"]
+consumers = ["helio-foliage-api"]
+owner = "plugins/vendor/foliage/component"
+disposition = "keep: a row of the stored-foliage GPU store; producer and consumer columns are the ones the source declares (.agents/FOLIAGE_STORED_PLAN.md)"
+target_contract = ".agents/FOLIAGE_STORED_PLAN.md"
+test = "none: no named test covers the stored-foliage rows yet"
+status = "unverified"
+
+[[buffer]]
+key = "foliage_stored_instances"
+producers = ["StoredFoliageComponent"]
+consumers = ["helio-foliage-api"]
+owner = "plugins/vendor/foliage/component"
+disposition = "keep: a row of the stored-foliage GPU store; producer and consumer columns are the ones the source declares (.agents/FOLIAGE_STORED_PLAN.md)"
+target_contract = ".agents/FOLIAGE_STORED_PLAN.md"
+test = "none: no named test covers the stored-foliage rows yet"
+status = "unverified"
+
+[[buffer]]
+key = "foliage_stored_layer_flags"
+producers = ["StoredFoliageComponent"]
+consumers = []
+owner = "plugins/vendor/foliage/component"
+disposition = "keep: a row of the stored-foliage GPU store; producer and consumer columns are the ones the source declares (.agents/FOLIAGE_STORED_PLAN.md)"
+target_contract = ".agents/FOLIAGE_STORED_PLAN.md"
+test = "none: no named test covers the stored-foliage rows yet"
+status = "unverified"
+
+[[buffer]]
+key = "foliage_stored_layer_rows"
+producers = []
+consumers = ["foliage_component", "helio-pass-foliage-place"]
+owner = "plugins/vendor/foliage/component"
+disposition = "keep: a row of the stored-foliage GPU store; producer and consumer columns are the ones the source declares (.agents/FOLIAGE_STORED_PLAN.md)"
+target_contract = ".agents/FOLIAGE_STORED_PLAN.md"
+test = "none: no named test covers the stored-foliage rows yet"
+status = "unverified"
+
+[[buffer]]
+key = "foliage_stored_type_atlas"
+producers = []
+consumers = ["foliage_component", "helio-pass-foliage-place"]
+owner = "plugins/vendor/foliage/component"
+disposition = "keep: a row of the stored-foliage GPU store; producer and consumer columns are the ones the source declares (.agents/FOLIAGE_STORED_PLAN.md)"
+target_contract = ".agents/FOLIAGE_STORED_PLAN.md"
+test = "none: no named test covers the stored-foliage rows yet"
+status = "unverified"
+
+[[buffer]]
+key = "foliage_stored_type_geometry"
+producers = ["StoredFoliageComponent"]
+consumers = ["helio-foliage-api"]
+owner = "plugins/vendor/foliage/component"
+disposition = "keep: a row of the stored-foliage GPU store; producer and consumer columns are the ones the source declares (.agents/FOLIAGE_STORED_PLAN.md)"
+target_contract = ".agents/FOLIAGE_STORED_PLAN.md"
+test = "none: no named test covers the stored-foliage rows yet"
+status = "unverified"
+
+[[buffer]]
+key = "foliage_stored_types"
+producers = ["StoredFoliageComponent"]
+consumers = ["helio-foliage-api"]
+owner = "plugins/vendor/foliage/component"
+disposition = "keep: a row of the stored-foliage GPU store; producer and consumer columns are the ones the source declares (.agents/FOLIAGE_STORED_PLAN.md)"
+target_contract = ".agents/FOLIAGE_STORED_PLAN.md"
+test = "none: no named test covers the stored-foliage rows yet"
+status = "unverified"
+
+[[site]]
+pattern = "asset-binding"
+file = "plugins/vendor/foliage/component/src/stored.rs"
+count = 1
+owner = "plugins/vendor/foliage/component/src/stored.rs"
+disposition = "keep: the stored-foliage component's own asset binding"
+target_contract = ".agents/FOLIAGE_STORED_PLAN.md"
+test = "none: no named test covers this site"
+status = "unverified"

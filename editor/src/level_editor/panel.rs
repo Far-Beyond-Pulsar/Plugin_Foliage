@@ -16,7 +16,6 @@ use ui::{
     checkbox::Checkbox,
     h_flex,
     input::{InputEvent, InputState, TextInput},
-    popover::Popover,
     v_flex,
 };
 use ui_common::{AssetPickedEvent, AssetPicker, AssetQuery};
@@ -925,20 +924,16 @@ impl FoliageSetsPanel {
                         .text_color(theme.muted_foreground)
                         .child(t!("LevelEditor.FoliagePanel.Mesh").to_string()),
                 )
-                .child(
-                    Popover::<AssetPicker>::new(format!("foliage-mesh-picker-{}", member_id.0))
-                        .anchor(Corner::BottomRight)
-                        .trigger(
-                            Button::new(format!("foliage_mesh_btn_{}", member_id.0))
-                                .label(mesh_label)
-                                .icon(IconName::Cube)
-                                .small()
-                                .w_full()
-                                .ghost()
-                                .dropdown_caret(true),
-                        )
-                        .content(move |_window, _cx| picker.clone()),
-                )
+                .child(AssetPicker::control(
+                    picker.clone(),
+                    format!("foliage-mesh-picker-{}", member_id.0),
+                    Corner::BottomRight,
+                    Button::new(format!("foliage_mesh_btn_{}", member_id.0))
+                        .small()
+                        .w_full()
+                        .ghost(),
+                    mesh_label,
+                ))
                 .into_any_element(),
             None => div().into_any_element(),
         };
