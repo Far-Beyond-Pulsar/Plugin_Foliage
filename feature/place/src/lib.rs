@@ -133,8 +133,8 @@ pub use pass::{
     PLACE_SNIPPETS,
 };
 pub use reference::{
-    chart_noise, flat_ground, foliage_hash, patch_weight, place_tile_reference, type_grows,
-    ReferenceCandidate, ReferenceGround, ReferencePlacement,
+    chart_noise, flat_ground, patch_weight, place_tile_reference, type_grows, ReferenceCandidate,
+    ReferenceGround, ReferencePlacement,
 };
 pub use residency::{RingUpdate, TileRing};
 pub use settings::{FoliageSettings, FOLIAGE};

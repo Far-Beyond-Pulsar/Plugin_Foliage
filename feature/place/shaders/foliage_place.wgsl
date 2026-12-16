@@ -1,4 +1,5 @@
 //!use helio_foliage_common
+//!use frame_hash
 //!use helio_foliage_ground
 // Foliage placement — stage 1 of `FoliagePlacePass`, on any ground (`contract::ground`),
 // in every band (`contract::bands`).
@@ -142,9 +143,9 @@ fn blade_seed(coord_x: i32, coord_z: i32, lane: u32, generation: u32) -> u32 {
     return h;
 }
 
-/// Transcription of `crate::hash_to_unit`: top 24 bits over 2^24, strictly below 1.0.
+/// Delegates to `frame_unit` (`//!use frame_hash`): top 24 bits over 2^24, strictly below 1.0.
 fn hash_to_unit(hash: u32) -> f32 {
-    return f32(hash >> 8u) * (1.0 / 16777216.0);
+    return frame_unit(hash);
 }
 
 /// The seed generation of band `band`'s tiles: the bands' tiles are distinct draws.
@@ -285,7 +286,7 @@ fn candidate_uv(candidate: u32, seed: u32, cubes: vec2<u32>, band: FoliageBand) 
     // Two independent draws: a rotation of the same word would tie v to the low
     // bits of u (v = frac(2048 u)), so the spots a cell's seeds give would not be
     // spread over the cell in two dimensions.
-    let pick = vec2<f32>(hash_to_unit(seed), hash_to_unit(foliage_hash(seed ^ 0x68bc21ebu)));
+    let pick = vec2<f32>(hash_to_unit(seed), hash_to_unit(frame_hash(seed ^ 0x68bc21ebu)));
     if cubes.x > 0u {
         let ku = owned_cube(cell.x, grid, cubes.x, pick.x);
         let kv = owned_cube(cell.y, grid, cubes.y, pick.y);
@@ -307,7 +308,7 @@ fn frame_point(frame: TileFrame, uv: vec2<f32>, h: f32) -> vec3<f32> {
 
 /// A lattice hash in `[0, 1)`.
 fn lattice(i: vec2<i32>, salt: u32) -> f32 {
-    return foliage_unit(foliage_hash(bitcast<u32>(i.x) * 73856093u ^ bitcast<u32>(i.y) * 19349663u ^ salt));
+    return frame_unit(frame_hash(bitcast<u32>(i.x) * 73856093u ^ bitcast<u32>(i.y) * 19349663u ^ salt));
 }
 
 /// Value noise in `[0, 1]` over the chart at the point `uv` of the tile at band `coord`

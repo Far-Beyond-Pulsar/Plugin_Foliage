@@ -436,18 +436,19 @@ pub struct FoliageGBufferPass {
     boxes: Arc<wgpu::Buffer>,
     box_state: Arc<wgpu::Buffer>,
     /// Valid only when the SceneDB columns have not been registered yet. Authored
-    /// foliage never enters either placeholder; the bind group resolves the mirror's
-    /// `foliage_wind`/`foliage_types` buffers directly each frame.
-    placeholder_wind: wgpu::Buffer,
+    /// foliage never enters this placeholder; the bind group resolves the mirror's
+    /// `foliage_types` buffer directly each frame.
     placeholder_type: wgpu::Buffer,
     lod_buf: wgpu::Buffer,
     lod_uniforms_written: bool,
 
     /// `FoliagePlacePass::interactors`: this frame's interactors in render space.
     interactors: Arc<wgpu::Buffer>,
+    /// `FoliagePlacePass::wind`: this frame's resolved active wind row (48 bytes).
+    wind: Arc<wgpu::Buffer>,
 
     bind_group_0: Option<wgpu::BindGroup>,
-    bind_group_0_key: Option<(wgpu::Buffer, wgpu::Buffer, wgpu::Buffer)>,
+    bind_group_0_key: Option<(wgpu::Buffer, wgpu::Buffer)>,
     /// The band table (`FoliagePlacePass::bands_buffer`): where each slot's tufts draw
     /// and how they thin.
     bands: Arc<wgpu::Buffer>,
@@ -502,6 +503,7 @@ impl FoliageGBufferPass {
         foliage_indirect: Arc<wgpu::Buffer>,
         bands: Arc<wgpu::Buffer>,
         interactors: Arc<wgpu::Buffer>,
+        wind: Arc<wgpu::Buffer>,
         view: helio_core::ViewDescription,
     ) -> Self {
         Self::build(
@@ -514,6 +516,7 @@ impl FoliageGBufferPass {
                 foliage_indirect,
                 bands,
                 interactors,
+                wind,
             ],
             view,
             None,
@@ -535,6 +538,7 @@ impl FoliageGBufferPass {
         occurrence_indirect: Arc<wgpu::Buffer>,
         bands: Arc<wgpu::Buffer>,
         interactors: Arc<wgpu::Buffer>,
+        wind: Arc<wgpu::Buffer>,
         view: helio_core::ViewDescription,
         occurrences: OccurrenceInputs,
     ) -> Self {
@@ -548,6 +552,7 @@ impl FoliageGBufferPass {
                 occurrence_indirect,
                 bands,
                 interactors,
+                wind,
             ],
             view,
             Some(occurrences),
@@ -556,11 +561,11 @@ impl FoliageGBufferPass {
 
     fn build(
         device: &wgpu::Device,
-        producer: [Arc<wgpu::Buffer>; 7],
+        producer: [Arc<wgpu::Buffer>; 8],
         view: helio_core::ViewDescription,
         occurrences: Option<OccurrenceInputs>,
     ) -> Self {
-        let [blade_arena, tile_table, tile_frames, visible_blades, foliage_indirect, bands, interactors] =
+        let [blade_arena, tile_table, tile_frames, visible_blades, foliage_indirect, bands, interactors, wind] =
             producer;
         // ── Region stride ─────────────────────────────────────────────────────
         // Derived from the buffer the producer sized, so there is no third place for
@@ -590,12 +595,6 @@ impl FoliageGBufferPass {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         }));
-        let placeholder_wind = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("FoliageGBuffer/WindPlaceholder"),
-            size: std::mem::size_of::<helio_pass_foliage_place::GpuWind>() as u64,
-            usage: wgpu::BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
         let placeholder_type = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("FoliageGBuffer/TypesPlaceholder"),
             size: std::mem::size_of::<GpuFoliageType>() as u64,
@@ -772,11 +771,11 @@ impl FoliageGBufferPass {
             globals_buf,
             boxes,
             box_state,
-            placeholder_wind,
             placeholder_type,
             lod_buf,
             lod_uniforms_written: false,
             interactors,
+            wind,
             bind_group_0: None,
             bind_group_0_key: None,
             bands,
@@ -1102,17 +1101,12 @@ impl RenderPass for FoliageGBufferPass {
         // `self.bind_group_0 = ...` would not compile. The created bind group owns its
         // references, so nothing escapes the block.
         let (key, rebuilt) = {
-            let wind_buffer = ctx
-                .scene_buffers
-                .get(helio_foliage_api::FOLIAGE_WIND.key())
-                .map(|h| &h.buffer)
-                .unwrap_or(&self.placeholder_wind);
             let type_buffer = ctx
                 .scene_buffers
                 .get(helio_foliage_api::FOLIAGE_TYPES.key())
                 .map(|h| &h.buffer)
                 .unwrap_or(&self.placeholder_type);
-            let key = (ctx.camera.clone(), wind_buffer.clone(), type_buffer.clone());
+            let key = (ctx.camera.clone(), type_buffer.clone());
             let rebuilt = if self.bind_group_0_key.as_ref() != Some(&key) {
                 log::debug!("FoliageGBuffer: rebuilding bind group 0");
                 Some(ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1129,7 +1123,7 @@ impl RenderPass for FoliageGBufferPass {
                         },
                         wgpu::BindGroupEntry {
                             binding: 2,
-                            resource: wind_buffer.as_entire_binding(),
+                            resource: self.wind.as_entire_binding(),
                         },
                         wgpu::BindGroupEntry {
                             binding: 3,
@@ -1290,9 +1284,10 @@ fn layout_0(device: &wgpu::Device, label: &str, boxes: bool) -> wgpu::BindGroupL
 
 /// The snippets the foliage G-buffer module (draw and boxes) includes (the
 /// pass and the shader validation test share this list, so they cannot drift).
-pub const SHADER_SNIPPETS: [helio_core::shader::ShaderSnippet; 5] = [
+pub const SHADER_SNIPPETS: [helio_core::shader::ShaderSnippet; 6] = [
     helio_pass_foliage_place::WIND_SNIPPET,
     helio_pass_foliage_place::COMMON_SNIPPET,
+    helio_frame_api::sampling::HASH_SNIPPET,
     helio_frame_api::gbuffer::OUTPUT_SNIPPET,
     helio_frame_api::gbuffer::SURFACE_SNIPPET,
     helio_portal_api::PORTAL_CHAIN_SNIPPET,
@@ -1369,7 +1364,6 @@ pub struct FoliageBoxesPass {
     layout_3: wgpu::BindGroupLayout,
     empty_group: wgpu::BindGroup,
     expansions: Vec<BoxExpansion>,
-    placeholder_wind: wgpu::Buffer,
     placeholder_type: wgpu::Buffer,
     active: bool,
 }
@@ -1378,13 +1372,13 @@ pub struct FoliageBoxesPass {
 /// group 3), its buffers and bind groups.
 struct BoxExpansion {
     expand: helio_core::shader::DeferredCompute,
-    group_0: Option<((wgpu::Buffer, wgpu::Buffer, wgpu::Buffer), wgpu::BindGroup)>,
+    group_0: Option<((wgpu::Buffer, wgpu::Buffer), wgpu::BindGroup)>,
     group_2: wgpu::BindGroup,
     group_3: Option<wgpu::BindGroup>,
     globals: Arc<wgpu::Buffer>,
-    /// Blade arena, tile table, tile frames, visible list, the cull's draws, bands and
-    /// interactors (`FoliagePlacePass`'s, as the draw reads them).
-    producer: [Arc<wgpu::Buffer>; 7],
+    /// Blade arena, tile table, tile frames, visible list, the cull's draws, bands,
+    /// interactors and resolved wind (`FoliagePlacePass`'s, as the draw reads them).
+    producer: [Arc<wgpu::Buffer>; 8],
     box_state: Arc<wgpu::Buffer>,
 }
 
@@ -1461,10 +1455,6 @@ impl FoliageBoxesPass {
             layout_3,
             empty_group,
             expansions: Vec::new(),
-            placeholder_wind: placeholder(
-                "FoliageBoxes/WindPlaceholder",
-                std::mem::size_of::<helio_pass_foliage_place::GpuWind>() as u64,
-            ),
             placeholder_type: placeholder(
                 "FoliageBoxes/TypesPlaceholder",
                 std::mem::size_of::<GpuFoliageType>() as u64,
@@ -1483,6 +1473,7 @@ impl FoliageBoxesPass {
             &draw.foliage_indirect,
             &draw.bands,
             &draw.interactors,
+            &draw.wind,
         ]
         .map(Arc::clone);
         let group_2 = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1594,20 +1585,16 @@ impl RenderPass for FoliageBoxesPass {
         if !self.active {
             return Ok(());
         }
-        let wind = ctx
-            .scene_buffers
-            .get(helio_foliage_api::FOLIAGE_WIND.key())
-            .map(|h| &h.buffer)
-            .unwrap_or(&self.placeholder_wind);
         let types = ctx
             .scene_buffers
             .get(helio_foliage_api::FOLIAGE_TYPES.key())
             .map(|h| &h.buffer)
             .unwrap_or(&self.placeholder_type);
-        let key = (ctx.camera.clone(), wind.clone(), types.clone());
+        let key = (ctx.camera.clone(), types.clone());
         for expansion in &mut self.expansions {
             if expansion.group_0.as_ref().is_none_or(|(k, _)| *k != key) {
-                let [blades, tiles, frames, visible, _, bands, interactors] = &expansion.producer;
+                let [blades, tiles, frames, visible, _, bands, interactors, wind] =
+                    &expansion.producer;
                 let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("FoliageBoxes BG 0"),
                     layout: &self.layout_0,

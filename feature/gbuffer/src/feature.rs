@@ -55,6 +55,7 @@ pub fn foliage_passes(
         Arc::clone(&place.foliage_indirect),
         Arc::clone(&place.bands_buffer),
         Arc::clone(&place.interactors),
+        Arc::clone(&place.wind),
         view,
     );
     draw.quality = settings.quality;
@@ -69,6 +70,7 @@ pub fn foliage_passes(
         Arc::clone(&place.occurrence_indirect),
         Arc::clone(&place.bands_buffer),
         Arc::clone(&place.interactors),
+        Arc::clone(&place.wind),
         view,
         OccurrenceInputs {
             chains: Arc::clone(&place.occurrence_chains),

@@ -36,11 +36,6 @@ pub const L1_BOXES: u32 = 5;
 /// A smooth tuft's base: its blades root within this many metres of its centre.
 pub const TUFT_BASE: f32 = 0.03;
 
-/// `foliage_hash` (PCG output permutation).
-pub fn hash(x: u32) -> u32 {
-    helio_pass_foliage_place::foliage_hash(x)
-}
-
 /// A grid compass step (`compass_step`): the eight neighbours of a cube, axis steps first.
 pub fn compass_step(i: u32) -> [f32; 2] {
     [

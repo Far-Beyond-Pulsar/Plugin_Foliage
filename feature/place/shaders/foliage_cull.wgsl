@@ -1,5 +1,6 @@
 //!use helio_prelude
 //!use helio_foliage_common
+//!use frame_hash
 //!use helio_foliage_visibility
 //!use portal_chain
 // Foliage tile cull, cluster cull + compaction, and indirect finalize — stages 2 and 3

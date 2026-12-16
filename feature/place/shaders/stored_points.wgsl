@@ -69,12 +69,6 @@ fn point_count() -> u32 {
     return min(counters[C_POINTS], pts.capacity - front);
 }
 
-fn pcg(v: u32) -> u32 {
-    let s = v * 747796405u + 2891336453u;
-    let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
-    return (w >> 22u) ^ w;
-}
-
 fn rnd01(h: u32) -> f32 {
     return f32(h >> 8u) / 16777216.0;
 }
@@ -82,7 +76,7 @@ fn rnd01(h: u32) -> f32 {
 // A number in [0, 1) for (pixel, frame, point, channel): white noise, new every frame, so the
 // temporal resolve integrates the estimator (the reference's NOISE 0).
 fn rand(p: vec2<u32>, key: u32, channel: u32) -> f32 {
-    return rnd01(pcg(p.x * 1973u + p.y * 9277u) ^ pcg(pts.frame * 2654435761u + key * 97u + channel));
+    return rnd01(helio_pcg(p.x * 1973u + p.y * 9277u) ^ helio_pcg(pts.frame * 2654435761u + key * 97u + channel));
 }
 
 fn find_ready(key: vec4<u32>) -> u32 {
@@ -331,7 +325,7 @@ fn tinted(v: PointView) -> vec3<f32> {
     if v.tint != 0u {
         return impostor_tree_tint(v.tint, v.mean.albedo.rgb);
     }
-    return v.mean.albedo.rgb * (0.9 + 0.2 * rnd01(pcg(v.seed * 7919u + 11u)));
+    return v.mean.albedo.rgb * (0.9 + 0.2 * rnd01(helio_pcg(v.seed * 7919u + 11u)));
 }
 
 @compute @workgroup_size(64)

@@ -5,7 +5,8 @@
 //! ([`tuft_blade`]): they fan out from a tight base, lean out more at the rim, bend more
 //! towards the tip, and some lie over.
 
-use crate::{foliage_hash, hash_to_unit, GpuFoliageType, FOLIAGE_STACK_CUBES};
+use crate::{hash_to_unit, GpuFoliageType, FOLIAGE_STACK_CUBES};
+use helio_frame_api::sampling::hash;
 
 /// Cubes a blocky blade steps sideways by at most (L0's strip; L1 takes fewer).
 pub const FOLIAGE_STACK_STEPS: u32 = 4;
@@ -33,17 +34,17 @@ pub fn tuft_blade(
     j: u32,
     n: u32,
 ) -> Blade {
-    let h = foliage_hash(
+    let h = hash(
         seed.wrapping_mul(0x9e37_79b1)
             .wrapping_add(j.wrapping_mul(0x85eb_ca6b))
             .wrapping_add(0x27d4_eb2f),
     );
-    let h2 = foliage_hash(h ^ 0x1656_67b1);
+    let h2 = hash(h ^ 0x1656_67b1);
     let unit = hash_to_unit;
     let rim = if j == 0 { 0.0 } else { 0.35 + 0.65 * unit(h) };
     let angle = std::f32::consts::TAU * (turn + (j as f32 + 0.35 * unit(h2)) / n.max(1) as f32);
     let compass = ((turn * 8.0) as u32 + j * 3) % 8;
-    let fallen = unit(foliage_hash(h ^ 0x9e37_79b9)) < ty.fall_chance && j != 0;
+    let fallen = unit(hash(h ^ 0x9e37_79b9)) < ty.fall_chance && j != 0;
     let mut lean = (ty.lean_range[0] + (ty.lean_range[1] - ty.lean_range[0]) * rim)
         * (0.75 + 0.5 * unit(h2 >> 3));
     let curve = ty.curve * (0.6 + 0.8 * unit(h >> 5));

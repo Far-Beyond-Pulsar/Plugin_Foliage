@@ -31,11 +31,15 @@ const FRAME_BYTES: u64 = std::mem::size_of::<GpuTileFrame>() as u64;
 /// of a few hundred metres never leaves outside cliffs that tall.
 /// The snippets `foliage_place.wgsl` is compiled with (the pass and the
 /// shader validation test share this list, so they cannot drift).
-pub const PLACE_SNIPPETS: [helio_core::shader::ShaderSnippet; 2] =
-    [crate::COMMON_SNIPPET, crate::GROUND_SNIPPET];
-/// The snippets `foliage_cull.wgsl` is compiled with.
-pub const CULL_SNIPPETS: [helio_core::shader::ShaderSnippet; 4] = [
+pub const PLACE_SNIPPETS: [helio_core::shader::ShaderSnippet; 3] = [
     crate::COMMON_SNIPPET,
+    helio_frame_api::sampling::HASH_SNIPPET,
+    crate::GROUND_SNIPPET,
+];
+/// The snippets `foliage_cull.wgsl` is compiled with.
+pub const CULL_SNIPPETS: [helio_core::shader::ShaderSnippet; 5] = [
+    crate::COMMON_SNIPPET,
+    helio_frame_api::sampling::HASH_SNIPPET,
     crate::VISIBILITY_SNIPPET,
     crate::GROUND_SNIPPET,
     helio_portal_api::PORTAL_CHAIN_SNIPPET,
@@ -151,6 +155,12 @@ pub struct FoliagePlacePass {
     /// rows of [`INTERACTOR_BYTES`] (`Interactors` in foliage_interactors.wgsl).
     pub interactors: Arc<wgpu::Buffer>,
 
+    /// This frame's active wind (`GpuWind`, 48 bytes), resolved once per frame
+    /// from the sparse `FOLIAGE_WIND` column (`foliage_wind_resolve.wgsl`) so
+    /// standalone hosts (non-zero entity index) and the editor (`RowJoin` slot 0)
+    /// share one wind path.
+    pub wind: Arc<wgpu::Buffer>,
+
     /// What portals show (`helio_portal_api`): per live chain (a row per row of
     /// `PORTAL_CHAINS`) the camera in its content and the eye set it draws
     /// ([`crate::GpuChainView`]); the records the chains show, packed as
@@ -182,6 +192,8 @@ pub struct FoliagePlacePass {
     gather_pipeline: helio_core::shader::DeferredCompute,
     gather_bind_group: Option<(wgpu::Buffer, wgpu::BindGroup)>,
     placeholder_interactor: wgpu::Buffer,
+    wind_pipeline: helio_core::shader::DeferredCompute,
+    wind_bind_group: Option<(wgpu::Buffer, wgpu::BindGroup)>,
 
     /// Per-LOD visible counts plus the overflow telemetry. See the `COUNTER_*` constants.
     counters: Arc<wgpu::Buffer>,
@@ -427,6 +439,11 @@ impl FoliagePlacePass {
             16 + u64::from(FOLIAGE_MAX_INTERACTORS) * INTERACTOR_BYTES,
             wgpu::BufferUsages::COPY_DST,
         );
+        let wind = storage(
+            "Foliage Resolved Wind",
+            std::mem::size_of::<helio_foliage_api::FoliageWindRow>() as u64,
+            wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+        );
         let max_chains = u64::from(helio_portal_api::MAX_CHAINS);
         let chain_views = storage(
             "Foliage Chain Views",
@@ -592,6 +609,12 @@ impl FoliagePlacePass {
             helio_core::include_wgsl!("../shaders/foliage_interactors.wgsl"),
             &[],
         );
+        let wind_shader = helio_core::shader::module_with(
+            device,
+            "Foliage Wind Resolve Shader",
+            helio_core::include_wgsl!("../shaders/foliage_wind_resolve.wgsl"),
+            &[helio_foliage_api::WIND_SNIPPET],
+        );
 
         let texture_entry =
             |binding: u32, sample_type: wgpu::TextureSampleType| wgpu::BindGroupLayoutEntry {
@@ -674,6 +697,11 @@ impl FoliagePlacePass {
             ],
         });
         let gather_layout = layout("Foliage Interactors PL", &gather_bgl);
+        let wind_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Foliage Wind Resolve BGL"),
+            entries: &[storage_entry(0, true), storage_entry(1, false)],
+        });
+        let wind_layout = layout("Foliage Wind Resolve PL", &wind_bgl);
         let place_layout = layout("Foliage Place PL", &place_bgl);
         let cull_layout = layout("Foliage Cull PL", &cull_bgl);
         // The occurrence cull: the frame's cull bindings, then the chains'
@@ -801,6 +829,12 @@ impl FoliagePlacePass {
             &gather_shader,
             "cs_gather",
         );
+        let wind_pipeline = pipeline(
+            "Foliage Wind Resolve Pipeline",
+            &wind_layout,
+            &wind_shader,
+            "cs_resolve_wind",
+        );
 
         let sets = (0..eye_sets)
             .map(|_| EyeSet {
@@ -831,6 +865,7 @@ impl FoliagePlacePass {
             tile_frames,
             bands_buffer,
             interactors,
+            wind,
             chain_views,
             occurrence_blades,
             occurrence_chains,
@@ -850,6 +885,8 @@ impl FoliagePlacePass {
             gather_pipeline,
             gather_bind_group: None,
             placeholder_interactor,
+            wind_pipeline,
+            wind_bind_group: None,
             counters,
             queries,
             hits,
@@ -1340,6 +1377,7 @@ impl RenderPass for FoliagePlacePass {
             helio_foliage_api::FOLIAGE_LAYERS.name(),
             helio_foliage_api::FOLIAGE_TYPES.name(),
             helio_foliage_api::FOLIAGE_INTERACTORS.name(),
+            helio_foliage_api::FOLIAGE_WIND.name(),
         ];
         LIST
     }
@@ -1896,6 +1934,35 @@ impl RenderPass for FoliagePlacePass {
             pass.dispatch_workgroups(self.gather_rows.div_ceil(WORKGROUP_SIZE), 1, 1);
         }
 
+        // Resolve the active wind row from wherever SceneDB stored it.
+        if let Some(wind_handle) = ctx.scene_buffers.get(helio_foliage_api::FOLIAGE_WIND.key()) {
+            let source = &wind_handle.buffer;
+            if self
+                .wind_bind_group
+                .as_ref()
+                .is_none_or(|(key, _)| key != source)
+            {
+                let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Foliage Wind Resolve BG"),
+                    layout: &self.wind_pipeline.get_bind_group_layout(0),
+                    entries: &[
+                        entry(0, source.as_entire_binding()),
+                        entry(1, self.wind.as_entire_binding()),
+                    ],
+                });
+                self.wind_bind_group = Some((source.clone(), group));
+            }
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("Foliage Wind Resolve"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.wind_pipeline);
+            pass.set_bind_group(0, &self.wind_bind_group.as_ref().unwrap().1, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        } else {
+            encoder.clear_buffer(&self.wind, 0, None);
+        }
+
         if self.place_tile_count > 0 || self.queued_tile_count > 0 {
             let Some(place_bg) = self.place_bind_group.as_ref() else {
                 return Ok(());
@@ -2127,5 +2194,37 @@ mod tests {
         assert_eq!(LAYER_BYTES, 32);
         assert_eq!(std::mem::size_of::<GpuFoliageBands>(), 416);
         assert_eq!(MAX_FOLIAGE_TYPES, 256, "the 8-bit type id caps this");
+    }
+
+    #[test]
+    fn wind_resolve_layout_matches_wgsl() {
+        let source = helio_core::shader::resolve_with(
+            include_str!("../shaders/foliage_wind_resolve.wgsl"),
+            &[helio_foliage_api::WIND_SNIPPET],
+        );
+        let entries = [
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: false },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+        ];
+        helio_core::shader::verify_entry_layout(&source, "cs_resolve_wind", &[(0, &entries)])
+            .unwrap_or_else(|e| panic!("foliage_wind_resolve: {e}"));
     }
 }

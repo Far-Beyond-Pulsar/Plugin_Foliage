@@ -1,5 +1,6 @@
 //! Properties of the tuft geometry, against its CPU mirror (`src/geometry.rs`).
 
+use helio_frame_api::sampling::hash;
 use helio_pass_foliage_gbuffer::*;
 use helio_pass_foliage_place::{FoliageKind, GpuFoliageType};
 use std::collections::HashMap;
