@@ -14,6 +14,7 @@ requires = [
     { id = "pulsar.portals.api", optional = true },
     { id = "pulsar.meshes.api", optional = true },
     { id = "pulsar.meshes.rows", optional = true },
+    { id = "pulsar.lights.api", optional = true },
 ]
 
 # The plugin's root crate (the package in this directory): the one place it
