@@ -4,7 +4,7 @@
 // The plugin as a game links it: its root, with every registration.
 use foliage_plugin as _;
 
-use engine_backend::scene::{SceneWorldExt, SpawnObject, Transform};
+use engine_backend::scene::{SceneWorldExt, SpawnObject, Transform, TransformValue};
 use engine_backend::subsystems::render::helio_renderer::SceneInteraction;
 use foliage_component::StoredFoliageComponent;
 use glam::{DVec3, Vec3};
@@ -31,7 +31,7 @@ fn layer() -> StoredFoliage {
 /// The layer's object at `position`, carrying a loaded `StoredFoliageComponent`.
 fn spawn_layer(world: &mut World, id: &str, position: [f64; 3]) -> Entity {
     let owner = world
-        .spawn_object(SpawnObject::new(id).with_id(id).with_transform(Transform { position, ..Default::default() }))
+        .spawn_object(SpawnObject::new(id).with_id(id).with_transform(TransformValue { position, ..Default::default() }))
         .unwrap();
     let file = layer();
     let component = StoredFoliageComponent {

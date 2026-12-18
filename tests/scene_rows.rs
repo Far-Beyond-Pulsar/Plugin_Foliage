@@ -11,7 +11,7 @@ use foliage_plugin as _;
 
 use std::sync::Arc;
 
-use engine_backend::scene::{SceneWorldExt, SpawnObject, Transform, Visibility, attachments};
+use engine_backend::scene::{SceneWorldExt, SpawnObject, Transform, TransformValue, Visibility, attachments};
 use foliage_plugin::foliage_component::FoliageComponent;
 use helio_core::ENTITY_GENERATIONS_KEY;
 use helio_scene_join::{
@@ -137,10 +137,10 @@ fn place(scene: &mut SceneDb, name: &str, transform: Transform) -> Entity {
 }
 
 fn at(position: [f64; 3]) -> Transform {
-    Transform {
+    Transform::new(TransformValue {
         position,
-        ..Transform::default()
-    }
+        ..TransformValue::default()
+    })
 }
 
 fn close(a: [f32; 4], b: [f32; 3]) -> bool {
@@ -177,11 +177,11 @@ fn foliage_types_layers_and_wind_are_packed() {
     let lawn_owner = place(
         &mut scene,
         "lawn",
-        Transform {
+        Transform::new(TransformValue {
             position: [-100.0, 0.0, 0.0],
             rotation: [0.0; 3],
             scale: [2.0, 1.0, 2.0],
-        },
+        }),
     );
     let lawn =
         pulsar_world_registry::attach_value(&mut scene.world, lawn_owner, grass(4.0, 5.0, 7.0))
@@ -230,6 +230,7 @@ fn foliage_types_layers_and_wind_are_packed() {
         .world
         .get_mut::<Transform>(bystander)
         .unwrap()
+        .get_mut()
         .position = [1.0, 0.0, 0.0];
     let out = join.run(&mut scene);
     assert_eq!(
