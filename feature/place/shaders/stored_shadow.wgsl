@@ -109,8 +109,23 @@ fn cs_cells(
         (f32(cell.coord.y) + 0.5) * cell.edge,
     ) - job.origin.xyz;
     let radius = sqrt(2.0 * half * half + rise * rise);
-    if !sphere_vs_frustum(center, radius, extract_frustum_planes(shadow_matrices[job.face].mat)) {
+    let planes = extract_frustum_planes(shadow_matrices[job.face].mat);
+    if !sphere_vs_frustum(center, radius, planes) {
         return;
+    }
+    // The sphere of a flat cell is many times its height: the box, widened by how far the layer's widest type
+    // reaches past its base, holds every plant's sphere and rejects more of the cells the face never reaches.
+    var spread = 0.5;
+    let type_handle = type_handles[layer];
+    for (var t = 0u; t < type_handle.y; t++) {
+        spread = max(spread, stored_type_spread(types[type_handle.x + t]));
+    }
+    let margin = stored_cell_margin(spread, cell.top_y - cell.min_y);
+    let box_half = vec3<f32>(half + margin, rise + margin, half + margin);
+    for (var p = 0u; p < 6u; p++) {
+        if stored_box_outside(planes[p], center, box_half) {
+            return;
+        }
     }
     let slot = atomicAdd(&cell_args[3], 1u);
     if slot < job.cell_capacity {

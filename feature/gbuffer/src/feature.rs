@@ -215,7 +215,9 @@ impl Feature for FoliageFeature {
                         .with_clade_budget(
                             build.env.setting::<FoliageSettings>().map_or(0, |settings| settings.clade_max_placements),
                         )
-                        .with_vg_gate(build.env.shared(StoredVgGate::default).0.clone()),
+                        .with_vg_gate(build.env.shared(StoredVgGate::default).0.clone())
+                        .with_reuse(build.env.setting::<FoliageSettings>().is_none_or(|settings| settings.stored_reuse_lists))
+                        .with_list_revision(build.env.shared(helio_pass_foliage_place::StoredListRevision::default).clone()),
                     ));
                     Ok(())
                 },
@@ -241,6 +243,11 @@ impl Feature for FoliageFeature {
                         .with_thin_pixels(settings.stored_thin_pixels as f32)
                         .with_bands(settings.impostor_depth_bands, settings.impostor_row_shrink_frames)
                         .with_stats(build.env.stats);
+                    let pass = if settings.stored_reuse_lists {
+                        pass.with_list_revision(build.env.shared(helio_pass_foliage_place::StoredListRevision::default).clone())
+                    } else {
+                        pass
+                    };
                     let sources = build.env.shared(helio_mesh_api::ImpostorSources::default).clone();
                     let pass = pass.with_far_quads(sources.clone());
                     sources.offer("foliage.stored", pass.source());

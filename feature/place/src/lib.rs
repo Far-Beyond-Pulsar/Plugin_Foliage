@@ -101,7 +101,7 @@ pub use stored_points::{
     STORED_POINTS_SOURCE,
 };
 pub use stored_pass::{
-    cull_layout, cull_pipelines, origin_of, StoredCullPass, StoredCullStages, StoredCullUniforms, CELL_CAPACITY,
+    cull_layout, cull_pipelines, origin_of, StoredCullPass, StoredCullStages, StoredCullUniforms, StoredListRevision, CELL_CAPACITY,
     CLADE_ASKED, CLADE_KEPT, CLADE_LAST_BIN, CLADE_WORDS,
     STORED_CULL_SNIPPETS,
 };

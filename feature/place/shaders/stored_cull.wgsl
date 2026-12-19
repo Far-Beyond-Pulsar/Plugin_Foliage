@@ -47,6 +47,8 @@ struct StoredCullUniforms {
 }
 
 const WG_SIZE: u32 = 64u;
+const IDENTITY: mat4x4<f32> = mat4x4<f32>(
+    vec4<f32>(1.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 1.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 1.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0));
 
 @group(0) @binding(0)  var<storage, read> cameras: array<Camera, 2>;
 @group(0) @binding(1)  var<uniform> cull: StoredCullUniforms;
@@ -104,21 +106,32 @@ fn clade_placements(found: u32) -> u32 {
 
 var<workgroup> wg_planes: array<vec4<f32>, 5>;
 
-// Whether the last frame's depth proves a sphere hidden, when `foliage.stored_occlusion` is on. Off by default:
+// Whether the last frame's depth proves a box hidden, when `foliage.stored_occlusion` is on. Off by default:
 // the pyramid is the previous frame's depth, so it is tested with the matrix that frame drew it with
-// (`prev_view_proj`, rebased to this frame's origin), and the sphere is made a quarter wider (jitter, the
-// distance the view moved) so a plant is dropped only when it was hidden by a margin. A first frame of a view
-// (a camera cut, a screenshot) has no matching depth: `hiz_valid` is 0 there only for the very first frame.
-fn stored_occluded(center: vec3<f32>, radius: f32) -> bool {
+// (`prev_view_proj`, rebased to this frame's origin): a plant that comes into view from behind an occluder
+// is listed a frame late. A first frame has no depth (`hiz_valid` 0).
+// `model` takes the box into frame space (the identity for a box already there).
+fn stored_occluded(model: mat4x4<f32>, lo: vec3<f32>, hi: vec3<f32>) -> bool {
     if cull.occlusion == 0u {
         return false;
     }
-    return hiz_occluded_in(cameras[0].prev_view_proj, center, radius * 1.25);
+    return hiz_box_occluded(cameras[0].prev_view_proj * model, lo, hi);
 }
 
-fn tallest_plant(cell: StoredCell) -> f32 {
-    return cell.top_y;
+// How much wider than its type's box a plant is tested for occlusion: the type's size is the placement's
+// measure of the mesh, and near plants sway.
+const OCCLUSION_BOX_MARGIN: f32 = 1.25;
+
+// The world size of a pixel at `away` from the eye. The frustum tests let through what is that much outside,
+// which covers the projection's jitter (under half a pixel): the list of a still camera is then right for
+// every jittered frame, so it can be kept (`foliage.stored_reuse_lists`).
+fn stored_pixel(away: f32) -> f32 {
+    let camera = cameras[0];
+    return select(away, 1.0, camera.proj[3][3] != 0.0) * 2.0 / (max(abs(camera.proj[1][1]), 1e-6) * cull.view_height);
 }
+
+// The sine of the steepest a record can tilt (`STORED_MAX_TILT`): how far a plant's top leans per metre of height.
+const OCCLUSION_LEAN: f32 = 0.5;
 
 @compute @workgroup_size(64)
 fn cs_cells(
@@ -156,14 +169,32 @@ fn cs_cells(
         (f32(cell.coord.y) + 0.5) * cell.edge,
     ) - cull.origin.xyz;
     let radius = sqrt(2.0 * half * half + rise * rise);
-    if !sphere_visible(center, radius) {
+    let away = distance(center, cameras[0].position_near.xyz);
+    let slack = stored_pixel(away + radius);
+    if !sphere_visible(center, radius + slack) {
         return;
     }
-    if cull.draw_distance > 0.0
-        && distance(center, cameras[0].position_near.xyz) - radius > cull.draw_distance {
+    if cull.draw_distance > 0.0 && away - radius > cull.draw_distance {
         return;
     }
-    if stored_occluded(center, radius) {
+    // The sphere of a flat cell is many times its height: the box, widened by how far the layer's widest type
+    // reaches past its base, rejects the cells above, below and beside the view that the sphere lets through.
+    // Every plant the plant test would keep is inside it.
+    var spread = 0.5;
+    let type_handle = type_handles[layer];
+    for (var t = 0u; t < type_handle.y; t++) {
+        spread = max(spread, stored_type_spread(types[type_handle.x + t]));
+    }
+    let margin = stored_cell_margin(spread, cell.top_y - cell.min_y);
+    let box_half = vec3<f32>(half + margin, rise + margin, half + margin);
+    for (var p = 0u; p < 5u; p++) {
+        if stored_box_outside(wg_planes[p], center, box_half + vec3<f32>(slack)) {
+            return;
+        }
+    }
+    // Occlusion: the same box, leaning plants included.
+    let lean = vec3<f32>(OCCLUSION_LEAN * max(cell.top_y - cell.min_y, 0.0), 0.0, OCCLUSION_LEAN * max(cell.top_y - cell.min_y, 0.0));
+    if stored_occluded(IDENTITY, center - box_half - lean, center + box_half + lean) {
         return;
     }
     let slot = atomicAdd(&cell_args[3], 1u);
@@ -201,16 +232,20 @@ fn stored_decide(source: vec2<u32>, cell: StoredCell, index: u32, type_base: u32
     // A sphere around the plant: its box's centre, wide as it is tall or broad.
     let reach = max(kind_info.radius, kind_info.height * 0.5) * scale;
     let center = base + vec3<f32>(0.0, kind_info.height * 0.5 * scale, 0.0);
-    if !sphere_visible(center, reach) {
+    let away = distance(center, camera.position_near.xyz);
+    if !sphere_visible(center, reach + stored_pixel(away)) {
         return dropped;
     }
-    let away = distance(center, camera.position_near.xyz);
     if cull.draw_distance > 0.0 && away - reach > cull.draw_distance {
         return dropped;
     }
-    // The box the impostor is drawn in is bounded by a sphere of the half height and the radius together.
-    if stored_occluded(center, length(vec2<f32>(kind_info.radius, kind_info.height * 0.5)) * scale) {
-        return dropped;
+    // Occlusion: the plant's own box (its type's size, turned, tilted and scaled as the record places it).
+    if cull.occlusion != 0u {
+        let wide = kind_info.radius * OCCLUSION_BOX_MARGIN;
+        let tall = kind_info.height * OCCLUSION_BOX_MARGIN;
+        if stored_occluded(stored_model(record, base), vec3<f32>(-wide, -0.1 * kind_info.height, -wide), vec3<f32>(wide, tall, wide)) {
+            return dropped;
+        }
     }
     var class_ = CLASS_NEAR;
     let ratio = mesh_impostor_switch_ratio(camera, reach, away, cull.view_height, cull.switch_pixels);

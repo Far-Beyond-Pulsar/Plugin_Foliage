@@ -5,8 +5,13 @@
 //! lists those, near or far by the impostor switch rule. Cost follows the cells in view and the
 //! plants of those cells, never the file's plant count. The lists and counters are published
 //! under [`STORED_VISIBLE`] and [`STORED_COUNTERS`] for the passes that draw them.
+//! While nothing the list is made from changes (the camera, the pools, the settings) the list is
+//! kept and nothing is dispatched (`foliage.stored_reuse_lists`, [`StoredListRevision`]).
 //! A third, one lane, keeps the Clade budget: the next frame draws the farthest Clade plants past
 //! it with the classic drawer ([`CLADE_WORDS`]). `shaders/stored_cull.wgsl` has the rest.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
@@ -74,6 +79,65 @@ pub const CLADE_LAST_BIN: u32 = 64;
 pub const CLADE_ASKED: u32 = 65;
 pub const CLADE_KEPT: u32 = 66;
 
+/// Moves each time the cull writes its list: what reads the list and keeps its own result
+/// ([`crate::StoredExpandPass`]) redoes it then. Clones share it.
+#[derive(Clone, Default)]
+pub struct StoredListRevision(Arc<AtomicU64>);
+
+impl StoredListRevision {
+    pub fn get(&self) -> u64 {
+        self.0.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn advance(&self) {
+        self.0.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+/// Dispatches of the same inputs before the list is kept: the Clade budget a list is cut by is the
+/// one before's counts, so the second is the first that is right.
+const SETTLE: u32 = 2;
+
+/// Whether the content of the named pools changed: a signature of their allocations and contents.
+pub(crate) fn pools_signature(buffers: &helio_core::SceneBufferProjection, names: &[&'static str]) -> u64 {
+    names.iter().fold(0u64, |sum, name| {
+        let part = buffers.get(key(name)).map_or(u64::MAX, |handle| {
+            handle.epoch.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ handle.content_generation.rotate_left(29)
+        });
+        (sum ^ part).wrapping_mul(0xbf58_476d_1ce4_e5b9).rotate_left(31)
+    })
+}
+
+/// Everything a list depends on besides the buffers bound: with the same, the same list.
+#[derive(Clone, PartialEq)]
+struct ListKey {
+    /// The host's camera generation (jitter is not a change).
+    camera_generation: u64,
+    /// The camera itself, without the elements the jitter moves (the projection's translation).
+    camera: [f32; 34],
+    pools: u64,
+    uniforms: [u8; std::mem::size_of::<StoredCullUniforms>()],
+}
+
+/// The view, the projection without the elements the jitter moves (column 2's x and y, and column 3's
+/// for an orthographic projection) and the eye.
+fn steady_camera(camera: &helio_core::GpuCameraUniforms) -> [f32; 34] {
+    let mut steady = [0.0; 34];
+    steady[..16].copy_from_slice(&camera.view);
+    steady[16..24].copy_from_slice(&camera.proj[..8]);
+    steady[24..26].copy_from_slice(&camera.proj[10..12]);
+    steady[26..28].copy_from_slice(&camera.proj[14..16]);
+    steady[28..32].copy_from_slice(&camera.position_near);
+    steady
+}
+
+/// The bytes of the uniforms that decide the list (the pyramid's validity does not, with occlusion off).
+fn key_bytes(uniforms: StoredCullUniforms) -> [u8; std::mem::size_of::<StoredCullUniforms>()] {
+    let mut bytes = [0; std::mem::size_of::<StoredCullUniforms>()];
+    bytes.copy_from_slice(bytemuck::bytes_of(&StoredCullUniforms { hiz_valid: 0, ..uniforms }));
+    bytes
+}
+
 /// The stored foliage cull pass.
 pub struct StoredCullPass {
     cell_pipeline: wgpu::ComputePipeline,
@@ -93,7 +157,15 @@ pub struct StoredCullPass {
     placeholder_pool: wgpu::Buffer,
     placeholder_hiz: wgpu::TextureView,
     placeholder_hiz_sampler: wgpu::Sampler,
-    bind_group: Option<(Vec<wgpu::Buffer>, wgpu::BindGroup)>,
+    /// The bind group, with the buffers and the pyramid view it binds.
+    bind_group: Option<(Vec<wgpu::Buffer>, wgpu::TextureView, wgpu::BindGroup)>,
+    /// Keep the list while nothing it is made from changes (`foliage.stored_reuse_lists`).
+    pub reuse: bool,
+    revision: StoredListRevision,
+    /// This frame's inputs, and the last dispatched ones with how many times in a row.
+    frame_key: Option<ListKey>,
+    listed_key: Option<ListKey>,
+    settled: u32,
     /// When plants are listed near or far.
     pub switch: ImpostorSwitch,
     /// Metres past which no plant is listed; 0: no limit.
@@ -246,6 +318,18 @@ impl StoredCullPass {
         self
     }
 
+    /// Keeps the list while the camera, the pools and the settings hold (`foliage.stored_reuse_lists`).
+    pub fn with_reuse(mut self, on: bool) -> Self {
+        self.reuse = on;
+        self
+    }
+
+    /// Tells `revision`'s readers each time the list is written.
+    pub fn with_list_revision(mut self, revision: StoredListRevision) -> Self {
+        self.revision = revision;
+        self
+    }
+
     /// The virtual-geometry run that draws this cull's near plants: plants go
     /// to the classic drawer while its pipelines are still compiling.
     pub fn with_vg_gate(mut self, gate: helio_mesh_api::VgRunGate) -> Self {
@@ -319,6 +403,11 @@ impl StoredCullPass {
                 ..Default::default()
             }),
             bind_group: None,
+            reuse: false,
+            revision: StoredListRevision::default(),
+            frame_key: None,
+            listed_key: None,
+            settled: 0,
             switch,
             draw_distance,
             occlusion: false,
@@ -393,47 +482,52 @@ impl RenderPass for StoredCullPass {
             && ctx.scene_buffers.get(key(STORED_CELLS_BUFFER)).is_some()
             && ctx.scene_buffers.get(key(STORED_TYPES_BUFFER)).is_some();
         if !self.active {
+            self.listed_key = None;
             return Ok(());
         }
         let max_dim = ctx.width.max(ctx.height).max(1);
         let hiz_valid =
             (ctx.frame_num > 0 && ctx.registry.contains(helio_frame_api::depth::HIZ)) as u32;
-        ctx.write_buffer(
-            &self.uniforms,
-            0,
-            bytemuck::bytes_of(&StoredCullUniforms {
-                layer_count: self.layer_count,
-                screen_width: ctx.width,
-                screen_height: ctx.height,
-                hiz_mip_count: (u32::BITS - max_dim.leading_zeros()).max(1),
-                hiz_valid,
-                visible_capacity: VISIBLE_CAPACITY,
-                cell_capacity: CELL_CAPACITY,
-                occlusion: u32::from(self.occlusion),
-                view_height: ctx.height as f32,
-                switch_pixels: self.switch.pixels,
-                dissolve_band: self.switch.dissolve_band,
-                draw_distance: self.draw_distance,
-                origin: {
-                    // w: 1 while the virtual-geometry run cannot draw yet.
-                    let mut origin = origin_of(ctx.world_origin);
-                    let compiling = self.vg_gate.as_ref().is_some_and(|gate| !gate.pipelines_ready());
-                    origin[3] = if compiling { 1.0 } else { 0.0 };
-                    origin
+        let uniforms = StoredCullUniforms {
+            layer_count: self.layer_count,
+            screen_width: ctx.width,
+            screen_height: ctx.height,
+            hiz_mip_count: (u32::BITS - max_dim.leading_zeros()).max(1),
+            hiz_valid,
+            visible_capacity: VISIBLE_CAPACITY,
+            cell_capacity: CELL_CAPACITY,
+            occlusion: u32::from(self.occlusion),
+            view_height: ctx.height as f32,
+            switch_pixels: self.switch.pixels,
+            dissolve_band: self.switch.dissolve_band,
+            draw_distance: self.draw_distance,
+            origin: {
+                // w: 1 while the virtual-geometry run cannot draw yet.
+                let mut origin = origin_of(ctx.world_origin);
+                let compiling = self.vg_gate.as_ref().is_some_and(|gate| !gate.pipelines_ready());
+                origin[3] = if compiling { 1.0 } else { 0.0 };
+                origin
+            },
+            points: [
+                // Points need the meshes' mean look of each atlas: without it nothing would draw them.
+                if ctx.scene_buffers.get(key(helio_mesh_api::IMPOSTOR_MEAN.name())).is_some() {
+                    self.point_pixels
+                } else {
+                    0.0
                 },
-                points: [
-                    // Points need the meshes' mean look of each atlas: without it nothing would draw them.
-                    if ctx.scene_buffers.get(key(helio_mesh_api::IMPOSTOR_MEAN.name())).is_some() {
-                        self.point_pixels
-                    } else {
-                        0.0
-                    },
-                    POINT_BAND,
-                    self.thin_pixels,
-                    self.clade_budget as f32,
-                ],
-            }),
-        );
+                POINT_BAND,
+                self.thin_pixels,
+                self.clade_budget as f32,
+            ],
+        };
+        ctx.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
+        // The pyramid changes every frame: with the occlusion test on, the list is made every frame.
+        self.frame_key = (self.reuse && !self.occlusion).then(|| ListKey {
+            camera_generation: ctx.camera_generation,
+            camera: steady_camera(ctx.camera_data),
+            pools: pools_signature(ctx.scene_buffers, self.scene_buffers()),
+            uniforms: key_bytes(uniforms),
+        });
         // The second stage's dispatch: x is raised by the first stage, y and z stay 1.
         ctx.write_buffer(&self.cell_args, 0, bytemuck::cast_slice(&[0u32, 1, 1, 0]));
         Ok(())
@@ -474,10 +568,9 @@ impl RenderPass for StoredCullPass {
             .unwrap_or(&self.placeholder_hiz_sampler);
         // The pools can be replaced when they grow, and the Hi-Z view when the target resizes:
         // rebuilt only then (the pyramid's views are stable between).
-        let stale = self
-            .bind_group
-            .as_ref()
-            .is_none_or(|(held, _)| held.len() != buffers.len() || held.iter().zip(&buffers).any(|(a, b)| a != b));
+        let stale = self.bind_group.as_ref().is_none_or(|(held, view, _)| {
+            view != hiz_view || held.len() != buffers.len() || held.iter().zip(&buffers).any(|(a, b)| a != b)
+        });
         if stale {
             let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Stored Foliage Cull BG"),
@@ -506,9 +599,21 @@ impl RenderPass for StoredCullPass {
                     entry(20, self.clade.as_entire_binding()),
                 ],
             });
-            self.bind_group = Some((buffers, group));
+            self.bind_group = Some((buffers, hiz_view.clone(), group));
+            self.listed_key = None;
         }
-        let (_, group) = self.bind_group.as_ref().expect("built above");
+        // The list of the same inputs is still in the buffers: keep it.
+        if self.frame_key.is_some() && self.frame_key == self.listed_key {
+            if self.settled >= SETTLE {
+                return Ok(());
+            }
+        } else {
+            self.settled = 0;
+        }
+        self.settled += 1;
+        self.listed_key = self.frame_key.clone();
+        self.revision.advance();
+        let (_, _, group) = self.bind_group.as_ref().expect("built above");
 
         // The graphics encoder, not the compute stream: that one is submitted first, and the
         // pyramid it would test against is the previous frame's.

@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bytemuck::{Pod, Zeroable};
-use crate::stored_pass::origin_of;
+use crate::stored_pass::{origin_of, pools_signature, StoredListRevision};
 use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
 use helio_foliage_api::{
     STORED_CELLS_HANDLES, STORED_COUNTERS, STORED_IMPOSTOR_ARGS, STORED_INSTANCES_BUFFER, STORED_INSTANCES_HANDLES,
@@ -462,6 +462,11 @@ pub struct StoredExpandPass {
     visible_capacity: u32,
     active: bool,
     stats: Option<StoredStats>,
+    /// The cull's list revision: with it, the rows are kept while the list and the tables hold.
+    list: Option<StoredListRevision>,
+    /// This frame's inputs besides the list, and those the rows were written from.
+    frame_key: Option<(u64, StoredExpandUniforms)>,
+    written_key: Option<(u64, u64, StoredExpandUniforms)>,
     /// Thin the smallest plants when the rows are not enough (`FoliageSettings::thin_distant_impostors`).
     thin: bool,
     /// Thin by size under this many pixels of width; 0: off (`stored_thin_pixels`).
@@ -573,6 +578,9 @@ impl StoredExpandPass {
             bgl,
             source: Arc::default(),
             bind_group: None,
+            list: None,
+            frame_key: None,
+            written_key: None,
             visible_capacity: helio_foliage_api::VISIBLE_CAPACITY,
             active: false,
             stats: None,
@@ -593,6 +601,12 @@ impl StoredExpandPass {
     /// to keep the coverage (`FoliageSettings::stored_thin_pixels`; 0: off).
     pub fn with_thin_pixels(mut self, pixels: f32) -> Self {
         self.thin_pixels = pixels.max(0.0);
+        self
+    }
+
+    /// Keeps the rows while the cull's list (`revision` of its [`StoredListRevision`]) and the tables hold.
+    pub fn with_list_revision(mut self, revision: StoredListRevision) -> Self {
+        self.list = Some(revision);
         self
     }
 
@@ -760,20 +774,21 @@ impl RenderPass for StoredExpandPass {
                 .far_quads
                 .as_ref()
                 .map_or(0, |sources| far_split(self.bands, sources.far_quad_distance()));
-            ctx.write_buffer(
-                &self.buffers.uniforms,
-                0,
-                bytemuck::bytes_of(&StoredExpandUniforms {
-                    thin_pixels: self.thin_pixels,
-                    far_split: self.far_split,
-                    ..self.buffers.uniforms_banded(
-                        self.visible_capacity,
-                        self.thin,
-                        origin_of(ctx.world_origin),
-                        self.bands,
-                    )
-                }),
-            );
+            let uniforms = StoredExpandUniforms {
+                thin_pixels: self.thin_pixels,
+                far_split: self.far_split,
+                ..self.buffers.uniforms_banded(
+                    self.visible_capacity,
+                    self.thin,
+                    origin_of(ctx.world_origin),
+                    self.bands,
+                )
+            };
+            ctx.write_buffer(&self.buffers.uniforms, 0, bytemuck::bytes_of(&uniforms));
+            // The revision is read in `execute`, after the cull has decided.
+            self.frame_key = self.list.is_some().then(|| (pools_signature(ctx.scene_buffers, self.scene_buffers()), uniforms));
+        } else {
+            self.written_key = None;
         }
         Ok(())
     }
@@ -815,6 +830,7 @@ impl RenderPass for StoredExpandPass {
             .as_ref()
             .is_none_or(|(buffers, _)| buffers.iter().zip(&held).any(|(a, b)| a != b));
         if stale {
+            self.written_key = None;
             let group = self.buffers.bind_group(
                 ctx.device,
                 &self.bgl,
@@ -834,7 +850,13 @@ impl RenderPass for StoredExpandPass {
         let (_, group) = self.bind_group.as_ref().expect("built above");
         // The graphics encoder, after the cull's dispatches that wrote the list.
         let mut encoder = ctx.graphics_cmds();
-        record_expand(&mut encoder, &self.stages, group, &self.buffers);
+        let key = self.frame_key.map(|(pools, uniforms)| {
+            (self.list.as_ref().map_or(0, StoredListRevision::get), pools, uniforms)
+        });
+        if key.is_none() || key != self.written_key {
+            record_expand(&mut encoder, &self.stages, group, &self.buffers);
+            self.written_key = key;
+        }
         if let Some(stats) = self.stats.as_mut().filter(|stats| stats.readback.is_none()) {
             let buffer = stats.readbacks.get(ctx.device, 64);
             encoder.copy_buffer_to_buffer(&counters, 0, &buffer, 0, 32);

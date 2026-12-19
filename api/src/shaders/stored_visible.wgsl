@@ -83,6 +83,29 @@ fn stored_octave(v: StoredVisible) -> u32 {
     return (v.kind_class >> STORED_SIZE_SHIFT) & 0xfu;
 }
 
+// How far a plant of the type can reach from its base, as a share of its height (`stored_sphere`'s reach is
+// `max(radius, height / 2) * scale`, and a cell's `top_y - min_y` is at least every plant's `height * scale`).
+// So the widest of a layer's types times a cell's rise bounds how far the cell's plants reach past their bases.
+// A type with no height is unbounded (never culled by a box).
+fn stored_type_spread(info: StoredType) -> f32 {
+    if info.height <= 0.0 {
+        return 1e30;
+    }
+    return max(info.radius / info.height, 0.5);
+}
+
+// How far a cell's plants can reach past the box of their bases, for the widest type spread `spread`: the rise
+// with a little for the records' quantised scale and position.
+fn stored_cell_margin(spread: f32, rise: f32) -> f32 {
+    return spread * max(rise * 1.001 + 0.05, 0.0);
+}
+
+// Whether a box (centre and half size) is wholly outside a plane whose normal points into the frustum
+// (not necessarily unit): even its corner nearest the inside is behind it.
+fn stored_box_outside(plane: vec4<f32>, center: vec3<f32>, half_size: vec3<f32>) -> bool {
+    return dot(plane.xyz, center) + plane.w + dot(abs(plane.xyz), half_size) < 0.0;
+}
+
 // The counters' words (`helio_foliage_api::StoredCounters`).
 const C_VISIBLE: u32 = 0u;
 const C_OVERFLOW: u32 = 1u;

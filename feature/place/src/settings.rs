@@ -67,6 +67,9 @@ pub struct FoliageSettings {
     /// matrix that frame drew it with, bounded by the plant's real extents). Off by default: the far
     /// field draws a hidden plant as one cheap impostor the depth test rejects.
     pub stored_occlusion: bool,
+    /// The stored plants' list and impostor rows are kept while the camera, the pools and the settings hold,
+    /// instead of being made again every frame. Off while the occlusion test is on.
+    pub stored_reuse_lists: bool,
     /// Stored plants narrower than this many pixels on screen are kept in proportion to their area
     /// and the kept ones enlarged to that width, before the rows run out (the reference's size
     /// schedule). 0: off, every plant drawn.
@@ -119,6 +122,7 @@ impl Default for FoliageSettings {
             stored_traced_in_maps: true,
             stored_traced_casters_k: 1024,
             stored_occlusion: false,
+            stored_reuse_lists: true,
             stored_thin_pixels: 0,
             far_point_pixels: 2,
             clade_max_placements: 4096,
@@ -312,6 +316,13 @@ pub static FOLIAGE: Group = Group {
             "Drop stored plants the last frame's depth proves hidden (tested with the camera that drew it, with their real extents and a margin) before they are listed as impostors. Off: every plant in view is listed and the depth test of the draw rejects the hidden ones; on can save rows and drawing in dense forests seen across hills, and can drop a plant for a frame after a camera cut",
         ),
         toggle(
+            "stored_reuse_lists",
+            "Keep Stored Plant Lists While Still",
+            "Foliage",
+            true,
+            "While the camera, the plants and these settings hold still, keep the list of visible stored plants and their impostor rows instead of making them again each frame. The same picture; the cost returns as soon as anything moves. Off while the occlusion test is on, which reads each frame's depth",
+        ),
+        toggle(
             "near_geometry",
             "Stored Plants Near Geometry",
             "Foliage",
@@ -380,6 +391,7 @@ impl FoliageSettings {
             stored_traced_in_maps: settings.bool("stored_traced_in_maps"),
             stored_traced_casters_k: settings.number("stored_traced_casters_k").clamp(16.0, 4096.0) as u32,
             stored_occlusion: settings.bool("stored_occlusion"),
+            stored_reuse_lists: settings.bool("stored_reuse_lists"),
             stored_thin_pixels: settings.number("stored_thin_pixels").clamp(0.0, 16.0) as u32,
             far_point_pixels: settings.number("far_point_pixels").clamp(0.0, 16.0) as u32,
             clade_max_placements: settings.number("clade_max_placements").clamp(0.0, 262_144.0) as u32,
