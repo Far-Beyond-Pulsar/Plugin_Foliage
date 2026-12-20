@@ -1,18 +1,9 @@
 //! The eight-target pipeline contract.
 //!
-//! This is the plan's corrected §12 perf lever, and the part of it that is a *safety*
-//! property rather than an optimisation. Grass writes five of the eight G-buffer
-//! targets. The pipeline still declares all eight, because a pipeline's fragment targets
-//! must match the render pass's colour attachments in count and format
-//! (`RenderPassContext::check_compatible` compares them element-wise), so a five-target
-//! pipeline would need its own render pass and forfeit the subpass fusion this pass is
-//! positioned for.
-//!
-//! The three it does not write therefore carry `ColorWrites::empty()`. Without the mask
-//! a declared target with no shader output has an **undefined** value, and the deferred
-//! pass reads `sss` and `extra` for every pixel — so the failure is not "grass is
-//! slightly wrong", it is "everything grass touches has garbage subsurface and
-//! anisotropy parameters".
+//! Grass writes all eight G-buffer targets via `gbuffer_output`, matching
+//! `GBufferPass`'s target count and formats so subpass fusion stays intact and
+//! `sss` / `extra` (`SURFACE_FLAG_TWO_SIDED` and leaf transmission) reach
+//! deferred lighting.
 
 use helio_pass_foliage_gbuffer::*;
 
@@ -36,25 +27,15 @@ fn there_are_exactly_eight_targets_in_gbuffer_order() {
 
 #[test]
 fn the_unwritten_targets_have_an_empty_write_mask() {
-    // MANDATORY, not cosmetic. See the module docs.
-    assert_eq!(UNWRITTEN_TARGET_INDICES, [5, 6]);
-    let targets = color_target_states();
-    for &index in &UNWRITTEN_TARGET_INDICES {
-        let mask = targets[index].as_ref().unwrap().write_mask;
-        assert_eq!(
-            mask,
-            wgpu::ColorWrites::empty(),
-            "target {index} (sss / extra) must be write-masked off — grass \
-             emits no @location for it, and an unwritten fragment output is undefined"
-        );
-    }
+    assert!(UNWRITTEN_TARGET_INDICES.is_empty());
 }
 
 #[test]
 fn the_written_targets_write_every_channel() {
-    // Lightmap UV (4) included: grass writes its "no lightmap" value.
+    // All 8 targets are written, including lightmap UV (4) and sss/extra (5, 6)
+    // carrying SURFACE_FLAG_TWO_SIDED and leaf transmission.
     let targets = color_target_states();
-    for index in [0usize, 1, 2, 3, 4, 7] {
+    for index in 0..8 {
         assert_eq!(
             targets[index].as_ref().unwrap().write_mask,
             wgpu::ColorWrites::ALL,
@@ -77,7 +58,7 @@ fn no_target_blends() {
 #[test]
 fn the_written_and_unwritten_sets_partition_the_eight_targets() {
     // A target that is in neither set is a target nobody thought about.
-    let written = [0usize, 1, 2, 3, 4, 7];
+    let written = [0usize, 1, 2, 3, 4, 5, 6, 7];
     let mut seen = [false; 8];
     for index in written.iter().chain(UNWRITTEN_TARGET_INDICES.iter()) {
         assert!(!seen[*index], "target {index} is in both sets");
