@@ -75,6 +75,7 @@ mod pass;
 mod reference;
 mod residency;
 mod stored_expand;
+mod stored_late;
 mod stored_pass;
 mod stored_points;
 mod stored_shadow;
@@ -84,8 +85,12 @@ mod stored_vg;
 pub use stored_expand::{
     dispatch_of, expand_layout, expand_pipelines, far_split, grown_rows, near_bands_of, record_expand, rows_in, work_bytes, StoredExpandBuffers,
     StoredExpandInputs, StoredExpandPass, StoredExpandStages, StoredExpandUniforms, StoredImpostorSource,
-    DEFAULT_INSTANCE_CAPACITY, MAX_ENTRIES, OCTAVES, ROW_BYTES, STORED_EXPAND_SNIPPETS, STORED_EXPAND_SOURCE, TAIL_WORD,
+    BALANCE_BY_WIDTH_FLAG, DEFAULT_DEPTH_BANDS, DEFAULT_INSTANCE_CAPACITY, MAX_ENTRIES, THIN_FLAG, OCTAVES, ROW_BYTES, STORED_EXPAND_SNIPPETS, STORED_EXPAND_SOURCE, TAIL_WORD,
     WORK_HEADER_WORDS, W_DEMAND, W_LISTED, W_NO_ATLAS, W_OVERFLOW, W_THINNED,
+};
+pub use stored_late::{
+    early_bands_of, late_layout, late_pipeline, StoredLatePass, StoredLateSource, StoredLateUniforms, STORED_LATE_ARGS,
+    STORED_LATE_HIZ, STORED_LATE_SNIPPETS, STORED_LATE_SOURCE,
 };
 pub use stored_shadow::{
     shadow_cull_layout, shadow_cull_pipelines, stored_sun_shadows, StoredShadowParams, StoredShadowPools,

@@ -101,7 +101,7 @@ fn cull(device: &wgpu::Device, queue: &wgpu::Queue, setup: &Setup) -> (Vec<(u32,
         hiz_valid: 0,
         visible_capacity: 1024,
         cell_capacity: CELL_CAPACITY,
-        occlusion: 0,
+        _pad: 0,
         origin: [0.0, 0.0, 0.0, if setup.vg_compiling { 1.0 } else { 0.0 }],
         points: [0.0, 0.0, 0.0, setup.clade_budget as f32],
         view_height: 256.0,
@@ -148,19 +148,6 @@ fn cull(device: &wgpu::Device, queue: &wgpu::Queue, setup: &Setup) -> (Vec<(u32,
         wgpu::BufferUsages::empty(),
     );
     let type_handles = upload(device, "type handles", &[[0u32, 2]], wgpu::BufferUsages::empty());
-    let hiz = device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some("hiz"),
-            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        })
-        .create_view(&Default::default());
-    let sampler = device.create_sampler(&Default::default());
     let cell_list = upload(device, "cell list", &vec![0u32; CELL_CAPACITY as usize * 2], wgpu::BufferUsages::empty());
     let cell_args = upload(device, "cell args", &[0u32, 1, 1, 0], rw);
     let counters = upload(device, "counters", &[0u32; 8], rw);
@@ -200,8 +187,6 @@ fn cull(device: &wgpu::Device, queue: &wgpu::Queue, setup: &Setup) -> (Vec<(u32,
             entry(5, &cell_handles),
             entry(6, &types),
             entry(7, &type_handles),
-            wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&hiz) },
-            wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::Sampler(&sampler) },
             entry(10, &cell_list),
             entry(11, &cell_args),
             entry(12, &counters),

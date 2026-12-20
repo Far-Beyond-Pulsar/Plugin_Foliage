@@ -77,7 +77,7 @@ const W_OVERFLOW: u32 = 5u;
 const W_PLANTS: u32 = 6u;
 
 fn plants_listed() -> u32 {
-    return min(counters[C_VISIBLE], near.visible_capacity);
+    return min(counters[C_VISIBLE], min(near.visible_capacity, arrayLength(&visible)));
 }
 
 fn find_ready(key: vec4<u32>) -> u32 {

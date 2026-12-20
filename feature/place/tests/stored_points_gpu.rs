@@ -249,6 +249,7 @@ fn a_point_takes_the_look_of_the_views_facing_the_eye() {
         // Roughness, occlusion, spread, transmission.
         let look = out.pixels[i][3].to_le_bytes().map(|v| f32::from(v) / 255.0);
         assert!((look[0] - 0.7).abs() < 0.01 && (look[1] - 0.5).abs() < 0.01, "{look:?}");
-        assert!((look[2] - 0.5).abs() < 0.01 && (look[3] - 0.2).abs() < 0.01, "{look:?}");
+        // Transmission is stored over its range (`IMPOSTOR_TRANSMISSION_SCALE`, 8), which the resolve restores.
+        assert!((look[2] - 0.5).abs() < 0.01 && (look[3] - 0.2 / 8.0).abs() < 0.01, "{look:?}");
     }
 }

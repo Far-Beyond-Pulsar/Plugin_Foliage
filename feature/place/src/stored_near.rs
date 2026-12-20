@@ -21,6 +21,7 @@
 use std::sync::{Arc, Mutex};
 
 use bytemuck::{Pod, Zeroable};
+use crate::stored_pass::StoredListRevision;
 use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
 use helio_foliage_api::{
     STORED_CELLS_BUFFER, STORED_COUNTERS, STORED_INSTANCES_BUFFER, STORED_LAYER_FLAGS, STORED_LAYER_FLAG_HANDLES,
@@ -481,6 +482,24 @@ pub struct StoredNearPass {
     active: bool,
     /// The ground stage, where it runs (`foliage.near_ground_conform` and ray queries).
     ground: Option<NearGround>,
+    /// The cull's list revision: with it, the rows are kept while what they were made from holds
+    /// (`foliage.stored_reuse_lists`).
+    list: Option<StoredListRevision>,
+    /// The origin of this frame, and the scene's content signature.
+    frame: ([u32; 4], u64, u64),
+    /// What the rows were last made from.
+    written: Option<NearKey>,
+}
+
+/// What the near rows are made from, besides the buffers bound.
+#[derive(Clone, PartialEq)]
+struct NearKey {
+    revision: u64,
+    origin: [u32; 4],
+    pools: u64,
+    draws: u32,
+    /// With the ground stage: the scene and the traced structure it reads.
+    ground: Option<(u64, wgpu::Tlas, wgpu::Buffer)>,
 }
 
 impl StoredNearPass {
@@ -500,7 +519,16 @@ impl StoredNearPass {
             draw_count: 0,
             active: false,
             ground: if conform { NearGround::new(device) } else { None },
+            list: None,
+            frame: ([0; 4], 0, 0),
+            written: None,
         }
+    }
+
+    /// Keeps the rows while the cull's list (`revision`) and the pools hold.
+    pub fn with_list_revision(mut self, revision: StoredListRevision) -> Self {
+        self.list = Some(revision);
+        self
     }
 
     /// What the classic drawer is offered.
@@ -569,6 +597,14 @@ impl RenderPass for StoredNearPass {
             ]
             .iter()
             .all(|name| ctx.scene_buffers.get(key(name)).is_some());
+        self.frame = (
+            crate::stored_pass::origin_of(ctx.world_origin).map(f32::to_bits),
+            crate::stored_pass::pools_signature(ctx.scene_buffers, self.scene_buffers()),
+            ctx.scene_buffers.content_signature(),
+        );
+        if !self.active {
+            self.written = None;
+        }
         if self.active {
             if let Some(ground) = self.ground.as_ref() {
                 let words: [u32; 4] = [self.draw_count.min(MAX_DRAWS), 0, 0, 0];
@@ -636,6 +672,7 @@ impl RenderPass for StoredNearPass {
         // The pools can be replaced when they grow: rebuilt only then.
         let stale = self.bind_group.as_ref().is_none_or(|(buffers, _)| buffers.iter().zip(&held).any(|(a, b)| a != b));
         if stale {
+            self.written = None;
             let group = self.buffers.bind_group(
                 ctx.device,
                 &self.bgl,
@@ -670,12 +707,25 @@ impl RenderPass for StoredNearPass {
                 .map(|buffer| (*buffer).clone())?;
             Some((tlas, rows))
         });
+        let (origin, pools, scene) = self.frame;
+        let key = self.list.as_ref().map(|list| NearKey {
+            revision: list.get(),
+            origin,
+            pools,
+            draws: self.draw_count,
+            ground: traced.clone().map(|(tlas, rows)| (scene, tlas, rows)),
+        });
+        // The rows of the same inputs are still in the buffers: keep them, lifted as they were.
+        let kept = key.is_some() && key == self.written;
+        self.written = key;
         let (_, group) = self.bind_group.as_ref().expect("built above");
         let mut encoder = ctx.graphics_cmds();
-        record_near(&mut encoder, &self.stages, group, &self.buffers);
+        if !kept {
+            record_near(&mut encoder, &self.stages, group, &self.buffers);
+        }
         // The ground under the rows just written, where the frame has a traced scene.
         if let Some(ground) = self.ground.as_mut() {
-            if let Some((tlas, rows)) = traced {
+            if let Some((tlas, rows)) = traced.filter(|_| !kept) {
                 let stale = ground.group.as_ref().is_none_or(|held| held.tlas != tlas || held.rows != rows);
                 if stale {
                     let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {

@@ -26,8 +26,7 @@ struct StoredCullUniforms {
     hiz_valid: u32,
     visible_capacity: u32,
     cell_capacity: u32,
-    // 1: test cells and plants against the last frame's depth pyramid (`foliage.stored_occlusion`).
-    occlusion: u32,
+    _pad0: u32,
     view_height: f32,
     switch_pixels: f32,
     dissolve_band: f32,
@@ -47,8 +46,6 @@ struct StoredCullUniforms {
 }
 
 const WG_SIZE: u32 = 64u;
-const IDENTITY: mat4x4<f32> = mat4x4<f32>(
-    vec4<f32>(1.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 1.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 1.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0));
 
 @group(0) @binding(0)  var<storage, read> cameras: array<Camera, 2>;
 @group(0) @binding(1)  var<uniform> cull: StoredCullUniforms;
@@ -58,6 +55,7 @@ const IDENTITY: mat4x4<f32> = mat4x4<f32>(
 @group(0) @binding(5)  var<storage, read> cell_handles: array<vec2<u32>>;
 @group(0) @binding(6)  var<storage, read> types: array<StoredType>;
 @group(0) @binding(7)  var<storage, read> type_handles: array<vec2<u32>>;
+// Named by the visibility snippet; the cull reads no depth, so these two are not bound.
 @group(0) @binding(8)  var hiz_tex: texture_2d<f32>;
 @group(0) @binding(9)  var hiz_samp: sampler;
 // Surviving cells: (layer, cell index in the pool) each.
@@ -106,22 +104,6 @@ fn clade_placements(found: u32) -> u32 {
 
 var<workgroup> wg_planes: array<vec4<f32>, 5>;
 
-// Whether the last frame's depth proves a box hidden, when `foliage.stored_occlusion` is on. Off by default:
-// the pyramid is the previous frame's depth, so it is tested with the matrix that frame drew it with
-// (`prev_view_proj`, rebased to this frame's origin): a plant that comes into view from behind an occluder
-// is listed a frame late. A first frame has no depth (`hiz_valid` 0).
-// `model` takes the box into frame space (the identity for a box already there).
-fn stored_occluded(model: mat4x4<f32>, lo: vec3<f32>, hi: vec3<f32>) -> bool {
-    if cull.occlusion == 0u {
-        return false;
-    }
-    return hiz_box_occluded(cameras[0].prev_view_proj * model, lo, hi);
-}
-
-// How much wider than its type's box a plant is tested for occlusion: the type's size is the placement's
-// measure of the mesh, and near plants sway.
-const OCCLUSION_BOX_MARGIN: f32 = 1.25;
-
 // The world size of a pixel at `away` from the eye. The frustum tests let through what is that much outside,
 // which covers the projection's jitter (under half a pixel): the list of a still camera is then right for
 // every jittered frame, so it can be kept (`foliage.stored_reuse_lists`).
@@ -129,9 +111,6 @@ fn stored_pixel(away: f32) -> f32 {
     let camera = cameras[0];
     return select(away, 1.0, camera.proj[3][3] != 0.0) * 2.0 / (max(abs(camera.proj[1][1]), 1e-6) * cull.view_height);
 }
-
-// The sine of the steepest a record can tilt (`STORED_MAX_TILT`): how far a plant's top leans per metre of height.
-const OCCLUSION_LEAN: f32 = 0.5;
 
 @compute @workgroup_size(64)
 fn cs_cells(
@@ -192,11 +171,6 @@ fn cs_cells(
             return;
         }
     }
-    // Occlusion: the same box, leaning plants included.
-    let lean = vec3<f32>(OCCLUSION_LEAN * max(cell.top_y - cell.min_y, 0.0), 0.0, OCCLUSION_LEAN * max(cell.top_y - cell.min_y, 0.0));
-    if stored_occluded(IDENTITY, center - box_half - lean, center + box_half + lean) {
-        return;
-    }
     let slot = atomicAdd(&cell_args[3], 1u);
     if slot < cull.cell_capacity {
         cell_list[slot] = vec2<u32>(layer, at);
@@ -238,14 +212,6 @@ fn stored_decide(source: vec2<u32>, cell: StoredCell, index: u32, type_base: u32
     }
     if cull.draw_distance > 0.0 && away - reach > cull.draw_distance {
         return dropped;
-    }
-    // Occlusion: the plant's own box (its type's size, turned, tilted and scaled as the record places it).
-    if cull.occlusion != 0u {
-        let wide = kind_info.radius * OCCLUSION_BOX_MARGIN;
-        let tall = kind_info.height * OCCLUSION_BOX_MARGIN;
-        if stored_occluded(stored_model(record, base), vec3<f32>(-wide, -0.1 * kind_info.height, -wide), vec3<f32>(wide, tall, wide)) {
-            return dropped;
-        }
     }
     var class_ = CLASS_NEAR;
     let ratio = mesh_impostor_switch_ratio(camera, reach, away, cull.view_height, cull.switch_pixels);

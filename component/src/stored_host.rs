@@ -319,6 +319,9 @@ impl Wants {
 pub struct FoliageHostPart {
     wants: Wants,
     layers: Layers,
+    /// The world revision and `near_geometry` the wants were last compared at: while both
+    /// stand they cannot differ (`rendering.skip_unchanged_work`).
+    seen: Option<(u64, bool)>,
 }
 
 impl FoliageHostPart {
@@ -346,8 +349,16 @@ impl RenderHostPart for FoliageHostPart {
     }
 
     fn prepare_frame(&mut self, scene: &SharedScene) {
-        if !self.wants.differs(&scene.read().world) {
-            return;
+        use engine_backend::subsystems::render::helio_renderer::project_settings;
+        {
+            let store = scene.read();
+            // A world with no change tracker reads revision 0: always compare.
+            let now = (store.world.revision(), near_geometry_on());
+            let unchanged = self.seen == Some(now) && now.0 != 0 && project_settings::skip_unchanged_work();
+            self.seen = Some(now);
+            if unchanged || !self.wants.differs(&store.world) {
+                return;
+            }
         }
         let layers = self.wants.apply(&mut scene.write().world);
         *self.layers.lock().unwrap_or_else(|p| p.into_inner()) = layers;

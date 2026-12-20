@@ -101,6 +101,9 @@ pub fn foliage_passes(
 struct StoredVgGate(helio_mesh_api::VgRunGate);
 
 #[derive(Default)]
+struct StoredRows(Option<Arc<helio_pass_foliage_place::StoredImpostorSource>>);
+
+#[derive(Default)]
 struct PendingFoliage {
     boxes: Option<FoliageBoxesPass>,
     draw: Option<FoliageGBufferPass>,
@@ -190,7 +193,7 @@ impl Feature for FoliageFeature {
                 "foliage_stored_cull",
                 "Foliage: Cull Stored Plants",
                 CATEGORY,
-                "Culls the level's stored foliage layers (cells, then plants) against the view and the                  depth pyramid and lists the survivors, near or far by the impostor switch, for the                  passes that draw them.",
+                "Culls the level's stored foliage layers (cells, then plants) against the view and lists the survivors, near or far by the impostor switch, for the                  passes that draw them.",
                 |build| {
                     let enabled = build
                         .env
@@ -204,9 +207,8 @@ impl Feature for FoliageFeature {
                         .setting::<helio_mesh_api::ImpostorSwitch>()
                         .copied()
                         .unwrap_or_default();
-                    let occlusion = build.env.setting::<FoliageSettings>().is_some_and(|settings| settings.stored_occlusion);
                     build.graph.add_pass(Box::new(
-                        StoredCullPass::new(build.env.device, switch, 0.0).with_occlusion(occlusion).with_thin_pixels(
+                        StoredCullPass::new(build.env.device, switch, 0.0).with_thin_pixels(
                             build.env.setting::<FoliageSettings>().map_or(0.0, |settings| settings.stored_thin_pixels as f32),
                         )
                         .with_point_pixels(
@@ -216,6 +218,10 @@ impl Feature for FoliageFeature {
                             build.env.setting::<FoliageSettings>().map_or(0, |settings| settings.clade_max_placements),
                         )
                         .with_vg_gate(build.env.shared(StoredVgGate::default).0.clone())
+                        .with_list_capacity(
+                            build.env.device,
+                            build.env.setting::<FoliageSettings>().map_or(u32::MAX, |settings| settings.stored_list_capacity_k.saturating_mul(1024)),
+                        )
                         .with_reuse(build.env.setting::<FoliageSettings>().is_none_or(|settings| settings.stored_reuse_lists))
                         .with_list_revision(build.env.shared(helio_pass_foliage_place::StoredListRevision::default).clone()),
                     ));
@@ -242,6 +248,7 @@ impl Feature for FoliageFeature {
                         .with_budget(settings.impostor_row_budget_mb, settings.thin_distant_impostors)
                         .with_thin_pixels(settings.stored_thin_pixels as f32)
                         .with_bands(settings.impostor_depth_bands, settings.impostor_row_shrink_frames)
+                        .with_cost(build.env.device, settings.impostor_band_balance, settings.stored_fast_workgroups)
                         .with_stats(build.env.stats);
                     let pass = if settings.stored_reuse_lists {
                         pass.with_list_revision(build.env.shared(helio_pass_foliage_place::StoredListRevision::default).clone())
@@ -251,6 +258,7 @@ impl Feature for FoliageFeature {
                     let sources = build.env.shared(helio_mesh_api::ImpostorSources::default).clone();
                     let pass = pass.with_far_quads(sources.clone());
                     sources.offer("foliage.stored", pass.source());
+                    build.env.shared(StoredRows::default).0 = Some(pass.source());
                     // The same plants cast the sun's shadows: traced per pixel by the impostor feature's tracer
                     // (each plant's atlas along the ray to the sun), drawn into the sun's static faces, or
                     // both where rays shadow the surfaces and the faces serve only fog, flare and
@@ -269,6 +277,7 @@ impl Feature for FoliageFeature {
                     if casts.faces {
                         pass.shadow_source()
                             .set_row_limit(helio_pass_foliage_place::rows_in(settings.stored_shadow_row_budget_mb));
+                        pass.shadow_source().set_shrink_after(settings.stored_shadow_row_shrink_builds);
                         proxies.offer_source("foliage.stored", pass.shadow_source());
                     }
                     build.graph.add_pass(Box::new(pass));
@@ -276,6 +285,43 @@ impl Feature for FoliageFeature {
                 },
             )
             .before_phase(Phase::GBuffer, 2),
+        );
+
+        registrar.node(
+            pass_node(
+                "foliage_stored_late",
+                "Foliage: Occlude Far Stored Impostors",
+                CATEGORY,
+                "Between the two impostor drawers: builds a depth pyramid from the depth drawn so far and \
+                 leaves out of the stored plants' later depth bands what it proves hidden, offering the rest to \
+                 the late impostor drawer. A member only with `foliage.stored_occlusion`.",
+                |build| {
+                    let settings = build.env.setting::<FoliageSettings>().copied().unwrap_or_default();
+                    if !settings.enabled || !settings.stored_occlusion {
+                        return Ok(());
+                    }
+                    let Some(rows) = build.env.shared(StoredRows::default).0.clone() else {
+                        return Ok(());
+                    };
+                    let (width, height) = build.env.internal_size();
+                    let late = helio_pass_foliage_place::StoredLatePass::new(build.env.device, rows.clone());
+                    build.env.shared(helio_mesh_api::ImpostorLateSources::default).offer("foliage.stored.late", late.source());
+                    // Split only here, where the other bands have a drawer.
+                    rows.split_at(settings.stored_occlusion_early_percent);
+                    build.graph.add_pass(Box::new(helio_pass_hiz::HiZBuildPass::mid_frame(
+                        build.env.device,
+                        build.env.queue,
+                        width,
+                        height,
+                        "StoredFoliageHiZ",
+                        helio_pass_foliage_place::STORED_LATE_HIZ,
+                    )));
+                    build.graph.add_pass(Box::new(late));
+                    Ok(())
+                },
+            )
+            // After the impostor drawer, before its late one.
+            .drawer(Phase::GBuffer, helio_mesh_api::IMPOSTOR_DRAWER_ORDER + 2),
         );
 
         registrar.node(
@@ -302,6 +348,11 @@ impl Feature for FoliageFeature {
                         settings.near_hashed_alpha,
                         settings.near_ground_conform,
                     );
+                    let pass = if settings.stored_reuse_lists {
+                        pass.with_list_revision(build.env.shared(helio_pass_foliage_place::StoredListRevision::default).clone())
+                    } else {
+                        pass
+                    };
                     build.env.shared(helio_mesh_api::ClassicSources::default).offer("foliage.stored.near", pass.source());
                     build.graph.add_pass(Box::new(pass));
                     Ok(())

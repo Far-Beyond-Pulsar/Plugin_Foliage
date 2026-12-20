@@ -1,6 +1,6 @@
 //! The stored foliage cull: which plants of the level's stored layers are on screen.
 //!
-//! Two dispatches on the main encoder (so the depth pyramid is this frame's): the first tests a
+//! Two dispatches on the main encoder: the first tests a
 //! layer's cells and lists the survivors, the second tests the plants of each surviving cell and
 //! lists those, near or far by the impostor switch rule. Cost follows the cells in view and the
 //! plants of those cells, never the file's plant count. The lists and counters are published
@@ -54,8 +54,7 @@ pub struct StoredCullUniforms {
     pub hiz_valid: u32,
     pub visible_capacity: u32,
     pub cell_capacity: u32,
-    /// 1: test against the last frame's depth pyramid (`foliage.stored_occlusion`).
-    pub occlusion: u32,
+    pub _pad: u32,
     pub view_height: f32,
     pub switch_pixels: f32,
     pub dissolve_band: f32,
@@ -131,10 +130,10 @@ fn steady_camera(camera: &helio_core::GpuCameraUniforms) -> [f32; 34] {
     steady
 }
 
-/// The bytes of the uniforms that decide the list (the pyramid's validity does not, with occlusion off).
+/// The bytes of the uniforms that decide the list.
 fn key_bytes(uniforms: StoredCullUniforms) -> [u8; std::mem::size_of::<StoredCullUniforms>()] {
     let mut bytes = [0; std::mem::size_of::<StoredCullUniforms>()];
-    bytes.copy_from_slice(bytemuck::bytes_of(&StoredCullUniforms { hiz_valid: 0, ..uniforms }));
+    bytes.copy_from_slice(bytemuck::bytes_of(&uniforms));
     bytes
 }
 
@@ -152,13 +151,13 @@ pub struct StoredCullPass {
     cell_dispatch: wgpu::Buffer,
     counters: wgpu::Buffer,
     visible: wgpu::Buffer,
+    /// Entries `visible` holds.
+    visible_capacity: u32,
     /// The Clade budget's words ([`CLADE_WORDS`]), kept across frames.
     clade: wgpu::Buffer,
     placeholder_pool: wgpu::Buffer,
-    placeholder_hiz: wgpu::TextureView,
-    placeholder_hiz_sampler: wgpu::Sampler,
-    /// The bind group, with the buffers and the pyramid view it binds.
-    bind_group: Option<(Vec<wgpu::Buffer>, wgpu::TextureView, wgpu::BindGroup)>,
+    /// The bind group, with the buffers it binds.
+    bind_group: Option<(Vec<wgpu::Buffer>, wgpu::BindGroup)>,
     /// Keep the list while nothing it is made from changes (`foliage.stored_reuse_lists`).
     pub reuse: bool,
     revision: StoredListRevision,
@@ -170,8 +169,6 @@ pub struct StoredCullPass {
     pub switch: ImpostorSwitch,
     /// Metres past which no plant is listed; 0: no limit.
     pub draw_distance: f32,
-    /// Test cells and plants against the last frame's depth pyramid (`foliage.stored_occlusion`).
-    pub occlusion: bool,
     /// Thin far plants narrower than this many pixels in the cull, 0: off (`foliage.stored_thin_pixels`).
     pub thin_pixels: f32,
     /// The handover size in pixels under which a far plant is drawn as a point, 0: none
@@ -238,22 +235,6 @@ pub fn cull_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 storage_entry(5, true),
                 storage_entry(6, true),
                 storage_entry(7, true),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 8,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 9,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
-                    count: None,
-                },
                 storage_entry(10, false),
                 storage_entry(11, false),
                 storage_entry(12, false),
@@ -300,9 +281,20 @@ pub fn cull_pipelines(device: &wgpu::Device, bgl: &wgpu::BindGroupLayout) -> Sto
 }
 
 impl StoredCullPass {
-    /// With the occlusion test on or off.
-    pub fn with_occlusion(mut self, on: bool) -> Self {
-        self.occlusion = on;
+    /// Holds a visible list of `entries` entries, at most [`VISIBLE_CAPACITY`]
+    /// (`foliage.stored_list_capacity_k`). The passes that read the list bound it by its length too.
+    pub fn with_list_capacity(mut self, device: &wgpu::Device, entries: u32) -> Self {
+        let entries = entries.clamp(1, VISIBLE_CAPACITY);
+        if entries != self.visible_capacity {
+            self.visible_capacity = entries;
+            self.visible = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Stored Foliage Visible"),
+                size: u64::from(entries) * std::mem::size_of::<StoredVisible>() as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.bind_group = None;
+        }
         self
     }
 
@@ -355,19 +347,6 @@ impl StoredCullPass {
             })
         };
         let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
-        let placeholder_hiz = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("Stored Foliage Placeholder HiZ"),
-                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                // The layout samples it filtered; R32Float is not filterable (wgpu rejects the bind group).
-                format: wgpu::TextureFormat::R16Float,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
-            .create_view(&wgpu::TextureViewDescriptor::default());
         Self {
             cell_pipeline: stages.cells,
             instance_pipeline: stages.instances,
@@ -397,11 +376,7 @@ impl StoredCullPass {
             ),
             clade: buffer("Stored Foliage Clade Budget", u64::from(CLADE_WORDS) * 4, storage | wgpu::BufferUsages::COPY_SRC),
             placeholder_pool: buffer("Stored Foliage Placeholder Pool", 64, storage),
-            placeholder_hiz,
-            placeholder_hiz_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("Stored Foliage Placeholder HiZ Sampler"),
-                ..Default::default()
-            }),
+            visible_capacity: VISIBLE_CAPACITY,
             bind_group: None,
             reuse: false,
             revision: StoredListRevision::default(),
@@ -410,7 +385,6 @@ impl StoredCullPass {
             settled: 0,
             switch,
             draw_distance,
-            occlusion: false,
             thin_pixels: 0.0,
             point_pixels: 0.0,
             clade_budget: 0,
@@ -442,10 +416,6 @@ impl RenderPass for StoredCullPass {
             helio_mesh_api::OWNED_COMPOSED.name(),
         ];
         LIST
-    }
-
-    fn reads(&self) -> &'static [&'static str] {
-        &[helio_frame_api::depth::HIZ]
     }
 
     fn writes(&self) -> &'static [&'static str] {
@@ -486,17 +456,16 @@ impl RenderPass for StoredCullPass {
             return Ok(());
         }
         let max_dim = ctx.width.max(ctx.height).max(1);
-        let hiz_valid =
-            (ctx.frame_num > 0 && ctx.registry.contains(helio_frame_api::depth::HIZ)) as u32;
         let uniforms = StoredCullUniforms {
             layer_count: self.layer_count,
             screen_width: ctx.width,
             screen_height: ctx.height,
             hiz_mip_count: (u32::BITS - max_dim.leading_zeros()).max(1),
-            hiz_valid,
-            visible_capacity: VISIBLE_CAPACITY,
+            // The cull reads no depth; the field is the visibility snippet's.
+            hiz_valid: 0,
+            visible_capacity: self.visible_capacity,
             cell_capacity: CELL_CAPACITY,
-            occlusion: u32::from(self.occlusion),
+            _pad: 0,
             view_height: ctx.height as f32,
             switch_pixels: self.switch.pixels,
             dissolve_band: self.switch.dissolve_band,
@@ -521,8 +490,7 @@ impl RenderPass for StoredCullPass {
             ],
         };
         ctx.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
-        // The pyramid changes every frame: with the occlusion test on, the list is made every frame.
-        self.frame_key = (self.reuse && !self.occlusion).then(|| ListKey {
+        self.frame_key = self.reuse.then(|| ListKey {
             camera_generation: ctx.camera_generation,
             camera: steady_camera(ctx.camera_data),
             pools: pools_signature(ctx.scene_buffers, self.scene_buffers()),
@@ -558,18 +526,9 @@ impl RenderPass for StoredCullPass {
             pool(STORED_LAYER_ROWS.name()),
             pool(helio_mesh_api::OWNED_COMPOSED.name()),
         ];
-        let hiz_view = ctx
-            .resource_pool
-            .get_view_2d(helio_frame_api::depth::HIZ)
-            .unwrap_or(&self.placeholder_hiz);
-        let hiz_sampler = ctx
-            .registry
-            .get(helio_core::ResourceKey::new(helio_frame_api::depth::HIZ_SAMPLER))
-            .unwrap_or(&self.placeholder_hiz_sampler);
-        // The pools can be replaced when they grow, and the Hi-Z view when the target resizes:
-        // rebuilt only then (the pyramid's views are stable between).
-        let stale = self.bind_group.as_ref().is_none_or(|(held, view, _)| {
-            view != hiz_view || held.len() != buffers.len() || held.iter().zip(&buffers).any(|(a, b)| a != b)
+        // The pools can be replaced when they grow: rebuilt only then.
+        let stale = self.bind_group.as_ref().is_none_or(|(held, _)| {
+            held.len() != buffers.len() || held.iter().zip(&buffers).any(|(a, b)| a != b)
         });
         if stale {
             let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -584,8 +543,6 @@ impl RenderPass for StoredCullPass {
                     entry(5, buffers[4].as_entire_binding()),
                     entry(6, buffers[5].as_entire_binding()),
                     entry(7, buffers[6].as_entire_binding()),
-                    entry(8, wgpu::BindingResource::TextureView(hiz_view)),
-                    entry(9, wgpu::BindingResource::Sampler(hiz_sampler)),
                     entry(10, self.cell_list.as_entire_binding()),
                     entry(11, self.cell_args.as_entire_binding()),
                     entry(12, self.counters.as_entire_binding()),
@@ -599,7 +556,7 @@ impl RenderPass for StoredCullPass {
                     entry(20, self.clade.as_entire_binding()),
                 ],
             });
-            self.bind_group = Some((buffers, hiz_view.clone(), group));
+            self.bind_group = Some((buffers, group));
             self.listed_key = None;
         }
         // The list of the same inputs is still in the buffers: keep it.
@@ -613,10 +570,9 @@ impl RenderPass for StoredCullPass {
         self.settled += 1;
         self.listed_key = self.frame_key.clone();
         self.revision.advance();
-        let (_, _, group) = self.bind_group.as_ref().expect("built above");
+        let (_, group) = self.bind_group.as_ref().expect("built above");
 
-        // The graphics encoder, not the compute stream: that one is submitted first, and the
-        // pyramid it would test against is the previous frame's.
+        // The graphics encoder: what reads the list is recorded there too.
         let mut encoder = ctx.graphics_cmds();
         encoder.clear_buffer(&self.counters, 0, None);
         {

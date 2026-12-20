@@ -64,9 +64,14 @@ const DISPATCH_X: u32 = 65535u;
 const MAX_SPAN: i32 = 4;
 const NO_SLOT: u32 = 0xffffffffu;
 
+// Entries the list holds (`foliage.stored_list_capacity_k`): the points are listed from its end.
+fn list_capacity() -> u32 {
+    return min(pts.capacity, arrayLength(&visible));
+}
+
 fn point_count() -> u32 {
-    let front = min(counters[C_VISIBLE], pts.capacity);
-    return min(counters[C_POINTS], pts.capacity - front);
+    let front = min(counters[C_VISIBLE], list_capacity());
+    return min(counters[C_POINTS], list_capacity() - front);
 }
 
 fn rnd01(h: u32) -> f32 {
@@ -147,7 +152,7 @@ fn clip_to_px(c: vec4<f32>) -> vec2<f32> {
 fn point_view(index: u32) -> PointView {
     var v: PointView;
     v.ok = false;
-    let listed = visible[pts.capacity - 1u - index];
+    let listed = visible[list_capacity() - 1u - index];
     let record = instances[listed.instance];
     let kind = stored_kind(record);
     let slot = type_slot(listed.layer, kind);

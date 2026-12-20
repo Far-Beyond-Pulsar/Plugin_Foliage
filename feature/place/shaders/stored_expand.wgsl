@@ -41,7 +41,8 @@ struct ExpandUniforms {
     slot_count: u32,
     // Bands in use (`helio_mesh_api::IMPOSTOR_MAX_BANDS` at most).
     band_count: u32,
-    // 1: thin the smallest plants when the rows are not enough.
+    // Bit 0: thin the smallest plants when the rows are not enough. Bit 1: cut the depth bands by the
+    // plants' width on screen instead of their count (`foliage.impostor_band_balance`).
     thin: u32,
     // The word of `work` where the tables start: the size histogram, the shares, the depth bin
     // histogram, the band of each depth bin.
@@ -107,10 +108,7 @@ const SHARE_MIN: f32 = 0.25;
 
 
 // The first slots of every band are counted in workgroup memory, the rest in `work` directly.
-const FAST_SLOTS: u32 = 256u;
 const FAST_ENTRIES: u32 = 2048u;
-// The most entries: `IMPOSTOR_MAX_BANDS * IMPOSTOR_MAX_SLOTS`.
-const MAX_ENTRIES: u32 = 8192u;
 const SCAN_LANES: u32 = 256u;
 
 var<workgroup> wg_counts: array<atomic<u32>, FAST_ENTRIES>;
@@ -125,7 +123,7 @@ fn entry_word(entry: u32, word: u32) -> u32 {
 }
 
 fn entries() -> u32 {
-    return min(expand.band_count * expand.slot_count, MAX_ENTRIES);
+    return expand.band_count * expand.slot_count;
 }
 
 // The entry of a plant: the draw band its depth bin was cut into this frame, and its slot.
@@ -134,20 +132,28 @@ fn entry_of_plant(v: StoredVisible, slot: u32) -> u32 {
     return band * expand.slot_count + slot;
 }
 
-// The workgroup counter of an entry, or MAX_ENTRIES past the first slots.
+// Slots of each band the workgroup counters cover: the table is shared out over the bands in use.
+fn fast_slots() -> u32 {
+    return FAST_ENTRIES / expand.band_count;
+}
+
+// The workgroup counter of an entry, or FAST_ENTRIES past the first slots.
 fn fast_index(entry: u32) -> u32 {
     let band = entry / expand.slot_count;
     let slot = entry % expand.slot_count;
-    return select(MAX_ENTRIES, band * FAST_SLOTS + slot, slot < FAST_SLOTS);
+    let fast = fast_slots();
+    return select(FAST_ENTRIES, band * fast + slot, slot < fast);
 }
 
+// Never called for a counter no entry has: those stay at zero.
 fn entry_of_fast(index: u32) -> u32 {
-    return (index / FAST_SLOTS) * expand.slot_count + index % FAST_SLOTS;
+    let fast = fast_slots();
+    return (index / fast) * expand.slot_count + index % fast;
 }
 
 // Plants the list holds, whatever the cull counted past its capacity.
 fn listed() -> u32 {
-    return min(counters[C_VISIBLE], expand.visible_capacity);
+    return min(counters[C_VISIBLE], min(expand.visible_capacity, arrayLength(&visible)));
 }
 
 // Index of the key in `ready`, or NO_SLOT. Rows are sorted ascending.
@@ -274,8 +280,11 @@ fn cs_measure(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invoca
     if entry < listed() {
         let v = visible[entry];
         if ((v.kind_class >> 16u) & CLASS_FAR) != 0u {
-            atomicAdd(&wg_bins[stored_depth_bin(v)], 1u);
-            if expand.thin != 0u && far_slot(v) != NO_SLOT {
+            // A plant weighs its width octave when the bands are balanced by screen size: big near plants
+            // get finer bands, so they are ordered among themselves. The cap keeps the sum in 32 bits.
+            let weight = select(1u, 1u << min(stored_octave(v), 9u), (expand.thin & 2u) != 0u);
+            atomicAdd(&wg_bins[stored_depth_bin(v)], weight);
+            if (expand.thin & 1u) != 0u && far_slot(v) != NO_SLOT {
                 atomicAdd(&wg_hist[stored_octave(v)], 1u);
                 atomicAdd(&wg_side, 1u);
             }
@@ -339,7 +348,7 @@ fn cs_policy() {
     }
     var excess = 0u;
     let demand = atomicLoad(&work[W_DEMAND]);
-    if expand.thin != 0u && demand > expand.instance_capacity {
+    if (expand.thin & 1u) != 0u && demand > expand.instance_capacity {
         excess = demand - expand.instance_capacity;
     }
     for (var octave = 0u; octave < OCTAVES; octave++) {

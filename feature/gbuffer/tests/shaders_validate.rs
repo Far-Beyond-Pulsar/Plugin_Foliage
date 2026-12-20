@@ -130,6 +130,11 @@ fn the_foliage_shaders_validate() {
             &draw[..],
         ),
         (
+            "stored_late.wgsl",
+            helio_pass_foliage_place::STORED_LATE_SOURCE,
+            &helio_pass_foliage_place::STORED_LATE_SNIPPETS[..],
+        ),
+        (
             "stored_points.wgsl",
             helio_pass_foliage_place::STORED_POINTS_SOURCE,
             &helio_pass_foliage_place::STORED_POINTS_SNIPPETS[..],
@@ -214,7 +219,6 @@ fn the_stored_foliage_rows_match_the_rust() {
     assert_eq!(constant("W_THINNED"), helio_pass_foliage_place::W_THINNED);
     assert_eq!(constant("W_DEMAND"), helio_pass_foliage_place::W_DEMAND);
     assert_eq!(constant("OCTAVES"), helio_pass_foliage_place::OCTAVES);
-    assert_eq!(constant("MAX_ENTRIES"), helio_pass_foliage_place::MAX_ENTRIES);
     assert_eq!(constant("PROXY_VERTICES"), 36);
     // The band and the size octave of a listed plant: where they sit and how they are made.
     assert_eq!(constant("STORED_DEPTH_BIN_SHIFT"), helio_foliage_api::DEPTH_BIN_SHIFT);
