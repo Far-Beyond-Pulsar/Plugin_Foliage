@@ -28,22 +28,12 @@
 //! Exactly four `draw_indirect` calls covers all the grass in the world on every
 //! backend, including WebGPU, which has no `MULTI_DRAW_INDIRECT_COUNT`.
 //!
-//! # The 8-target pipeline with masked writes
+//! # The 8-target pipeline with full write masks
 //!
-//! Grass writes neither `sss` nor `extra`, and the obvious optimisation —
-//! a 5-target pipeline — is invalid. A pipeline's fragment targets must match the render
-//! pass's colour attachments in count and format (`RenderPassContext::check_compatible`
-//! compares the lists element-wise), so a 5-target pipeline needs its own render pass,
-//! which forfeits subpass fusion. Breaking the chain forces a store and reload of every
-//! touched attachment; at 1080p and 52 bytes/sample that is ~100 MiB each way on a
-//! tile-based GPU, far more than the lever was ever going to save.
-//!
-//! So: all eight targets, identical formats to `GBufferPass`'s, and
-//! [`wgpu::ColorWrites::empty()`] on the two grass does not write, with those
-//! `@location`s omitted from the fragment shader. **The empty write mask is mandatory,
-//! not cosmetic** — a declared fragment target with no shader output has an undefined
-//! value, so without the mask those G-buffer channels are filled with garbage wherever
-//! grass covers a pixel, and the deferred pass reads them everywhere.
+//! Grass writes all eight G-buffer targets (including `sss` and `extra`, which carry
+//! `SURFACE_FLAG_TWO_SIDED` and leaf transmission via `surface_with_transmission`).
+//! Matching all eight targets and formats to `GBufferPass` keeps subpass fusion intact;
+//! every target writes all channels (`wgpu::ColorWrites::ALL`).
 //!
 //! The surface channel *is* written: `(-1, -1.5)`, foliage's tag. Negative x is a tag,
 //! not a feature's surface payload; y -1.5 (clear of the
@@ -164,12 +154,10 @@ pub const fn visible_region_offset(lod: u32, stride: u32) -> u32 {
 // Pipeline contract
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/// The two targets grass does not write, which therefore carry
-/// [`wgpu::ColorWrites::empty()`].
-///
-/// See the crate docs: this is the corrected §12 perf lever, and the mask is what makes
-/// it *correct* rather than merely cheap.
-pub const UNWRITTEN_TARGET_INDICES: [usize; 2] = [5, 6];
+/// Targets foliage does not write (none — `foliage_gbuffer.wgsl` outputs all eight
+/// G-buffer targets via `gbuffer_output`, including `sss` and `extra` for
+/// `SURFACE_FLAG_TWO_SIDED` and leaf transmission).
+pub const UNWRITTEN_TARGET_INDICES: [usize; 0] = [];
 
 /// The pipeline's fragment target list.
 ///
@@ -1050,7 +1038,12 @@ impl RenderPass for FoliageGBufferPass {
             } else {
                 0
             },
-            clock: [ctx.time, ctx.time - ctx.time_delta, self.blade_transmission.max(0.0), 0.0],
+            clock: [
+                ctx.time,
+                ctx.time - ctx.time_delta,
+                self.blade_transmission.max(0.0),
+                0.0,
+            ],
             // Sanitised here so the shader does not have to repeat
             // `select_blade_lod`'s defensive branch on every vertex.
             lod_quality_scale: {
