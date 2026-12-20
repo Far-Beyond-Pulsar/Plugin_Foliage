@@ -12,11 +12,11 @@
 //! atlas (and its key in `foliage_stored_type_atlas`) is the type's owner's business
 //! (`.agents/FOLIAGE_STORED_PLAN.md`); until it publishes the table this pass records nothing.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bytemuck::{Pod, Zeroable};
-use crate::stored_pass::origin_of;
+use crate::stored_pass::{origin_of, pools_signature, StoredListRevision};
 use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
 use helio_foliage_api::{
     STORED_CELLS_HANDLES, STORED_COUNTERS, STORED_IMPOSTOR_ARGS, STORED_INSTANCES_BUFFER, STORED_INSTANCES_HANDLES,
@@ -104,6 +104,8 @@ pub const W_DEMAND: u32 = 7;
 /// [`WORK_HEADER_WORDS`] (plants, first row, room, 0), then [`OCTAVES`] words of the size histogram and
 /// as many of the shares kept.
 pub const MAX_ENTRIES: u32 = IMPOSTOR_MAX_SLOTS * IMPOSTOR_MAX_BANDS;
+/// Depth bands drawn unless a setting says otherwise (`impostor_depth_bands`).
+pub const DEFAULT_DEPTH_BANDS: u32 = 8;
 /// Octaves of a plant's width in pixels (`helio_foliage_api::size_octave`).
 pub const OCTAVES: u32 = 16;
 /// The word of the work buffer where the size histogram starts.
@@ -137,6 +139,7 @@ pub struct StoredExpandUniforms {
     pub instance_capacity: u32,
     pub slot_count: u32,
     pub band_count: u32,
+    /// [`THIN_FLAG`] and [`BALANCE_BY_WIDTH_FLAG`] bits.
     pub thin: u32,
     pub tail_word: u32,
     /// Thin by size under this many pixels of width (`FoliageSettings::stored_thin_pixels`); 0: off.
@@ -149,6 +152,12 @@ pub struct StoredExpandUniforms {
 }
 
 const _: () = assert!(std::mem::size_of::<StoredExpandUniforms>() == 48);
+
+/// Bit of [`StoredExpandUniforms::thin`]: thin the smallest plants when the rows are not enough.
+pub const THIN_FLAG: u32 = 1;
+/// Bit of [`StoredExpandUniforms::thin`]: cut the depth bands by the plants' width on screen instead of
+/// their count (`FoliageSettings::impostor_band_balance`).
+pub const BALANCE_BY_WIDTH_FLAG: u32 = 2;
 
 /// Bytes of the work buffer: the header, the entries, then the size histogram and shares and the depth
 /// bin histogram and bands.
@@ -168,17 +177,47 @@ pub const fn dispatch_of(listed: u32) -> [u32; 3] {
 
 /// What the pass last wrote, for the drawer.
 #[derive(Default)]
-pub struct StoredImpostorSource(Mutex<Option<ImpostorSourceBuffers>>);
+pub struct StoredImpostorSource {
+    held: Mutex<Option<ImpostorSourceBuffers>>,
+    /// Percent of the bands the drawer's first node draws, the rest being tested and drawn late
+    /// ([`crate::StoredLatePass`]); 0: all of them.
+    early_percent: AtomicU32,
+}
 
 impl StoredImpostorSource {
     fn set(&self, buffers: Option<ImpostorSourceBuffers>) {
-        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = buffers;
+        *self.held.lock().unwrap_or_else(|p| p.into_inner()) = buffers;
+    }
+
+    /// Splits the bands for the late occlusion test: the drawer's first node gets `percent` of them
+    /// ([`crate::early_bands_of`]). Set only where a late node draws the others.
+    pub fn split_at(&self, percent: u32) {
+        self.early_percent.store(percent, Ordering::Relaxed);
+    }
+
+    /// Every band written.
+    pub fn whole(&self) -> Option<ImpostorSourceBuffers> {
+        self.held.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// The bands of `bands` drawn before the test; 0: no split.
+    pub fn early_bands(&self, bands: u32) -> u32 {
+        match self.early_percent.load(Ordering::Relaxed) {
+            0 => 0,
+            percent => crate::early_bands_of(bands, percent),
+        }
     }
 }
 
 impl ImpostorInstanceSource for StoredImpostorSource {
     fn buffers(&self) -> Option<ImpostorSourceBuffers> {
-        self.0.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        let mut buffers = self.whole()?;
+        let early = self.early_bands(buffers.bands);
+        if early != 0 {
+            buffers.bands = early;
+            buffers.near_bands = buffers.near_bands.min(early);
+        }
+        Some(buffers)
     }
 }
 
@@ -225,6 +264,11 @@ pub fn expand_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 
 /// The stages' pipelines, in the order of [`StoredExpandStages`].
 pub fn expand_pipelines(device: &wgpu::Device, bgl: &wgpu::BindGroupLayout) -> StoredExpandStages {
+    expand_pipelines_zeroing(device, bgl, true)
+}
+
+/// [`expand_pipelines`], `zero`: the workgroup memory is cleared before each workgroup runs.
+pub fn expand_pipelines_zeroing(device: &wgpu::Device, bgl: &wgpu::BindGroupLayout, zero: bool) -> StoredExpandStages {
     let module = helio_core::shader::module_with(
         device,
         "Stored Foliage Expand Shader",
@@ -242,7 +286,10 @@ pub fn expand_pipelines(device: &wgpu::Device, bgl: &wgpu::BindGroupLayout) -> S
             layout: Some(&layout),
             module: &module,
             entry_point: Some(entry_point),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                zero_initialize_workgroup_memory: zero,
+                ..Default::default()
+            },
             cache: None,
         })
     };
@@ -385,7 +432,7 @@ impl StoredExpandBuffers {
 
     /// [`Self::uniforms_of`] for a frame whose world origin is `origin` ([`origin_of`]).
     pub fn uniforms_in(&self, visible_capacity: u32, thin: bool, origin: [f32; 4]) -> StoredExpandUniforms {
-        self.uniforms_banded(visible_capacity, thin, origin, IMPOSTOR_MAX_BANDS)
+        self.uniforms_banded(visible_capacity, thin, origin, DEFAULT_DEPTH_BANDS)
     }
 
     /// [`Self::uniforms_in`] with `bands` depth bands (1: one draw a slot, nothing ordered by depth).
@@ -401,7 +448,7 @@ impl StoredExpandBuffers {
             instance_capacity: self.instance_capacity,
             slot_count: IMPOSTOR_MAX_SLOTS,
             band_count: bands.clamp(1, IMPOSTOR_MAX_BANDS),
-            thin: u32::from(thin),
+            thin: if thin { THIN_FLAG } else { 0 },
             tail_word: TAIL_WORD,
             thin_pixels: 0.0,
             far_split: 0,
@@ -462,6 +509,11 @@ pub struct StoredExpandPass {
     visible_capacity: u32,
     active: bool,
     stats: Option<StoredStats>,
+    /// The cull's list revision: with it, the rows are kept while the list and the tables hold.
+    list: Option<StoredListRevision>,
+    /// This frame's inputs besides the list, and those the rows were written from.
+    frame_key: Option<(u64, StoredExpandUniforms)>,
+    written_key: Option<(u64, u64, StoredExpandUniforms)>,
     /// Thin the smallest plants when the rows are not enough (`FoliageSettings::thin_distant_impostors`).
     thin: bool,
     /// Thin by size under this many pixels of width; 0: off (`stored_thin_pixels`).
@@ -470,6 +522,10 @@ pub struct StoredExpandPass {
     row_limit: u32,
     /// Depth bands drawn (`impostor_depth_bands`).
     bands: u32,
+    /// Cut the bands by screen width instead of count (`impostor_band_balance`).
+    balance_by_width: bool,
+    /// The stages zero no workgroup memory they write before reading (`stored_fast_workgroups`).
+    fast_workgroups: bool,
     /// Where the far rectangle's distance is read (`impostors.far_quad_distance`), and the split it gave
     /// this frame ([`far_split`]).
     far_quads: Option<helio_mesh_api::ImpostorSources>,
@@ -573,13 +629,18 @@ impl StoredExpandPass {
             bgl,
             source: Arc::default(),
             bind_group: None,
+            list: None,
+            frame_key: None,
+            written_key: None,
             visible_capacity: helio_foliage_api::VISIBLE_CAPACITY,
             active: false,
             stats: None,
             thin: false,
             thin_pixels: 0.0,
             row_limit: DEFAULT_INSTANCE_CAPACITY,
-            bands: IMPOSTOR_MAX_BANDS,
+            bands: DEFAULT_DEPTH_BANDS,
+            balance_by_width: false,
+            fast_workgroups: false,
             far_quads: None,
             far_split: 0,
             shrink_after: SHRINK_AFTER_FRAMES,
@@ -593,6 +654,24 @@ impl StoredExpandPass {
     /// to keep the coverage (`FoliageSettings::stored_thin_pixels`; 0: off).
     pub fn with_thin_pixels(mut self, pixels: f32) -> Self {
         self.thin_pixels = pixels.max(0.0);
+        self
+    }
+
+    /// Cuts the depth bands by the plants' width on screen (`FoliageSettings::impostor_band_balance`), and
+    /// leaves the workgroup memory of the stages uncleared (`stored_fast_workgroups`): every entry point
+    /// writes what it reads of it first.
+    pub fn with_cost(mut self, device: &wgpu::Device, balance_by_width: bool, fast_workgroups: bool) -> Self {
+        self.balance_by_width = balance_by_width;
+        if fast_workgroups != self.fast_workgroups {
+            self.fast_workgroups = fast_workgroups;
+            self.stages = expand_pipelines_zeroing(device, &self.bgl, !fast_workgroups);
+        }
+        self
+    }
+
+    /// Keeps the rows while the cull's list (`revision` of its [`StoredListRevision`]) and the tables hold.
+    pub fn with_list_revision(mut self, revision: StoredListRevision) -> Self {
+        self.list = Some(revision);
         self
     }
 
@@ -760,20 +839,23 @@ impl RenderPass for StoredExpandPass {
                 .far_quads
                 .as_ref()
                 .map_or(0, |sources| far_split(self.bands, sources.far_quad_distance()));
-            ctx.write_buffer(
-                &self.buffers.uniforms,
-                0,
-                bytemuck::bytes_of(&StoredExpandUniforms {
-                    thin_pixels: self.thin_pixels,
-                    far_split: self.far_split,
-                    ..self.buffers.uniforms_banded(
-                        self.visible_capacity,
-                        self.thin,
-                        origin_of(ctx.world_origin),
-                        self.bands,
-                    )
-                }),
-            );
+            let flags = if self.balance_by_width { BALANCE_BY_WIDTH_FLAG } else { 0 };
+            let mut uniforms = StoredExpandUniforms {
+                thin_pixels: self.thin_pixels,
+                far_split: self.far_split,
+                ..self.buffers.uniforms_banded(
+                    self.visible_capacity,
+                    self.thin,
+                    origin_of(ctx.world_origin),
+                    self.bands,
+                )
+            };
+            uniforms.thin |= flags;
+            ctx.write_buffer(&self.buffers.uniforms, 0, bytemuck::bytes_of(&uniforms));
+            // The revision is read in `execute`, after the cull has decided.
+            self.frame_key = self.list.is_some().then(|| (pools_signature(ctx.scene_buffers, self.scene_buffers()), uniforms));
+        } else {
+            self.written_key = None;
         }
         Ok(())
     }
@@ -815,6 +897,7 @@ impl RenderPass for StoredExpandPass {
             .as_ref()
             .is_none_or(|(buffers, _)| buffers.iter().zip(&held).any(|(a, b)| a != b));
         if stale {
+            self.written_key = None;
             let group = self.buffers.bind_group(
                 ctx.device,
                 &self.bgl,
@@ -834,7 +917,13 @@ impl RenderPass for StoredExpandPass {
         let (_, group) = self.bind_group.as_ref().expect("built above");
         // The graphics encoder, after the cull's dispatches that wrote the list.
         let mut encoder = ctx.graphics_cmds();
-        record_expand(&mut encoder, &self.stages, group, &self.buffers);
+        let key = self.frame_key.map(|(pools, uniforms)| {
+            (self.list.as_ref().map_or(0, StoredListRevision::get), pools, uniforms)
+        });
+        if key.is_none() || key != self.written_key {
+            record_expand(&mut encoder, &self.stages, group, &self.buffers);
+            self.written_key = key;
+        }
         if let Some(stats) = self.stats.as_mut().filter(|stats| stats.readback.is_none()) {
             let buffer = stats.readbacks.get(ctx.device, 64);
             encoder.copy_buffer_to_buffer(&counters, 0, &buffer, 0, 32);
@@ -872,9 +961,10 @@ mod tests {
     #[test]
     fn the_work_buffer_holds_a_header_four_words_an_entry_and_the_size_tables() {
         assert_eq!(WORK_HEADER_WORDS, 8);
-        assert_eq!(MAX_ENTRIES, 8192);
-        assert_eq!(work_bytes(), 4 * (8 + 4 * 8192 + 2 * 16 + 2 * 64) as u64);
-        assert_eq!(TAIL_WORD, 8 + 4 * 8192);
+        let entries = IMPOSTOR_MAX_SLOTS * IMPOSTOR_MAX_BANDS;
+        assert_eq!(MAX_ENTRIES, entries);
+        assert_eq!(work_bytes(), 4 * u64::from(8 + 4 * entries + 2 * 16 + 2 * 64));
+        assert_eq!(TAIL_WORD, 8 + 4 * entries);
     }
 
     #[test]

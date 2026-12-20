@@ -19,6 +19,8 @@ helio-frame-api = { workspace = true }
 helio-feature-api = { workspace = true }
 helio-core         = { workspace = true }
 helio-pass-foliage-place = { workspace = true }
+# The mid-frame depth pyramid the stored impostors' late occlusion test reads.
+helio-pass-hiz = { workspace = true }
 # What portal chains show: their rows, mask and snippet, drawn through.
 helio-portal-api = { workspace = true }
 wgpu               = { workspace = true }

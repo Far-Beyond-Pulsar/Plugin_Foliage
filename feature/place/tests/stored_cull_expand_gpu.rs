@@ -46,13 +46,13 @@ fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
 }
 
 fn run(device: &wgpu::Device, queue: &wgpu::Queue, atlas_keys: &[Option<u128>; 3]) -> Outcome {
-    run_at(device, queue, atlas_keys, glam::DVec3::ZERO, None, false)
+    run_at(device, queue, atlas_keys, glam::DVec3::ZERO)
 }
 
 /// [`run`] in a frame whose world origin is `origin`: the plants stay where they are in the world
 /// (shifted by `origin`) and the camera, relative to the origin, does not move.
-fn run_at(device: &wgpu::Device, queue: &wgpu::Queue, atlas_keys: &[Option<u128>; 3], origin: glam::DVec3, hiz: Option<u16>, occlusion: bool) -> Outcome {
-    run_scene(device, queue, atlas_keys, origin, hiz, occlusion, None, 0.0)
+fn run_at(device: &wgpu::Device, queue: &wgpu::Queue, atlas_keys: &[Option<u128>; 3], origin: glam::DVec3) -> Outcome {
+    run_scene(device, queue, atlas_keys, origin, None, 0.0)
 }
 
 /// [`run_at`] over `plants` (type, x, z; None: the six of the other tests) with thinning by size under
@@ -63,8 +63,6 @@ fn run_scene(
     queue: &wgpu::Queue,
     atlas_keys: &[Option<u128>; 3],
     origin: glam::DVec3,
-    hiz: Option<u16>,
-    occlusion: bool,
     plants: Option<Vec<(u16, f64, f64)>>,
     thin_pixels: f32,
 ) -> Outcome {
@@ -135,27 +133,6 @@ fn run_scene(
         u64::from(VISIBLE_CAPACITY) * std::mem::size_of::<StoredVisible>() as u64,
         storage,
     );
-    let hiz_texture = device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some("placeholder hiz"),
-            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R16Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-    // A depth pyramid of one depth over the whole screen (half float bits; reversed depth: 0x3c00 is 1, the
-    // nearest: a test against it calls every plant hidden).
-    queue.write_texture(
-        hiz_texture.as_image_copy(),
-        &hiz.unwrap_or(0).to_le_bytes(),
-        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(2), rows_per_image: None },
-        wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
-    );
-    let hiz_view = hiz_texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
     // An impostor takes a plant whose bounding sphere is no wider than 200 pixels.
     let switch = ImpostorSwitch { pixels: 200.0, dissolve_band: 0.0 };
     queue.write_buffer(
@@ -166,10 +143,10 @@ fn run_scene(
             screen_width: 1920,
             screen_height: 1080,
             hiz_mip_count: 1,
-            hiz_valid: u32::from(hiz.is_some()),
+            hiz_valid: 0,
             visible_capacity: VISIBLE_CAPACITY,
             cell_capacity: CELL_CAPACITY,
-            occlusion: u32::from(occlusion),
+            _pad: 0,
             origin: helio_pass_foliage_place::origin_of(origin),
             points: [0.0, 0.0, thin_pixels, 0.0],
             view_height: 1080.0,
@@ -193,8 +170,6 @@ fn run_scene(
             entry(5, &cell_handles),
             entry(6, &types),
             entry(7, &type_handles),
-            wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&hiz_view) },
-            wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::Sampler(&sampler) },
             entry(10, &cell_list),
             entry(11, &cell_args),
             entry(12, &counters),
@@ -348,7 +323,7 @@ fn a_step_of_the_frame_origin_moves_no_plant() {
     let keys = [Some(TREE_KEY), Some(ROCK_KEY), None];
     let base = run(&device, &queue, &keys);
     for origin in [glam::DVec3::new(1024.0, 2048.0, -3072.0)] {
-        let moved = run_at(&device, &queue, &keys, origin, Some(0x3c00), false);
+        let moved = run_at(&device, &queue, &keys, origin);
         assert_eq!(moved.counters.visible, base.counters.visible, "{origin:?} {:?}", moved.counters);
         assert_eq!(moved.work[W_LISTED as usize], base.work[W_LISTED as usize], "{origin:?}");
         let mut a: Vec<(f32, f32, f32)> = base.instances[..2].iter().map(|r| (r.model[12], r.model[13], r.model[14])).collect();
@@ -359,24 +334,6 @@ fn a_step_of_the_frame_origin_moves_no_plant() {
             assert!((p.0 - q.0).abs() < 0.02 && (p.1 - q.1).abs() < 0.02 && (p.2 - q.2).abs() < 0.02, "{origin:?}: {a:?} vs {b:?}");
         }
     }
-}
-
-/// The setting `foliage.stored_occlusion`: with the pyramid the previous frame drew (here one nearest depth
-/// over the whole screen) a plant fully on screen is dropped; with an empty pyramid (the farthest depth)
-/// nothing is, and with the setting off the nearest pyramid drops nothing (the stored far field draws what is
-/// in view).
-#[test]
-fn the_occlusion_setting_drops_only_what_the_previous_depth_hides() {
-    let Some((device, queue)) = software_device() else {
-        eprintln!("skipped: no software adapter");
-        return;
-    };
-    let keys = [Some(TREE_KEY), Some(ROCK_KEY), None];
-    let origin = glam::DVec3::ZERO;
-    let hidden = run_at(&device, &queue, &keys, origin, Some(0x3c00), true);
-    assert_eq!(hidden.counters.visible, 0, "everything in view is behind the nearest depth: {:?}", hidden.counters);
-    let empty = run_at(&device, &queue, &keys, origin, Some(0), true);
-    assert_eq!(empty.counters.visible, 4, "an empty pyramid hides nothing: {:?}", empty.counters);
 }
 
 /// The setting `foliage.stored_thin_pixels`, decided in the cull: a thousand far trees about 20 px wide, thinned
@@ -391,9 +348,9 @@ fn thinning_in_the_cull_lists_fewer_keeps_the_area_and_the_same_plants() {
     let keys = [Some(TREE_KEY), Some(ROCK_KEY), None];
     let plants: Vec<(u16, f64, f64)> =
         (0..1000).map(|i| (0u16, -20.0 + f64::from(i % 20) * 2.0, -300.0 - f64::from(i / 20) * 2.4)).collect();
-    let off = run_scene(&device, &queue, &keys, glam::DVec3::ZERO, None, false, Some(plants.clone()), 0.0);
+    let off = run_scene(&device, &queue, &keys, glam::DVec3::ZERO, Some(plants.clone()), 0.0);
     assert_eq!(off.counters.visible, 1000, "every tree in view is listed with thinning off");
-    let on = run_scene(&device, &queue, &keys, glam::DVec3::ZERO, None, false, Some(plants.clone()), 64.0);
+    let on = run_scene(&device, &queue, &keys, glam::DVec3::ZERO, Some(plants.clone()), 64.0);
     let listed = on.counters.visible;
     assert!((90..=170).contains(&listed), "{listed} listed of 1000 at a share near an eighth");
     // What the expansion draws is what the cull listed, each wider by the root of the share's inverse.
@@ -404,7 +361,7 @@ fn thinning_in_the_cull_lists_fewer_keeps_the_area_and_the_same_plants() {
     // so 150 was 1.8 sigma and failed for a perfectly unbiased hash (indices 0..999 keep 95 of an expected 125;
     // the rank hash keeps 25157 of 200000 over 200k consecutive indices, 1 sigma). Allowed: 3.5 sigma.
     assert!((area - 1000.0).abs() < 300.0, "the survivors cover {area} of 1000 trees' area");
-    let again = run_scene(&device, &queue, &keys, glam::DVec3::ZERO, None, false, Some(plants), 64.0);
+    let again = run_scene(&device, &queue, &keys, glam::DVec3::ZERO, Some(plants), 64.0);
     let mut a: Vec<u32> = on.visible.iter().map(|v| v.instance).collect();
     let mut b: Vec<u32> = again.visible.iter().map(|v| v.instance).collect();
     a.sort_unstable();

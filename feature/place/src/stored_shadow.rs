@@ -39,7 +39,7 @@ use helio_mesh_api::{
 };
 
 use crate::stored_expand::{
-    expand_layout, expand_pipelines, grown_rows, record_expand, StoredExpandBuffers, StoredExpandInputs,
+    expand_layout, expand_pipelines, next_rows, record_expand, StoredExpandBuffers, StoredExpandInputs,
     StoredExpandStages, DEFAULT_INSTANCE_CAPACITY,
 };
 use crate::stored_pass::CELL_CAPACITY;
@@ -311,6 +311,9 @@ struct Inner {
     resources: Option<Resources>,
     rows: u32,
     row_limit: u32,
+    /// Face builds in a row under a quarter of the rows before they shrink (0: never), and how many so far.
+    shrink_after: u32,
+    quiet_builds: u32,
     /// Moves when the pools change or the rows grow: a cached face holds casters from before.
     revision: u64,
     readbacks: helio_core::gpu_cache::ReadbackPool,
@@ -336,6 +339,8 @@ impl StoredShadowSource {
                 resources: None,
                 rows: DEFAULT_INSTANCE_CAPACITY,
                 row_limit,
+                shrink_after: 0,
+                quiet_builds: 0,
                 revision: 0,
                 readbacks: helio_core::gpu_cache::ReadbackPool::new("Stored Foliage Shadow Readback"),
                 readback: None,
@@ -362,6 +367,12 @@ impl StoredShadowSource {
     /// The most rows the lists may grow to (`rows_in` of the memory budget).
     pub fn set_row_limit(&self, rows: u32) {
         self.lock().row_limit = rows;
+    }
+
+    /// Gives rows back after `builds` face builds in a row needing under a quarter of them
+    /// (`foliage.stored_shadow_row_shrink_builds`; 0: never).
+    pub fn set_shrink_after(&self, builds: u32) {
+        self.lock().shrink_after = builds;
     }
 
     /// Rows the lists hold now.
@@ -410,7 +421,8 @@ impl Inner {
         self.last_plants = wanted;
         self.last_faces = words.len() as u32 / (COUNTER_BYTES as u32 / 4);
         self.last_sum = words.as_chunks::<FACE_WORDS>().0.iter().fold(0u32, |all, face| all.saturating_add(face[0]));
-        let rows = grown_rows(self.rows, wanted, self.row_limit);
+        let (rows, quiet) = next_rows(self.rows, wanted, self.row_limit, self.quiet_builds, self.shrink_after);
+        self.quiet_builds = quiet;
         if rows != self.rows {
             log::info!("stored foliage shadows: rows {} -> {} ({} wanted, budget {})", self.rows, rows, wanted, self.row_limit);
             self.rows = rows;

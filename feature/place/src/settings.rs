@@ -43,6 +43,18 @@ pub struct FoliageSettings {
     /// Depth bands the stored impostors are drawn in, nearest first (1 to 8): the depth test rejects the
     /// boxes behind what a nearer band covered. 1: one draw a slot, nothing ordered by depth.
     pub impostor_depth_bands: u32,
+    /// Cut the depth bands so each holds about the same summed screen width of plants (finer order among the
+    /// big near ones), instead of the same number of plants.
+    pub impostor_band_balance: bool,
+    /// The stored expansion's workgroup memory is not cleared by the driver before its stages, which write
+    /// what they read of it themselves.
+    pub stored_fast_workgroups: bool,
+    /// Entries the list of visible stored plants holds, in thousands (16 bytes each); plants past it are
+    /// dropped and counted.
+    pub stored_list_capacity_k: u32,
+    /// Shadow face builds in a row needing under a quarter of the shadow casters' rows before they shrink;
+    /// 0: never.
+    pub stored_shadow_row_shrink_builds: u32,
     /// Frames in a row the impostor rows must be more than four times the need before they shrink to it;
     /// 0: they never shrink.
     pub impostor_row_shrink_frames: u32,
@@ -63,10 +75,16 @@ pub struct FoliageSettings {
     pub stored_traced_in_maps: bool,
     /// Most stored plants one build of the tracer's grid lists, in thousands (64 bytes a plant).
     pub stored_traced_casters_k: u32,
-    /// The stored cull drops cells and plants the last frame's depth proves hidden (tested with the
-    /// matrix that frame drew it with, bounded by the plant's real extents). Off by default: the far
-    /// field draws a hidden plant as one cheap impostor the depth test rejects.
+    /// The stored impostors are drawn in two steps: the nearest depth bands, then the later bands less
+    /// the plants a depth pyramid of this frame's depth proves hidden (`StoredLatePass`). Nothing that
+    /// would have shown is dropped. Off by default: a new path, and the depth test already rejects the
+    /// hidden boxes' fragments, so what it saves is their vertex work and raster.
     pub stored_occlusion: bool,
+    /// Percent of the depth bands drawn before the test (at least one band, leaving one to test).
+    pub stored_occlusion_early_percent: u32,
+    /// The stored plants' list and impostor rows are kept while the camera, the pools and the settings hold,
+    /// and the near geometry's rows likewise, instead of being made again every frame.
+    pub stored_reuse_lists: bool,
     /// Stored plants narrower than this many pixels on screen are kept in proportion to their area
     /// and the kept ones enlarged to that width, before the rows run out (the reference's size
     /// schedule). 0: off, every plant drawn.
@@ -112,6 +130,10 @@ impl Default for FoliageSettings {
             thin_distant_impostors: false,
             impostor_row_budget_mb: 256,
             impostor_depth_bands: 8,
+            impostor_band_balance: false,
+            stored_fast_workgroups: true,
+            stored_list_capacity_k: 4096,
+            stored_shadow_row_shrink_builds: 32,
             impostor_row_shrink_frames: 600,
             stored_shadows: true,
             stored_shadow_row_budget_mb: 256,
@@ -119,6 +141,8 @@ impl Default for FoliageSettings {
             stored_traced_in_maps: true,
             stored_traced_casters_k: 1024,
             stored_occlusion: false,
+            stored_occlusion_early_percent: 50,
+            stored_reuse_lists: true,
             stored_thin_pixels: 0,
             far_point_pixels: 2,
             clade_max_placements: 4096,
@@ -138,6 +162,9 @@ const QUALITY_TIERS: &[Choice] = &[
     choice("high", "High"),
     choice("ultra", "Ultra"),
 ];
+
+/// What a depth band holds the same amount of ([`FoliageSettings::impostor_band_balance`]).
+const BAND_BALANCE: &[Choice] = &[choice("plant_count", "Plant Count"), choice("screen_width", "Screen Width")];
 
 /// How a near plant's leaf cut-out is tested ([`FoliageSettings::near_hashed_alpha`]).
 const LEAF_ALPHA: &[Choice] = &[choice("hashed", "Hashed"), choice("test", "Fixed Test")];
@@ -231,9 +258,40 @@ pub static FOLIAGE: Group = Group {
             "impostor_depth_bands",
             "Stored Plant Depth Bands",
             "Foliage",
-            (1, 8),
+            (1, helio_mesh_api::IMPOSTOR_MAX_BANDS as i64),
             8,
             "Stored plants drawn as impostors are drawn in this many bands, nearest first, each holding as many plants as the others; the depth test then skips the boxes behind what a nearer band covered. More bands: less to draw behind, a few more draw calls and atlas switches. 1: no ordering by depth",
+        ),
+        pick(
+            "impostor_band_balance",
+            "Stored Plant Depth Band Balance",
+            "Foliage",
+            BAND_BALANCE,
+            "plant_count",
+            "What every depth band of the stored impostors holds the same amount of. Plant Count: as many plants. Screen Width: the same summed width on screen, so the few big near plants are spread over more bands and ordered among themselves (less drawn behind). The same picture",
+        ),
+        toggle(
+            "stored_fast_workgroups",
+            "Stored Plant Expansion Without Workgroup Clears",
+            "Foliage",
+            true,
+            "The stages that turn stored plants into impostor rows clear the workgroup memory they use themselves; off has the driver clear it as well before every workgroup. The same picture",
+        ),
+        integer(
+            "stored_list_capacity_k",
+            "Stored Plant List Capacity (thousands)",
+            "Foliage",
+            (64, 4096),
+            4096,
+            "Entries the list of visible stored plants holds (16 bytes each: 4096 thousand is 64 MiB). Plants past it are not drawn and are counted in foliage.stored.overflow; lower it where the levels never list that many",
+        ),
+        integer(
+            "stored_shadow_row_shrink_builds",
+            "Stored Plant Shadow Memory Shrink Delay (builds)",
+            "Foliage",
+            (0, 1000),
+            32,
+            "The shadow casters' rows give memory back, to what the busiest face needs, after being more than four times that for this many shadow face builds in a row; growing is always at once. 0: they never shrink",
         ),
         integer(
             "impostor_row_shrink_frames",
@@ -309,7 +367,22 @@ pub static FOLIAGE: Group = Group {
             "Stored Plants Occlusion Test",
             "Foliage",
             false,
-            "Drop stored plants the last frame's depth proves hidden (tested with the camera that drew it, with their real extents and a margin) before they are listed as impostors. Off: every plant in view is listed and the depth test of the draw rejects the hidden ones; on can save rows and drawing in dense forests seen across hills, and can drop a plant for a frame after a camera cut",
+            "Draw the stored impostors in two steps: the nearest depth bands first, then the later bands without the plants that this frame's depth so far (terrain, near geometry, near impostors) proves hidden. The same picture; needs two or more depth bands. Off: every listed plant is drawn and the depth test rejects the hidden ones' fragments",
+        ),
+        integer(
+            "stored_occlusion_early_percent",
+            "Stored Plants Occlusion Early Bands (%)",
+            "Foliage",
+            (5, 95),
+            50,
+            "With the occlusion test on: the share of the depth bands drawn before the test, nearest first. More: a fuller occluder depth, fewer plants left to test",
+        ),
+        toggle(
+            "stored_reuse_lists",
+            "Keep Stored Plant Lists While Still",
+            "Foliage",
+            true,
+            "While the camera, the plants and these settings hold still, keep the list of visible stored plants, their impostor rows and the near geometry's rows instead of making them again each frame. The same picture; the cost returns as soon as anything moves",
         ),
         toggle(
             "near_geometry",
@@ -372,7 +445,11 @@ impl FoliageSettings {
             lod_distance_scale: settings.number("lod_distance_scale") as f32,
             thin_distant_impostors: settings.bool("thin_distant_impostors"),
             impostor_row_budget_mb: settings.number("impostor_row_budget_mb").clamp(16.0, 2048.0) as u32,
-            impostor_depth_bands: settings.number("impostor_depth_bands").clamp(1.0, 8.0) as u32,
+            impostor_depth_bands: settings.number("impostor_depth_bands").clamp(1.0, f64::from(helio_mesh_api::IMPOSTOR_MAX_BANDS)) as u32,
+            impostor_band_balance: settings.text("impostor_band_balance") == "screen_width",
+            stored_fast_workgroups: settings.bool("stored_fast_workgroups"),
+            stored_list_capacity_k: settings.number("stored_list_capacity_k").clamp(64.0, 4096.0) as u32,
+            stored_shadow_row_shrink_builds: settings.number("stored_shadow_row_shrink_builds").clamp(0.0, 1000.0) as u32,
             impostor_row_shrink_frames: settings.number("impostor_row_shrink_frames").clamp(0.0, 100_000.0) as u32,
             stored_shadows: settings.bool("stored_shadows"),
             stored_shadow_row_budget_mb: settings.number("stored_shadow_row_budget_mb").clamp(16.0, 2048.0) as u32,
@@ -380,6 +457,8 @@ impl FoliageSettings {
             stored_traced_in_maps: settings.bool("stored_traced_in_maps"),
             stored_traced_casters_k: settings.number("stored_traced_casters_k").clamp(16.0, 4096.0) as u32,
             stored_occlusion: settings.bool("stored_occlusion"),
+            stored_occlusion_early_percent: settings.number("stored_occlusion_early_percent").clamp(5.0, 95.0) as u32,
+            stored_reuse_lists: settings.bool("stored_reuse_lists"),
             stored_thin_pixels: settings.number("stored_thin_pixels").clamp(0.0, 16.0) as u32,
             far_point_pixels: settings.number("far_point_pixels").clamp(0.0, 16.0) as u32,
             clade_max_placements: settings.number("clade_max_placements").clamp(0.0, 262_144.0) as u32,

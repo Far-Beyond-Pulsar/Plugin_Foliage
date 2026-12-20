@@ -26,8 +26,7 @@ struct StoredCullUniforms {
     hiz_valid: u32,
     visible_capacity: u32,
     cell_capacity: u32,
-    // 1: test cells and plants against the last frame's depth pyramid (`foliage.stored_occlusion`).
-    occlusion: u32,
+    _pad0: u32,
     view_height: f32,
     switch_pixels: f32,
     dissolve_band: f32,
@@ -56,6 +55,7 @@ const WG_SIZE: u32 = 64u;
 @group(0) @binding(5)  var<storage, read> cell_handles: array<vec2<u32>>;
 @group(0) @binding(6)  var<storage, read> types: array<StoredType>;
 @group(0) @binding(7)  var<storage, read> type_handles: array<vec2<u32>>;
+// Named by the visibility snippet; the cull reads no depth, so these two are not bound.
 @group(0) @binding(8)  var hiz_tex: texture_2d<f32>;
 @group(0) @binding(9)  var hiz_samp: sampler;
 // Surviving cells: (layer, cell index in the pool) each.
@@ -104,20 +104,12 @@ fn clade_placements(found: u32) -> u32 {
 
 var<workgroup> wg_planes: array<vec4<f32>, 5>;
 
-// Whether the last frame's depth proves a sphere hidden, when `foliage.stored_occlusion` is on. Off by default:
-// the pyramid is the previous frame's depth, so it is tested with the matrix that frame drew it with
-// (`prev_view_proj`, rebased to this frame's origin), and the sphere is made a quarter wider (jitter, the
-// distance the view moved) so a plant is dropped only when it was hidden by a margin. A first frame of a view
-// (a camera cut, a screenshot) has no matching depth: `hiz_valid` is 0 there only for the very first frame.
-fn stored_occluded(center: vec3<f32>, radius: f32) -> bool {
-    if cull.occlusion == 0u {
-        return false;
-    }
-    return hiz_occluded_in(cameras[0].prev_view_proj, center, radius * 1.25);
-}
-
-fn tallest_plant(cell: StoredCell) -> f32 {
-    return cell.top_y;
+// The world size of a pixel at `away` from the eye. The frustum tests let through what is that much outside,
+// which covers the projection's jitter (under half a pixel): the list of a still camera is then right for
+// every jittered frame, so it can be kept (`foliage.stored_reuse_lists`).
+fn stored_pixel(away: f32) -> f32 {
+    let camera = cameras[0];
+    return select(away, 1.0, camera.proj[3][3] != 0.0) * 2.0 / (max(abs(camera.proj[1][1]), 1e-6) * cull.view_height);
 }
 
 @compute @workgroup_size(64)
@@ -156,15 +148,28 @@ fn cs_cells(
         (f32(cell.coord.y) + 0.5) * cell.edge,
     ) - cull.origin.xyz;
     let radius = sqrt(2.0 * half * half + rise * rise);
-    if !sphere_visible(center, radius) {
+    let away = distance(center, cameras[0].position_near.xyz);
+    let slack = stored_pixel(away + radius);
+    if !sphere_visible(center, radius + slack) {
         return;
     }
-    if cull.draw_distance > 0.0
-        && distance(center, cameras[0].position_near.xyz) - radius > cull.draw_distance {
+    if cull.draw_distance > 0.0 && away - radius > cull.draw_distance {
         return;
     }
-    if stored_occluded(center, radius) {
-        return;
+    // The sphere of a flat cell is many times its height: the box, widened by how far the layer's widest type
+    // reaches past its base, rejects the cells above, below and beside the view that the sphere lets through.
+    // Every plant the plant test would keep is inside it.
+    var spread = 0.5;
+    let type_handle = type_handles[layer];
+    for (var t = 0u; t < type_handle.y; t++) {
+        spread = max(spread, stored_type_spread(types[type_handle.x + t]));
+    }
+    let margin = stored_cell_margin(spread, cell.top_y - cell.min_y);
+    let box_half = vec3<f32>(half + margin, rise + margin, half + margin);
+    for (var p = 0u; p < 5u; p++) {
+        if stored_box_outside(wg_planes[p], center, box_half + vec3<f32>(slack)) {
+            return;
+        }
     }
     let slot = atomicAdd(&cell_args[3], 1u);
     if slot < cull.cell_capacity {
@@ -201,15 +206,11 @@ fn stored_decide(source: vec2<u32>, cell: StoredCell, index: u32, type_base: u32
     // A sphere around the plant: its box's centre, wide as it is tall or broad.
     let reach = max(kind_info.radius, kind_info.height * 0.5) * scale;
     let center = base + vec3<f32>(0.0, kind_info.height * 0.5 * scale, 0.0);
-    if !sphere_visible(center, reach) {
-        return dropped;
-    }
     let away = distance(center, camera.position_near.xyz);
-    if cull.draw_distance > 0.0 && away - reach > cull.draw_distance {
+    if !sphere_visible(center, reach + stored_pixel(away)) {
         return dropped;
     }
-    // The box the impostor is drawn in is bounded by a sphere of the half height and the radius together.
-    if stored_occluded(center, length(vec2<f32>(kind_info.radius, kind_info.height * 0.5)) * scale) {
+    if cull.draw_distance > 0.0 && away - reach > cull.draw_distance {
         return dropped;
     }
     var class_ = CLASS_NEAR;

@@ -79,7 +79,7 @@ const W_COMPOSE_DISPATCH: u32 = 9u;
 
 // Plants the list holds, whatever the cull counted past its capacity.
 fn plants_listed() -> u32 {
-    return min(counters[C_VISIBLE], expand.visible_capacity);
+    return min(counters[C_VISIBLE], min(expand.visible_capacity, arrayLength(&visible)));
 }
 
 // A matrix as the object row holds it: an array of columns.
