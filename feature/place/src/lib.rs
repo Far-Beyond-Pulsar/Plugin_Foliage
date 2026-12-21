@@ -45,9 +45,11 @@
 //!
 //! # Interface with `FoliageGBufferPass`
 //!
-//! Four `Arc<wgpu::Buffer>` fields are public and are meant to be cloned into the
-//! consumer's constructor by the graph builder, exactly as `ShadowDirtyPass` hands its
-//! buffers to `ShadowCullPass`:
+//! The public buffer fields are meant to be cloned into the consumer's
+//! constructor by the graph builder, exactly as `ShadowDirtyPass` hands its
+//! buffers to `ShadowCullPass`. The two big ones (the arena and the visible
+//! list) are [`SharedBuffer`]s: created the first frame something binds them,
+//! so a level with no foliage holds none of their memory:
 //!
 //! - [`FoliagePlacePass::blade_arena`] — `GpuBladeInstance[]`
 //! - [`FoliagePlacePass::tile_table`] — `GpuFoliageTile[]`
@@ -74,6 +76,8 @@ mod frame_data;
 mod pass;
 mod reference;
 mod residency;
+mod shared;
+pub use shared::SharedBuffer;
 mod stored_expand;
 mod stored_late;
 mod stored_pass;

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::{
     plan_bands, FoliageQuality, FoliageRange, GpuBladeInstance, GpuFoliageBands, GpuFoliageLayer,
     GpuFoliageTile, GpuFoliageType, GpuGroundArgs, GpuGroundHit, GpuGroundQuery, GpuTileFrame,
-    GroundLink, PlaneGround, TileState, FOLIAGE_BAND_TILES, FOLIAGE_MAX_INTERACTORS,
+    GroundLink, PlaneGround, SharedBuffer, TileState, FOLIAGE_BAND_TILES, FOLIAGE_MAX_INTERACTORS,
     FOLIAGE_TILE_SIZE_METERS, GROUND_ARGS, GROUND_HITS, GROUND_QUERIES,
 };
 use glam::DVec3;
@@ -127,15 +127,18 @@ pub struct FoliagePlacePass {
     /// as a simplicity one: with a bump allocator a tile's `blade_offset` would depend on
     /// the order tiles happened to be placed in, and the arena would fragment under ring
     /// churn.
-    pub blade_arena: Arc<wgpu::Buffer>,
+    ///
+    /// Created the first frame something binds it: a level with no foliage holds none of
+    /// its memory ([`SharedBuffer`]).
+    pub blade_arena: SharedBuffer,
 
     /// `GpuFoliageTile[]` — every band's ring slots. Written by the CPU for coordinates
     /// and residency state, by `cs_place` for `blade_count` and the vertical bounds.
     pub tile_table: Arc<wgpu::Buffer>,
 
     /// `u32` record references in four contiguous regions, one per LOD, addressed with
-    /// [`crate::lod_region_offset`].
-    pub visible_blades: Arc<wgpu::Buffer>,
+    /// [`crate::lod_region_offset`]. Created on first use, as [`Self::blade_arena`] is.
+    pub visible_blades: SharedBuffer,
 
     /// Exactly four `wgpu::util::DrawIndirectArgs` at byte offsets 0/16/32/48, in LOD
     /// order; `first_instance` is 0 for all four.
@@ -167,8 +170,10 @@ pub struct FoliagePlacePass {
     /// [`Self::visible_blades`]' and a region of [`crate::FOLIAGE_OCCURRENCES_PER_LOD`]
     /// per LOD, with each one's chain alongside; and their four draws.
     pub chain_views: Arc<wgpu::Buffer>,
-    pub occurrence_blades: Arc<wgpu::Buffer>,
-    pub occurrence_chains: Arc<wgpu::Buffer>,
+    /// The occurrences' records and their chains: created on first use, as
+    /// [`Self::blade_arena`] is (a level with no live chain holds neither).
+    pub occurrence_blades: SharedBuffer,
+    pub occurrence_chains: SharedBuffer,
     pub occurrence_indirect: Arc<wgpu::Buffer>,
     /// The occurrences' per-LOD counts and overflow, each chain's tile visibility
     /// (`chain * slots_per_set + slot`), and each eye set's eye (frame space) for
@@ -319,11 +324,13 @@ impl FoliagePlacePass {
         )
     }
 
-    /// Create the pass and allocate every buffer it will ever use, for the bands reaching
-    /// `range` ([`plan_bands`]).
+    /// Create the pass for the bands reaching `range` ([`plan_bands`]).
     ///
     /// Nothing here grows: the band table fixes the slots, the slabs and so the arena, so
     /// there is no reallocation path and no bind-group versioning for our own buffers.
+    /// The big buffers (the arena, the visible list, the occurrences' lists) are
+    /// [`SharedBuffer`]s created the first frame something binds them: a level with no
+    /// foliage holds none of their memory.
     pub fn new_with(
         device: &wgpu::Device,
         quality: FoliageQuality,
@@ -393,17 +400,26 @@ impl FoliagePlacePass {
             }))
         };
         let copy = wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
-        let blade_arena = storage("Foliage Blade Arena", records * BLADE_BYTES, copy);
+        // The big buffers are created the first frame something binds them:
+        // a level with no foliage holds none of their memory (the pass's own
+        // gate is the same liveness these buffers are bound under).
+        let blade_arena = SharedBuffer::new(
+            device,
+            "Foliage Blade Arena",
+            records * BLADE_BYTES,
+            wgpu::BufferUsages::STORAGE | copy,
+        );
         let tile_table = storage("Foliage Tile Table", total_slots as u64 * TILE_BYTES, copy);
         let tile_frames = storage(
             "Foliage Tile Frames",
             total_slots as u64 * FRAME_BYTES,
             copy,
         );
-        let visible_blades = storage(
+        let visible_blades = SharedBuffer::new(
+            device,
             "Foliage Visible Blades",
             FOLIAGE_LOD_VERTEX_COUNTS.len() as u64 * FOLIAGE_VISIBLE_PER_LOD_CAPACITY as u64 * 4,
-            wgpu::BufferUsages::COPY_DST,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         );
         let foliage_indirect = storage(
             "Foliage Indirect Draws",
@@ -453,15 +469,17 @@ impl FoliagePlacePass {
         let occurrence_region_bytes = FOLIAGE_LOD_VERTEX_COUNTS.len() as u64
             * u64::from(crate::FOLIAGE_OCCURRENCES_PER_LOD)
             * 4;
-        let occurrence_blades = storage(
+        let occurrence_blades = SharedBuffer::new(
+            device,
             "Foliage Occurrence Blades",
             occurrence_region_bytes,
-            wgpu::BufferUsages::empty(),
+            wgpu::BufferUsages::STORAGE,
         );
-        let occurrence_chains = storage(
+        let occurrence_chains = SharedBuffer::new(
+            device,
             "Foliage Occurrence Chains",
             occurrence_region_bytes,
-            wgpu::BufferUsages::empty(),
+            wgpu::BufferUsages::STORAGE,
         );
         let occurrence_indirect = storage(
             "Foliage Occurrence Draws",
@@ -1796,7 +1814,7 @@ impl RenderPass for FoliagePlacePass {
                         entry(0, self.place_uniforms.as_entire_binding()),
                         entry(1, type_buffer.as_entire_binding()),
                         entry(2, self.tile_table.as_entire_binding()),
-                        entry(3, self.blade_arena.as_entire_binding()),
+                        entry(3, self.blade_arena.get().as_entire_binding()),
                         entry(4, self.place_queue.as_entire_binding()),
                         entry(5, self.counters.as_entire_binding()),
                         entry(
@@ -1831,9 +1849,9 @@ impl RenderPass for FoliagePlacePass {
                     entry(0, ctx.camera.as_entire_binding()),
                     entry(1, self.cull_uniforms.as_entire_binding()),
                     entry(2, self.tile_table.as_entire_binding()),
-                    entry(3, self.blade_arena.as_entire_binding()),
+                    entry(3, self.blade_arena.get().as_entire_binding()),
                     entry(4, type_buffer.as_entire_binding()),
-                    entry(5, self.visible_blades.as_entire_binding()),
+                    entry(5, self.visible_blades.get().as_entire_binding()),
                     entry(6, self.counters.as_entire_binding()),
                     entry(7, self.foliage_indirect.as_entire_binding()),
                     entry(8, self.tile_visibility.as_entire_binding()),
@@ -1876,8 +1894,8 @@ impl RenderPass for FoliagePlacePass {
                             entry(0, chains.as_entire_binding()),
                             entry(1, stages.as_entire_binding()),
                             entry(2, self.chain_views.as_entire_binding()),
-                            entry(3, self.occurrence_blades.as_entire_binding()),
-                            entry(4, self.occurrence_chains.as_entire_binding()),
+                            entry(3, self.occurrence_blades.get().as_entire_binding()),
+                            entry(4, self.occurrence_chains.get().as_entire_binding()),
                             entry(5, self.occurrence_counters.as_entire_binding()),
                             entry(6, self.occurrence_indirect.as_entire_binding()),
                             entry(7, self.occurrence_tiles.as_entire_binding()),

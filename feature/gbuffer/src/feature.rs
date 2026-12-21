@@ -48,10 +48,10 @@ pub fn foliage_passes(
     );
     let mut draw = FoliageGBufferPass::new(
         device,
-        Arc::clone(&place.blade_arena),
+        place.blade_arena.clone(),
         Arc::clone(&place.tile_table),
         Arc::clone(&place.tile_frames),
-        Arc::clone(&place.visible_blades),
+        place.visible_blades.clone(),
         Arc::clone(&place.foliage_indirect),
         Arc::clone(&place.bands_buffer),
         Arc::clone(&place.interactors),
@@ -63,17 +63,17 @@ pub fn foliage_passes(
     draw.blade_transmission = settings.blade_transmission;
     let mut occurrences = FoliageGBufferPass::new_portal_occurrences(
         device,
-        Arc::clone(&place.blade_arena),
+        place.blade_arena.clone(),
         Arc::clone(&place.tile_table),
         Arc::clone(&place.tile_frames),
-        Arc::clone(&place.occurrence_blades),
+        place.occurrence_blades.clone(),
         Arc::clone(&place.occurrence_indirect),
         Arc::clone(&place.bands_buffer),
         Arc::clone(&place.interactors),
         Arc::clone(&place.wind),
         view,
         OccurrenceInputs {
-            chains: Arc::clone(&place.occurrence_chains),
+            chains: place.occurrence_chains.clone(),
             chain_views: Arc::clone(&place.chain_views),
         },
     );
