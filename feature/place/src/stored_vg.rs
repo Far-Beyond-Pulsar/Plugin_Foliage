@@ -639,6 +639,7 @@ impl StoredVgPass {
         let job_capacity = grown(held.2, jobs, MIN_JOBS);
         if (instances, objects, job_capacity) != held {
             // The new buffers are zero: no row, a count of zero, nothing to trim.
+            helio_core::cpu_scope!("StoredFoliageVg: grow buffers");
             self.buffers = StoredVgBuffers::with_jobs(device, instances, objects, job_capacity);
             self.bind_group = None;
         }
