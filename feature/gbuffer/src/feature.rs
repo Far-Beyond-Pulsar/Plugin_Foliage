@@ -94,9 +94,9 @@ pub fn foliage_passes(
 
 /// What the placement node made for the nodes after it: the boxes expansion
 /// and the G-buffer draws, which share its buffers, each taken by its own node.
-/// The stored plants' virtual-geometry run gate, shared by the cull (which
-/// lists its plants far while the run's pipelines compile) and the pass that
-/// opens it.
+/// The stored plants' gate to the frame's virtual-geometry run, shared by the
+/// cull (which lists its plants far while the run's pipelines compile) and the
+/// pass that opens it.
 #[derive(Default)]
 struct StoredVgGate(helio_mesh_api::VgRunGate);
 
@@ -470,9 +470,9 @@ impl Feature for FoliageFeature {
                 "foliage_stored_vg",
                 "Foliage: Stored Plants With Virtual Geometry",
                 CATEGORY,
-                "Turns the stored plants the cull listed as near into virtual-geometry instances for the meshes' \
-                 foliage virtual-geometry run. A member only while some stored layer asked for virtual geometry \
-                 (off by default): with none, nothing of it, or of the run, is scheduled.",
+                "Turns the stored plants the cull listed as near into instances of the frame's virtual-geometry \
+                 run, drawn with the meshes. A member only while some stored layer asked for virtual geometry \
+                 (off by default).",
                 |build| {
                     let enabled = build
                         .env
@@ -481,7 +481,7 @@ impl Feature for FoliageFeature {
                     if !enabled {
                         return Ok(());
                     }
-                    // The run's passes follow the gate this pass opens while it is a member.
+                    // Open while this pass is a member; the run says through it when it can draw.
                     let gate = build.env.shared(StoredVgGate::default).0.clone();
                     build
                         .env
