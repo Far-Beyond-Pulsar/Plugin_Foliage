@@ -216,7 +216,7 @@ impl TracedCasterSource for StoredTracedSource {
             layer_count: layers,
             cell_capacity: CELL_CAPACITY,
             slot_count: IMPOSTOR_MAX_SLOTS,
-            _pad: 0,
+            sway_lean: 0.0,
             origin: grid.origin,
         };
         (grid.write)(&resources.params, 0, bytemuck::bytes_of(&params));

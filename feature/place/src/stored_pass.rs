@@ -44,7 +44,8 @@ use crate::stored_live::{StoredLive, StoredLiveValues};
 pub const CELL_CAPACITY: u32 = 65536;
 
 /// The snippets `stored_cull.wgsl` is compiled with.
-pub const STORED_CULL_SNIPPETS: [helio_core::shader::ShaderSnippet; 9] = [
+pub const STORED_CULL_SNIPPETS: [helio_core::shader::ShaderSnippet; 10] = [
+    helio_foliage_api::STORED_LAYERS_SNIPPET,
     helio_foliage_api::STORED_SNIPPET,
     helio_foliage_api::STORED_VISIBLE_SNIPPET,
     helio_foliage_api::VISIBILITY_SNIPPET,
@@ -73,7 +74,9 @@ pub struct StoredCullUniforms {
     pub hiz_valid: u32,
     pub visible_capacity: u32,
     pub cell_capacity: u32,
-    pub _pad: u32,
+    /// The most a plant leans in the wind (metres a metre of height, `StoredSway::lean_bound`; 0:
+    /// nothing leans): the frustum tests pad their bounds by it.
+    pub sway_lean: f32,
     pub view_height: f32,
     pub switch_pixels: f32,
     pub dissolve_band: f32,
@@ -624,6 +627,8 @@ pub struct StoredCullPass {
     clade_eye: Option<glam::DVec3>,
     pub layer_count: u32,
     active: bool,
+    /// The wind the plants lean in, for the bounds.
+    sway: crate::StoredSway,
 }
 
 impl StoredCullPass {
@@ -647,6 +652,12 @@ impl StoredCullPass {
             });
             self.bind_group = None;
         }
+        self
+    }
+
+    /// The plants lean in `sway`'s wind: the frustum tests pad their bounds while it blows.
+    pub fn with_sway(mut self, sway: crate::StoredSway) -> Self {
+        self.sway = sway;
         self
     }
 
@@ -746,6 +757,7 @@ impl StoredCullPass {
             vg_run: None,
             clade_eye: None,
             layer_count: 0,
+            sway: crate::StoredSway::off(device),
             active: false,
         }
     }
@@ -851,7 +863,7 @@ impl RenderPass for StoredCullPass {
             hiz_valid: 0,
             visible_capacity: self.buffers.visible_capacity,
             cell_capacity: CELL_CAPACITY,
-            _pad: 0,
+            sway_lean: self.sway.lean_bound(),
             view_height: ctx.height as f32,
             switch_pixels: self.switch.pixels,
             dissolve_band: self.switch.dissolve_band,

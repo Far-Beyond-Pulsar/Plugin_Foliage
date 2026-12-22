@@ -294,11 +294,29 @@ pub const STORED_TYPE_GEOMETRY: helio_core::BufferContract<StoredTypeGeometry> =
     helio_core::BufferContract::new("foliage_stored_type_geometry");
 pub const STORED_TYPE_GEOMETRY_BUFFER: &str = STORED_TYPE_GEOMETRY.name();
 
+/// Marker opting a shader into [`STORED_LAYERS_SNIPPET`].
+pub const STORED_LAYERS_MARKER: &str = "//!use helio_foliage_stored_layers";
+/// `stored_layer_draws_vg`: whether a layer draws its near plants with virtual geometry. The reader
+/// declares `layer_flags` and `layer_flag_handles` and includes the stored-visible snippet.
+pub const STORED_LAYERS_SNIPPET: helio_core::shader::ShaderSnippet =
+    helio_core::wgsl_snippet!(STORED_LAYERS_MARKER, "shaders/stored_layers.wgsl");
+
+/// Marker opting a shader into [`STORED_SWAY_SNIPPET`].
+pub const STORED_SWAY_MARKER: &str = "//!use helio_foliage_stored_sway";
+/// How a stored plant leans in the level's wind (`stored_lean`, `stored_lean_model`,
+/// `stored_lean_normal`). Needs [`crate::WIND_SNIPPET`].
+pub const STORED_SWAY_SNIPPET: helio_core::shader::ShaderSnippet =
+    helio_core::wgsl_snippet!(STORED_SWAY_MARKER, "shaders/stored_sway.wgsl");
+
+/// The most a stored plant leans (metres a metre of height): `STORED_SWAY_MAX_LEAN` of the sway
+/// snippet, what the stored cull pads its bounds by while a wind blows.
+pub const STORED_SWAY_MAX_LEAN: f32 = 0.08;
+
 /// Marker opting a shader into [`STORED_GEOMETRY_SNIPPET`].
 pub const STORED_GEOMETRY_MARKER: &str = "//!use helio_foliage_stored_geometry";
-/// `stored_layer_draws_vg` and `stored_ready_geometry`: whether a layer draws near plants with
-/// virtual geometry, and the meshes' geometry row of a plant's type when its asset is resident.
-/// The reader declares `layer_flags`, `type_handles`, `type_geometry` and `owned_geometry` and
+/// `stored_ready_geometry` and `stored_classic_geometry`: the meshes' geometry row of a plant's
+/// type when its asset is resident.
+/// The reader declares `type_handles`, `type_geometry` and `owned_geometry` and
 /// includes the stored-visible, `mesh_owned_geometry` and `mesh_impostor_ready` snippets.
 pub const STORED_GEOMETRY_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!(STORED_GEOMETRY_MARKER, "shaders/stored_geometry.wgsl");

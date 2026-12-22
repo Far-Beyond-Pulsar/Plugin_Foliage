@@ -166,7 +166,7 @@ fn cull(device: &wgpu::Device, queue: &wgpu::Queue, setup: &Setup) -> Outcome {
         hiz_valid: u32::from(setup.last_wall.is_some()),
         visible_capacity: LIST,
         cell_capacity: CELL_CAPACITY,
-        _pad: 0,
+        sway_lean: 0.0,
         origin: [0.0, 0.0, 0.0, if setup.vg_compiling { 1.0 } else { 0.0 }],
         points: [setup.point_pixels, 0.25, 0.0, setup.clade_budget as f32],
         clade_eye: [eye.x, eye.y, eye.z, helio_pass_foliage_place::PROXY_MAX_ERROR_PIXELS],

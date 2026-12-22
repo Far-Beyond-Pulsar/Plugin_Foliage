@@ -2,6 +2,7 @@
 //!use helio_foliage_stored
 //!use helio_foliage_stored_visible
 //!use helio_foliage_stored_geometry
+//!use helio_foliage_stored_layers
 //!use helio_foliage_visibility
 //!use mesh_owned_geometry
 //!use mesh_impostor_ready
