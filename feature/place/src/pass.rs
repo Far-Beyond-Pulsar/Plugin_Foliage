@@ -197,6 +197,10 @@ pub struct FoliagePlacePass {
     placeholder_interactor: wgpu::Buffer,
     wind_pipeline: helio_core::shader::DeferredCompute,
     wind_bind_group: Option<(wgpu::Buffer, wgpu::BindGroup)>,
+    /// Whether `wind` holds a row resolved from the column (so it is cleared once the column goes).
+    wind_resolved: bool,
+    /// The stored plants' view of the resolved wind, where they lean in it.
+    stored_wind: Option<crate::stored_wind::WindReadback>,
 
     /// Per-LOD visible counts plus the overflow telemetry. See the `COUNTER_*` constants.
     counters: Arc<wgpu::Buffer>,
@@ -897,6 +901,8 @@ impl FoliagePlacePass {
             placeholder_interactor,
             wind_pipeline,
             wind_bind_group: None,
+            wind_resolved: false,
+            stored_wind: None,
             counters,
             queries,
             hits,
@@ -1045,6 +1051,48 @@ impl FoliagePlacePass {
     #[inline]
     pub fn counters(&self) -> &Arc<wgpu::Buffer> {
         &self.counters
+    }
+
+    /// Offers the resolved wind to the stored plants' passes, which lean in it.
+    pub fn set_stored_wind(&mut self, wind: crate::StoredWind) {
+        self.stored_wind = Some(crate::stored_wind::WindReadback::new(wind, &self.wind));
+    }
+
+    /// Resolves the active wind row from wherever SceneDB stored it.
+    fn resolve_wind(&mut self, ctx: &mut PassContext) {
+        let Some(wind_handle) = ctx.scene_buffers.get(helio_foliage_api::FOLIAGE_WIND.key()) else {
+            if self.wind_resolved {
+                ctx.graphics_cmds().clear_buffer(&self.wind, 0, None);
+                self.wind_resolved = false;
+            }
+            if let Some(stored) = self.stored_wind.as_mut() {
+                stored.none();
+            }
+            return;
+        };
+        let source = &wind_handle.buffer;
+        if self.wind_bind_group.as_ref().is_none_or(|(key, _)| key != source) {
+            let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Foliage Wind Resolve BG"),
+                layout: &self.wind_pipeline.get_bind_group_layout(0),
+                entries: &[entry(0, source.as_entire_binding()), entry(1, self.wind.as_entire_binding())],
+            });
+            self.wind_bind_group = Some((source.clone(), group));
+        }
+        let mut encoder = ctx.graphics_cmds();
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("Foliage Wind Resolve"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.wind_pipeline);
+            pass.set_bind_group(0, &self.wind_bind_group.as_ref().unwrap().1, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        self.wind_resolved = true;
+        if let Some(stored) = self.stored_wind.as_mut() {
+            stored.copy(ctx.device, &mut encoder, &self.wind);
+        }
     }
 
     /// Whether the large buffers exist: the level has had foliage.
@@ -1446,6 +1494,9 @@ impl RenderPass for FoliagePlacePass {
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
+        if let Some(stored) = self.stored_wind.as_mut() {
+            stored.follow();
+        }
         // SceneDB is the only foliage authoring input. Zero type rows: no work.
         self.active = false;
         let Some(type_handle) = ctx
@@ -1803,6 +1854,8 @@ impl RenderPass for FoliagePlacePass {
     }
 
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
+        // The stored plants lean in the level's wind too, with or without grass of its own.
+        self.resolve_wind(ctx);
         if !self.active {
             return Ok(());
         }
@@ -1977,35 +2030,6 @@ impl RenderPass for FoliagePlacePass {
             pass.set_pipeline(&self.gather_pipeline);
             pass.set_bind_group(0, &self.gather_bind_group.as_ref().unwrap().1, &[]);
             pass.dispatch_workgroups(self.gather_rows.div_ceil(WORKGROUP_SIZE), 1, 1);
-        }
-
-        // Resolve the active wind row from wherever SceneDB stored it.
-        if let Some(wind_handle) = ctx.scene_buffers.get(helio_foliage_api::FOLIAGE_WIND.key()) {
-            let source = &wind_handle.buffer;
-            if self
-                .wind_bind_group
-                .as_ref()
-                .is_none_or(|(key, _)| key != source)
-            {
-                let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Foliage Wind Resolve BG"),
-                    layout: &self.wind_pipeline.get_bind_group_layout(0),
-                    entries: &[
-                        entry(0, source.as_entire_binding()),
-                        entry(1, self.wind.as_entire_binding()),
-                    ],
-                });
-                self.wind_bind_group = Some((source.clone(), group));
-            }
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("Foliage Wind Resolve"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.wind_pipeline);
-            pass.set_bind_group(0, &self.wind_bind_group.as_ref().unwrap().1, &[]);
-            pass.dispatch_workgroups(1, 1, 1);
-        } else {
-            encoder.clear_buffer(&self.wind, 0, None);
         }
 
         if self.place_tile_count > 0 || self.queued_tile_count > 0 {

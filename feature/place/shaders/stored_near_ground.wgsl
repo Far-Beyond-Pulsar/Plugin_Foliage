@@ -71,10 +71,17 @@ fn cs_ground(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocat
             let here = ground_height(root.xz + offset, root.y);
             lift[j] = select(0.0, clamp(here.x - centre.x, -GROUND_MAX_LIFT, GROUND_MAX_LIFT), here.y > 0.5);
         }
+        // The previous transform goes, but a leaning plant keeps how its lean changed since last frame
+        // (`instance_prev_model` makes the previous model from it): exactly zero for a still one.
+        let up = row.transform[1].y;
+        var changed = vec2<f32>(0.0);
+        if abs(up) > 1e-6 {
+            changed = (row.prev_model[1].xz - row.transform[1].xz) / up;
+        }
         row.prev_model = mat4x4<f32>(
             vec4<f32>(lift[0], lift[1], lift[2], lift[3]),
             vec4<f32>(lift[4], lift[5], lift[6], lift[7]),
-            vec4<f32>(lift[8], 0.0, 0.0, 0.0),
+            vec4<f32>(lift[8], changed.x, changed.y, 0.0),
             vec4<f32>(0.0),
         );
         row.flags = row.flags | INSTANCE_FLAG_GROUND_CONFORM;

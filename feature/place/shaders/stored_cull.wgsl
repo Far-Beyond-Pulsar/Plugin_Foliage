@@ -6,6 +6,7 @@
 //!use mesh_impostor_ready
 //!use mesh_owned_geometry
 //!use helio_foliage_stored_geometry
+//!use helio_foliage_stored_layers
 //!use mesh_owned_composed
 //!use helio_foliage_clade
 
@@ -47,7 +48,9 @@ struct StoredCullUniforms {
     hiz_valid: u32,
     visible_capacity: u32,
     cell_capacity: u32,
-    _pad0: u32,
+    // The most a plant leans in the wind this frame (metres a metre of height; 0: nothing leans):
+    // the frustum tests pad their bounds by it.
+    sway_lean: f32,
     view_height: f32,
     switch_pixels: f32,
     dissolve_band: f32,
@@ -302,10 +305,12 @@ fn stored_cell_bounds(layer: u32, cell: StoredCell) -> StoredCellBounds {
         }
     }
     let margin = stored_cell_margin(spread, cell.top_y - cell.min_y);
+    // Leaning plants reach farther sideways by up to the lean times the tallest one.
+    let bend = cull.sway_lean * (cell.top_y - cell.min_y);
     return StoredCellBounds(
         center,
-        sqrt(2.0 * half * half + rise * rise),
-        vec3<f32>(half + margin, rise + margin, half + margin),
+        sqrt(2.0 * half * half + rise * rise) + bend,
+        vec3<f32>(half + margin + bend, rise + margin, half + margin + bend),
         margin,
     );
 }
@@ -432,7 +437,9 @@ fn stored_decide(source: vec2<u32>, cell: StoredCell, index: u32, type_base: u32
     let reach = max(kind_info.radius, kind_info.height * 0.5) * scale;
     let center = base + vec3<f32>(0.0, kind_info.height * 0.5 * scale, 0.0);
     let away = distance(center, camera.position_near.xyz);
-    if !sphere_visible(center, reach + stored_pixel(away)) {
+    // The lean moves no point of the plant farther than the lean times its height. (The depth tests'
+    // margin, `STORED_OCCLUSION_MARGIN`, is wider than that already.)
+    if !sphere_visible(center, reach + cull.sway_lean * kind_info.height * scale + stored_pixel(away)) {
         return dropped;
     }
     if cull.draw_distance > 0.0 && away - reach > cull.draw_distance {

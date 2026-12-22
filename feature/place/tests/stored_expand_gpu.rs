@@ -149,6 +149,8 @@ fn run_full(
             type_handles: &type_handles,
             type_atlas: &type_atlas,
             ready: &ready,
+            wind: None,
+            layers: None,
         },
     );
     let mut encoder = device.create_command_encoder(&Default::default());

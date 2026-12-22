@@ -133,7 +133,7 @@ fn run_scene(
             hiz_valid: 0,
             visible_capacity: VISIBLE_CAPACITY,
             cell_capacity: CELL_CAPACITY,
-            _pad: 0,
+            sway_lean: 0.0,
             origin: helio_pass_foliage_place::origin_of(origin),
             points: [0.0, 0.0, thin_pixels, 0.0],
             clade_eye: [0.0; 4],
@@ -195,6 +195,8 @@ fn run_scene(
             type_handles: &type_handles,
             type_atlas: &type_atlas,
             ready: &ready,
+            wind: None,
+            layers: None,
         },
     );
     let mut encoder = device.create_command_encoder(&Default::default());

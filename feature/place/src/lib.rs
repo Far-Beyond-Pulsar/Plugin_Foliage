@@ -90,11 +90,13 @@ mod stored_shadow;
 mod stored_traced;
 mod stored_near;
 mod stored_vg;
+mod stored_wind;
 pub use clade_budget::{
     clade_clusters, held_eye, CLADE_ASKED, CLADE_BINS, CLADE_BIN_DIVISOR, CLADE_CANDIDATES, CLADE_CUT, CLADE_EYE_STEP, CLADE_FORM_SNIPPET,
     CLADE_KEPT, CLADE_LISTED, CLADE_WORDS,
 };
 pub use stored_live::{StoredLive, StoredLiveValues};
+pub use stored_wind::{StoredSway, StoredWind, RESOLVED_WIND_BYTES};
 pub use stored_expand::{
     dispatch_of, expand_layout, expand_pipelines, far_split, grown_rows, near_bands_of, record_expand, rows_in, work_bytes, StoredExpandBuffers,
     StoredExpandInputs, StoredExpandPass, StoredExpandStages, StoredExpandUniforms, StoredImpostorSource,
