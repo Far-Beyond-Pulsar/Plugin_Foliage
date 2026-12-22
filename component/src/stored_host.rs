@@ -22,7 +22,9 @@ use std::sync::{Arc, Mutex};
 use engine_backend::scene::SharedScene;
 use engine_backend::subsystems::render::helio_renderer::RenderHostPart;
 use helio_core::{BufferHandle, SceneDerivation, SceneDerivationContext, SceneDerivationOutput};
-use helio_foliage_api::{StoredTypeAtlas, MAX_LAYERS, STORED_LAYER_ROWS, STORED_TYPE_ATLAS};
+use helio_foliage_api::{
+    StoredTypeAtlas, LAYER_KEEP_CLASSIC, LAYER_VIRTUAL_GEOMETRY, MAX_LAYERS, STORED_LAYER_ROWS, STORED_TYPE_ATLAS,
+};
 use helio_mesh_api::{CanopyVolumes, ImpostorWant, ImpostorWants, OwnedGeometryWant, OwnedGeometryWants};
 use pulsar_scenedb::gpu::GpuMirrorHandle;
 use pulsar_scenedb::{Entity, World};
@@ -243,6 +245,21 @@ struct Wants {
     composed: HashMap<Entity, bool>,
     /// Whether the layers' meshes were asked for as real geometry (`foliage.near_geometry`).
     near: bool,
+    /// The layers switched to Clades while they drew classically, which go on doing so
+    /// (`LAYER_KEEP_CLASSIC`) until every plant they asked for is resident: their wants.
+    switching: HashMap<Entity, Vec<OwnedGeometryWant>>,
+}
+
+/// Writes the layer's flag word: virtual geometry, and whether it still draws as before.
+fn set_keep_classic(world: &mut World, entity: Entity, keep: bool) {
+    if let Some(mut layer) = world.get_mut::<StoredFoliageComponent>(entity) {
+        let flags = match (layer.virtual_geometry, keep) {
+            (false, _) => 0,
+            (true, false) => LAYER_VIRTUAL_GEOMETRY,
+            (true, true) => LAYER_VIRTUAL_GEOMETRY | LAYER_KEEP_CLASSIC,
+        };
+        layer.layer_flags = vec![flags];
+    }
 }
 
 impl Wants {
@@ -275,6 +292,30 @@ impl Wants {
                 .any(|(entity, key, _, _, _, composed)| self.held.get(entity).is_none_or(|(held, _)| held != key) || self.composed.get(entity) != Some(composed))
     }
 
+    /// The switching layers whose Clades are all resident now.
+    fn landed(&self) -> Vec<Entity> {
+        self.switching
+            .iter()
+            .filter(|(_, wants)| wants.iter().all(OwnedGeometryWant::plant_ready))
+            .map(|(entity, _)| *entity)
+            .collect()
+    }
+
+    /// Lets the `landed` layers draw their Clades.
+    fn land(&mut self, world: &mut World, landed: &[Entity]) {
+        for &entity in landed {
+            self.switching.remove(&entity);
+            set_keep_classic(world, entity, false);
+        }
+    }
+
+    /// Ends the switch of a layer that no longer needs it (gone, flipped back, another file).
+    fn end_switch(&mut self, world: &mut World, entity: Entity) {
+        if self.switching.remove(&entity).is_some() {
+            set_keep_classic(world, entity, false);
+        }
+    }
+
     /// Makes the wants of new and changed layers, puts them on the layers' entities, and lets
     /// go of the ones of layers that are gone. The layers' wants, for the publisher.
     fn apply(&mut self, world: &mut World) -> Vec<Layer> {
@@ -291,6 +332,8 @@ impl Wants {
         for entity in gone {
             self.held.remove(&entity);
             self.composed.remove(&entity);
+            // A layer that stops drawing mid-switch has nothing drawn to keep when it returns.
+            self.end_switch(world, entity);
             // The component goes with a removed entity; a live one still holds wants.
             if world.is_alive(entity) {
                 world.remove::<ImpostorWants>(entity);
@@ -299,13 +342,26 @@ impl Wants {
             }
         }
         for (entity, key, types, cells, plants, composed) in bound {
-            let composed_changed = self.composed.insert(entity, composed) != Some(composed);
+            let before = self.composed.insert(entity, composed);
+            let composed_changed = before != Some(composed);
             if self.held.get(&entity).is_some_and(|(held, _)| *held == key) {
                 if near_changed || composed_changed {
                     set_near(world, entity, near.then_some(&types), composed);
+                    // Switched from the classic drawer to Clades: it keeps drawing until they are resident.
+                    let switched = near && !near_changed && composed && before == Some(false);
+                    let asked = world.get::<OwnedGeometryWants>(entity).map(|wants| wants.0.clone());
+                    match asked.filter(|_| switched) {
+                        Some(wants) => {
+                            self.switching.insert(entity, wants);
+                            set_keep_classic(world, entity, true);
+                        }
+                        None => self.end_switch(world, entity),
+                    }
                 }
                 continue;
             }
+            // Another file: nothing of it was drawn before.
+            self.end_switch(world, entity);
             let wants: Vec<ImpostorWant> = types
                 .iter()
                 .map(|t| ImpostorWant::new(t.mesh.clone(), t.materials.clone()))
@@ -365,6 +421,10 @@ impl RenderHostPart for FoliageHostPart {
     fn prepare_frame(&mut self, scene: &SharedScene) {
         use engine_backend::subsystems::render::helio_renderer::project_settings;
         self.findings.update(&crate::project_foliage_settings(), self.wants.composed.values().any(|on| *on));
+        let landed = self.wants.landed();
+        if !landed.is_empty() {
+            self.wants.land(&mut scene.write().world, &landed);
+        }
         {
             let store = scene.read();
             // A world with no change tracker reads revision 0: always compare.
@@ -535,6 +595,40 @@ mod tests {
         if let Some(near) = world.get::<OwnedGeometryWants>(a) {
             assert!(near.0.iter().all(OwnedGeometryWant::wants_composed));
         }
+    }
+
+    /// A layer switched to Clades while it draws classically keeps doing so until every plant it
+    /// asked for is resident; a layer that was never drawn classically does not.
+    #[test]
+    fn a_layer_switched_to_clades_draws_classically_until_they_are_resident() {
+        let mut world = World::new();
+        let (a, b) = (world.spawn(), world.spawn());
+        let mut on = layer(41, &["assets/tree.mesh", "assets/rock.mesh"]);
+        on.virtual_geometry = true;
+        on.layer_flags = vec![LAYER_VIRTUAL_GEOMETRY];
+        world.insert(a, layer(41, &["assets/tree.mesh", "assets/rock.mesh"]));
+        world.insert(b, on.clone());
+        let mut wants = Wants::default();
+        wants.apply(&mut world);
+        // `foliage.near_geometry` off: nothing is drawn classically, so there is nothing to keep.
+        if !wants.near {
+            return;
+        }
+        let flags = |world: &World, e| world.get::<StoredFoliageComponent>(e).unwrap().layer_flags.clone();
+        assert_eq!(flags(&world, b), vec![LAYER_VIRTUAL_GEOMETRY], "drawn as Clades from the start");
+
+        world.insert(a, on);
+        wants.apply(&mut world);
+        assert_eq!(flags(&world, a), vec![LAYER_VIRTUAL_GEOMETRY | LAYER_KEEP_CLASSIC]);
+        let asked = world.get::<OwnedGeometryWants>(a).expect("wants").0.clone();
+        asked[0].set_plant_ready(true);
+        assert!(wants.landed().is_empty(), "one type of two is not enough");
+        asked[1].set_plant_ready(true);
+        let landed = wants.landed();
+        assert_eq!(landed, vec![a]);
+        wants.land(&mut world, &landed);
+        assert_eq!(flags(&world, a), vec![LAYER_VIRTUAL_GEOMETRY]);
+        assert!(wants.landed().is_empty());
     }
 
     /// The editor's component toggle (`attachments::set_enabled`) takes a layer out of the
