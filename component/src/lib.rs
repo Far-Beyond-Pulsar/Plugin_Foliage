@@ -42,7 +42,7 @@ use pulsar_scenedb::{Entity, World};
 use pulsar_scenedb_derive::SceneStore;
 
 /// Where the foliage components' source rows live.
-pub const FOLIAGE_SOURCES_BUFFER: &str = "foliage_sources";
+pub const FOLIAGE_SOURCES_BUFFER: &str = helio_foliage_api::FOLIAGE_SOURCES.name();
 
 /// Foliage: the foliage type row (density, size, slope and altitude ranges,
 /// LOD distances and wind response in `type_params`; the interaction

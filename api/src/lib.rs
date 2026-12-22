@@ -58,7 +58,7 @@ pub mod components;
 pub mod host_rows;
 pub use components::{
     FoliageInteractorRow, FoliageLayerRow, FoliageTypeRow, FoliageWindRow, FOLIAGE_INTERACTORS,
-    FOLIAGE_LAYERS, FOLIAGE_TYPES, FOLIAGE_WIND,
+    FOLIAGE_LAYERS, FOLIAGE_SOURCES, FOLIAGE_TYPES, FOLIAGE_WIND,
 };
 
 /// The buffer the level's wind source rows live in

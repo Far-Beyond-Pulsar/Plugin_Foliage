@@ -116,7 +116,7 @@ status = "verified"
 [[buffer]]
 key = "foliage_sources"
 producers = ["FoliageSourceRow"]
-consumers = []
+consumers = ["helio-pass-foliage-place"]
 owner = "helio_component::components::environment_rows"
 disposition = "keep: FoliageComponent's type, layer and wind, derived on every write; the environment join packs them into foliage_types, foliage_layers and foliage_wind"
 target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
@@ -138,7 +138,7 @@ status = "verified"
 [[pass]]
 crate = "helio-pass-foliage-place"
 in_default_graph = false
-reads = ["foliage_interactors", "foliage_layers", "foliage_stored_layer_rows", "foliage_stored_type_atlas", "foliage_types", "foliage_wind", "impostor_mean", "impostor_ready", "owned_composed", "owned_composed_parts", "owned_geometry", "owned_geometry_sections", "owned_placements"]
+reads = ["foliage_interactors", "foliage_layers", "foliage_sources", "foliage_stored_layer_rows", "foliage_stored_type_atlas", "foliage_types", "foliage_wind", "impostor_mean", "impostor_ready", "owned_composed", "owned_composed_parts", "owned_geometry", "owned_geometry_sections", "owned_placements"]
 owner = "helio-presets (mapping); helio-pass-foliage-place (algorithm)"
 disposition = "keep: reads the environment join's foliage outputs, derived from FoliageComponent (Phase 4); limitations #1061-#1064"
 target_contract = "Phase 6; 03-gpu-reflection-and-rendering.md"

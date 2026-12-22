@@ -45,7 +45,7 @@
 //!
 //! # Interface with `FoliageGBufferPass`
 //!
-//! Four `Arc<wgpu::Buffer>` fields are public and are meant to be cloned into the
+//! The fields below are public and are meant to be cloned into the
 //! consumer's constructor by the graph builder, exactly as `ShadowDirtyPass` hands its
 //! buffers to `ShadowCullPass`:
 //!
@@ -57,7 +57,12 @@
 //!   [`wgpu::util::DrawIndirectArgs`] at byte offsets 0/16/32/48 in LOD order
 //!
 //! plus [`FoliagePlacePass::blades_per_tile`], which the consumer needs to recover a
-//! blade's owning tile: the arena is partitioned into equal fixed slabs, so
+//! blade's owning tile.
+//!
+//! The large ones (the arena, the visible and occurrence lists, the draws' boxes) are
+//! [`LazyBuffer`]s: made the first frame the level has foliage ([`foliage_present`]),
+//! so a view of a level without any holds none of them, and kept from then on.
+//! The arena is partitioned into equal fixed slabs, so
 //! `tile_slot = blade_index / blades_per_tile` is exact and O(1).
 
 use bytemuck::{Pod, Zeroable};
@@ -71,6 +76,7 @@ pub use helio_foliage_api::components;
 pub use helio_foliage_api::host_rows;
 pub use scene_rows::FoliageRowSources;
 mod frame_data;
+mod lazy_buffer;
 mod pass;
 mod reference;
 mod residency;
@@ -140,6 +146,7 @@ pub use components::FOLIAGE_LAYERS;
 pub use components::FOLIAGE_TYPES;
 pub use components::FOLIAGE_WIND;
 pub use frame_data::FoliageTerrainViews;
+pub use lazy_buffer::{foliage_present, LazyBuffer};
 pub use pass::{
     FoliagePlacePass, CULL_SNIPPETS, INTERACTOR_BYTES, MAX_FOLIAGE_LAYERS, MAX_FOLIAGE_TYPES,
     PLACE_SNIPPETS,

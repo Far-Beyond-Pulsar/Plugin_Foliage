@@ -76,7 +76,7 @@ use std::sync::Arc;
 use bytemuck::{Pod, Zeroable};
 use helio_core::graph::ResourceBuilder;
 use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
-use helio_pass_foliage_place::{FoliageQuality, GpuFoliageType};
+use helio_pass_foliage_place::{FoliageQuality, GpuFoliageType, LazyBuffer};
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Interface contract with `FoliagePlacePass`
@@ -378,7 +378,7 @@ pub fn lod_draws(level: u32, distance: f32, boundary: f32, band: f32, unit: f32)
 /// What the occurrence draw reads besides the records (`FoliagePlacePass`'s): each
 /// occurrence's chain (`occurrence_chains`) and each chain's view (`chain_views`).
 pub struct OccurrenceInputs {
-    pub chains: Arc<wgpu::Buffer>,
+    pub chains: LazyBuffer,
     pub chain_views: Arc<wgpu::Buffer>,
 }
 
@@ -392,6 +392,21 @@ struct Occurrences {
         wgpu::BindGroup,
     )>,
     live: bool,
+}
+
+/// `FoliagePlacePass`'s buffers as a draw and its box expansion read them.
+#[derive(Clone)]
+struct Producer {
+    blade_arena: LazyBuffer,
+    tile_table: Arc<wgpu::Buffer>,
+    /// `GpuTileFrame[]`, each slot's frame (origin, axes, up) in render space.
+    tile_frames: Arc<wgpu::Buffer>,
+    /// The cull's visible list, or the occurrence list of what portals show.
+    visible_blades: LazyBuffer,
+    foliage_indirect: Arc<wgpu::Buffer>,
+    bands: Arc<wgpu::Buffer>,
+    interactors: Arc<wgpu::Buffer>,
+    wind: Arc<wgpu::Buffer>,
 }
 
 /// Rasterises grass blades and cards into the shared G-buffer.
@@ -410,18 +425,13 @@ pub struct FoliageGBufferPass {
     bind_group_layout_0: wgpu::BindGroupLayout,
 
     // ── Producer-owned buffers (the pinned contract) ─────────────────────────
-    blade_arena: Arc<wgpu::Buffer>,
-    tile_table: Arc<wgpu::Buffer>,
-    /// `GpuTileFrame[]`, each slot's frame (origin, axes, up) in render space.
-    tile_frames: Arc<wgpu::Buffer>,
-    visible_blades: Arc<wgpu::Buffer>,
-    foliage_indirect: Arc<wgpu::Buffer>,
+    producer: Producer,
 
     // ── Pass-owned buffers ───────────────────────────────────────────────────
     globals_buf: Arc<wgpu::Buffer>,
     /// `FoliageBox[]` and the boxes' count and draw arguments (`BoxState`), shared
     /// with [`FoliageBoxesPass`].
-    boxes: Arc<wgpu::Buffer>,
+    boxes: LazyBuffer,
     box_state: Arc<wgpu::Buffer>,
     /// Valid only when the SceneDB columns have not been registered yet. Authored
     /// foliage never enters this placeholder; the bind group resolves the mirror's
@@ -430,16 +440,8 @@ pub struct FoliageGBufferPass {
     lod_buf: wgpu::Buffer,
     lod_uniforms_written: bool,
 
-    /// `FoliagePlacePass::interactors`: this frame's interactors in render space.
-    interactors: Arc<wgpu::Buffer>,
-    /// `FoliagePlacePass::wind`: this frame's resolved active wind row (48 bytes).
-    wind: Arc<wgpu::Buffer>,
-
     bind_group_0: Option<wgpu::BindGroup>,
     bind_group_0_key: Option<(wgpu::Buffer, wgpu::Buffer)>,
-    /// The band table (`FoliagePlacePass::bands_buffer`): where each slot's tufts draw
-    /// and how they thin.
-    bands: Arc<wgpu::Buffer>,
     bind_group_1: wgpu::BindGroup,
 
     /// Elements per `visible_blades` region. See [`visible_region_offset`].
@@ -484,31 +486,27 @@ impl FoliageGBufferPass {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         device: &wgpu::Device,
-        blade_arena: Arc<wgpu::Buffer>,
+        blade_arena: LazyBuffer,
         tile_table: Arc<wgpu::Buffer>,
         tile_frames: Arc<wgpu::Buffer>,
-        visible_blades: Arc<wgpu::Buffer>,
+        visible_blades: LazyBuffer,
         foliage_indirect: Arc<wgpu::Buffer>,
         bands: Arc<wgpu::Buffer>,
         interactors: Arc<wgpu::Buffer>,
         wind: Arc<wgpu::Buffer>,
         view: helio_core::ViewDescription,
     ) -> Self {
-        Self::build(
-            device,
-            [
-                blade_arena,
-                tile_table,
-                tile_frames,
-                visible_blades,
-                foliage_indirect,
-                bands,
-                interactors,
-                wind,
-            ],
-            view,
-            None,
-        )
+        let producer = Producer {
+            blade_arena,
+            tile_table,
+            tile_frames,
+            visible_blades,
+            foliage_indirect,
+            bands,
+            interactors,
+            wind,
+        };
+        Self::build(device, producer, view, None)
     }
 
     /// The draw of what portal chains show: `FoliagePlacePass`'s buffers as for
@@ -519,10 +517,10 @@ impl FoliageGBufferPass {
     #[allow(clippy::too_many_arguments)]
     pub fn new_portal_occurrences(
         device: &wgpu::Device,
-        blade_arena: Arc<wgpu::Buffer>,
+        blade_arena: LazyBuffer,
         tile_table: Arc<wgpu::Buffer>,
         tile_frames: Arc<wgpu::Buffer>,
-        occurrence_blades: Arc<wgpu::Buffer>,
+        occurrence_blades: LazyBuffer,
         occurrence_indirect: Arc<wgpu::Buffer>,
         bands: Arc<wgpu::Buffer>,
         interactors: Arc<wgpu::Buffer>,
@@ -530,45 +528,40 @@ impl FoliageGBufferPass {
         view: helio_core::ViewDescription,
         occurrences: OccurrenceInputs,
     ) -> Self {
-        Self::build(
-            device,
-            [
-                blade_arena,
-                tile_table,
-                tile_frames,
-                occurrence_blades,
-                occurrence_indirect,
-                bands,
-                interactors,
-                wind,
-            ],
-            view,
-            Some(occurrences),
-        )
+        let producer = Producer {
+            blade_arena,
+            tile_table,
+            tile_frames,
+            visible_blades: occurrence_blades,
+            foliage_indirect: occurrence_indirect,
+            bands,
+            interactors,
+            wind,
+        };
+        Self::build(device, producer, view, Some(occurrences))
     }
 
     fn build(
         device: &wgpu::Device,
-        producer: [Arc<wgpu::Buffer>; 8],
+        producer: Producer,
         view: helio_core::ViewDescription,
         occurrences: Option<OccurrenceInputs>,
     ) -> Self {
-        let [blade_arena, tile_table, tile_frames, visible_blades, foliage_indirect, bands, interactors, wind] =
-            producer;
         // ── Region stride ─────────────────────────────────────────────────────
         // Derived from the buffer the producer sized, so there is no third place for
         // the two sides to disagree. `max(1)` keeps a degenerate (test-sized) buffer
         // from producing a zero stride that silently aliases all four regions onto
         // region 0.
-        let region_stride = ((visible_blades.size() / (LOD_COUNT as u64 * 4)) as u32).max(1);
+        let region_stride =
+            ((producer.visible_blades.full_size() / (LOD_COUNT as u64 * 4)) as u32).max(1);
 
         // ── Buffers ───────────────────────────────────────────────────────────
-        let boxes = Arc::new(device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("FoliageGBuffer/Boxes"),
-            size: MAX_FOLIAGE_BOXES * BOX_BYTES,
-            usage: wgpu::BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        }));
+        // Made with the producer's buffers, the first frame the level has foliage.
+        let boxes = LazyBuffer::new(
+            "FoliageGBuffer/Boxes",
+            MAX_FOLIAGE_BOXES * BOX_BYTES,
+            wgpu::BufferUsages::STORAGE,
+        );
         let box_state = Arc::new(device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("FoliageGBuffer/BoxState"),
             size: BOX_STATE_BYTES,
@@ -751,22 +744,15 @@ impl FoliageGBufferPass {
             pipeline,
             box_pipeline,
             bind_group_layout_0,
-            blade_arena,
-            tile_table,
-            tile_frames,
-            visible_blades,
-            foliage_indirect,
+            producer,
             globals_buf,
             boxes,
             box_state,
             placeholder_type,
             lod_buf,
             lod_uniforms_written: false,
-            interactors,
-            wind,
             bind_group_0: None,
             bind_group_0_key: None,
-            bands,
             bind_group_1,
             region_stride,
             decision: decide_frame(None, None),
@@ -1069,13 +1055,22 @@ impl RenderPass for FoliageGBufferPass {
                 ctx.frame_num,
                 self.decision.enabled,
                 ctx.render_cmds().is_some(),
-                self.interactors.size(),
+                self.producer.interactors.size(),
             );
         }
         if !self.decision.enabled {
             // Zero recorded commands. Not four empty draws — nothing.
             return Ok(());
         }
+        // Placement makes these the first frame the level has foliage; until then there
+        // is nothing to draw.
+        let (Some(blade_arena), Some(visible_blades)) = (
+            self.producer.blade_arena.get().cloned(),
+            self.producer.visible_blades.get().cloned(),
+        ) else {
+            return Ok(());
+        };
+        let boxes = self.boxes.allocate(ctx.device).clone();
         let Some(mut pass) = ctx.render_cmds() else {
             // The executor did not open our render pass, which means
             // `render_pass_descriptor` returned `None` (no G-buffer). Nothing to draw
@@ -1086,8 +1081,7 @@ impl RenderPass for FoliageGBufferPass {
         // ── Bind group 0 ──────────────────────────────────────────────────────
         //
         // Rebuilt when the camera buffer or a SceneDB column reallocates. The producer's
-        // buffers are `Arc`s owned by this pass, so they cannot move underneath it and
-        // are not part of the key.
+        // buffers are made once and never replaced, so they are not part of the key.
         //
         // Built inside a block that ends before the assignment: the scene's buffers are
         // borrowed out of `ctx` or `self`, and holding that borrow across
@@ -1116,7 +1110,7 @@ impl RenderPass for FoliageGBufferPass {
                         },
                         wgpu::BindGroupEntry {
                             binding: 2,
-                            resource: self.wind.as_entire_binding(),
+                            resource: self.producer.wind.as_entire_binding(),
                         },
                         wgpu::BindGroupEntry {
                             binding: 3,
@@ -1124,31 +1118,31 @@ impl RenderPass for FoliageGBufferPass {
                         },
                         wgpu::BindGroupEntry {
                             binding: 4,
-                            resource: self.blade_arena.as_entire_binding(),
+                            resource: blade_arena.as_entire_binding(),
                         },
                         wgpu::BindGroupEntry {
                             binding: 5,
-                            resource: self.tile_table.as_entire_binding(),
+                            resource: self.producer.tile_table.as_entire_binding(),
                         },
                         wgpu::BindGroupEntry {
                             binding: 6,
-                            resource: self.visible_blades.as_entire_binding(),
+                            resource: visible_blades.as_entire_binding(),
                         },
                         wgpu::BindGroupEntry {
                             binding: 7,
-                            resource: self.interactors.as_entire_binding(),
+                            resource: self.producer.interactors.as_entire_binding(),
                         },
                         wgpu::BindGroupEntry {
                             binding: 9,
-                            resource: self.tile_frames.as_entire_binding(),
+                            resource: self.producer.tile_frames.as_entire_binding(),
                         },
                         wgpu::BindGroupEntry {
                             binding: 10,
-                            resource: self.bands.as_entire_binding(),
+                            resource: self.producer.bands.as_entire_binding(),
                         },
                         wgpu::BindGroupEntry {
                             binding: 11,
-                            resource: self.boxes.as_entire_binding(),
+                            resource: boxes.as_entire_binding(),
                         },
                     ],
                 }))
@@ -1178,13 +1172,16 @@ impl RenderPass for FoliageGBufferPass {
             let (Some(chains), Some(stages), Some(mask)) = (chains, stages, mask) else {
                 return Ok(());
             };
+            let Some(occurrence_chains) = occurrences.inputs.chains.get() else {
+                return Ok(());
+            };
             let key = (chains.clone(), stages.clone(), mask.clone());
             if occurrences.group_3.as_ref().is_none_or(|(k, _)| *k != key) {
                 let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("FoliageGBuffer BG 3"),
                     layout: &occurrences.layout_3,
                     entries: &[
-                        entry(0, &occurrences.inputs.chains),
+                        entry(0, occurrence_chains),
                         entry(1, chains),
                         entry(2, stages),
                         wgpu::BindGroupEntry {
@@ -1208,7 +1205,7 @@ impl RenderPass for FoliageGBufferPass {
         pass.set_bind_group(0, self.bind_group_0.as_ref().unwrap(), &[]);
         for lod in 0..self.decision.draw_count {
             pass.set_bind_group(1, &self.bind_group_1, &[lod * LOD_UNIFORM_STRIDE]);
-            pass.draw_indirect(&self.foliage_indirect, lod as u64 * DRAW_INDIRECT_STRIDE);
+            pass.draw_indirect(&self.producer.foliage_indirect, lod as u64 * DRAW_INDIRECT_STRIDE);
         }
         // Blocky foliage: the boxes `FoliageBoxesPass` expanded this frame.
         pass.set_pipeline(&self.box_pipeline);
@@ -1366,12 +1363,15 @@ pub struct FoliageBoxesPass {
 struct BoxExpansion {
     expand: helio_core::shader::DeferredCompute,
     group_0: Option<((wgpu::Buffer, wgpu::Buffer), wgpu::BindGroup)>,
-    group_2: wgpu::BindGroup,
+    /// Groups 2 and 3, made once the foliage buffers exist.
+    group_2: Option<wgpu::BindGroup>,
     group_3: Option<wgpu::BindGroup>,
+    /// The chains and their views, for the occurrence draw's expansion.
+    chains: Option<(LazyBuffer, Arc<wgpu::Buffer>)>,
     globals: Arc<wgpu::Buffer>,
-    /// Blade arena, tile table, tile frames, visible list, the cull's draws, bands,
-    /// interactors and resolved wind (`FoliagePlacePass`'s, as the draw reads them).
-    producer: [Arc<wgpu::Buffer>; 8],
+    /// What `FoliagePlacePass` made, as the draw reads it.
+    producer: Producer,
+    boxes: LazyBuffer,
     box_state: Arc<wgpu::Buffer>,
 }
 
@@ -1458,27 +1458,7 @@ impl FoliageBoxesPass {
 
     /// Expand `draw`'s blocky foliage too: its records into its boxes, each frame.
     pub fn expand_for(&mut self, device: &wgpu::Device, draw: &FoliageGBufferPass) {
-        let producer = [
-            &draw.blade_arena,
-            &draw.tile_table,
-            &draw.tile_frames,
-            &draw.visible_blades,
-            &draw.foliage_indirect,
-            &draw.bands,
-            &draw.interactors,
-            &draw.wind,
-        ]
-        .map(Arc::clone);
-        let group_2 = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("FoliageBoxes BG 2"),
-            layout: &self.layout_2,
-            entries: &[
-                entry(0, &draw.boxes),
-                entry(1, &draw.box_state),
-                entry(2, &producer[4]),
-            ],
-        });
-        let (expand, group_3) = match &draw.occurrences {
+        let (expand, chains) = match &draw.occurrences {
             Some(occurrences) => (
                 compute_pipeline(
                     device,
@@ -1487,14 +1467,10 @@ impl FoliageBoxesPass {
                     &self.shader,
                     "cs_boxes_occurrence",
                 ),
-                Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("FoliageBoxes BG 3"),
-                    layout: &self.layout_3,
-                    entries: &[
-                        entry(0, &occurrences.inputs.chains),
-                        entry(4, &occurrences.inputs.chain_views),
-                    ],
-                })),
+                Some((
+                    occurrences.inputs.chains.clone(),
+                    Arc::clone(&occurrences.inputs.chain_views),
+                )),
             ),
             None => (
                 compute_pipeline(
@@ -1510,10 +1486,12 @@ impl FoliageBoxesPass {
         self.expansions.push(BoxExpansion {
             expand,
             group_0: None,
-            group_2,
-            group_3,
+            group_2: None,
+            group_3: None,
+            chains,
             globals: Arc::clone(&draw.globals_buf),
-            producer,
+            producer: draw.producer.clone(),
+            boxes: draw.boxes.clone(),
             box_state: Arc::clone(&draw.box_state),
         });
     }
@@ -1585,23 +1563,52 @@ impl RenderPass for FoliageBoxesPass {
             .unwrap_or(&self.placeholder_type);
         let key = (ctx.camera.clone(), types.clone());
         for expansion in &mut self.expansions {
+            let producer = &expansion.producer;
+            // Placement makes these the first frame the level has foliage.
+            let (Some(blades), Some(visible)) =
+                (producer.blade_arena.get(), producer.visible_blades.get())
+            else {
+                return Ok(());
+            };
+            if expansion.group_2.is_none() {
+                let boxes = expansion.boxes.allocate(ctx.device);
+                expansion.group_2 = Some(ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("FoliageBoxes BG 2"),
+                    layout: &self.layout_2,
+                    entries: &[
+                        entry(0, boxes),
+                        entry(1, &expansion.box_state),
+                        entry(2, &producer.foliage_indirect),
+                    ],
+                }));
+            }
+            if expansion.group_3.is_none() {
+                if let Some((chains, chain_views)) = &expansion.chains {
+                    // Made with the arena, which exists here.
+                    let chains = chains.allocate(ctx.device);
+                    let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("FoliageBoxes BG 3"),
+                        layout: &self.layout_3,
+                        entries: &[entry(0, chains), entry(4, chain_views)],
+                    });
+                    expansion.group_3 = Some(group);
+                }
+            }
             if expansion.group_0.as_ref().is_none_or(|(k, _)| *k != key) {
-                let [blades, tiles, frames, visible, _, bands, interactors, wind] =
-                    &expansion.producer;
                 let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("FoliageBoxes BG 0"),
                     layout: &self.layout_0,
                     entries: &[
                         entry(0, ctx.camera),
                         entry(1, &expansion.globals),
-                        entry(2, wind),
+                        entry(2, &producer.wind),
                         entry(3, types),
                         entry(4, blades),
-                        entry(5, tiles),
+                        entry(5, &producer.tile_table),
                         entry(6, visible),
-                        entry(7, interactors),
-                        entry(9, frames),
-                        entry(10, bands),
+                        entry(7, &producer.interactors),
+                        entry(9, &producer.tile_frames),
+                        entry(10, &producer.bands),
                     ],
                 });
                 expansion.group_0 = Some((key.clone(), group));
@@ -1618,7 +1625,7 @@ impl RenderPass for FoliageBoxesPass {
         pass.set_bind_group(1, &self.empty_group, &[]);
         for expansion in &self.expansions {
             pass.set_bind_group(0, &expansion.group_0.as_ref().unwrap().1, &[]);
-            pass.set_bind_group(2, &expansion.group_2, &[]);
+            pass.set_bind_group(2, expansion.group_2.as_ref().expect("built above"), &[]);
             if let Some(group_3) = &expansion.group_3 {
                 pass.set_bind_group(3, group_3, &[]);
             }

@@ -51,6 +51,11 @@ unsafe impl pulsar_scenedb::Pod for FoliageLayerRow {}
 
 /// The buffer the renderer reads [`FoliageLayerRow`]s from. Engines produce it
 /// (a SceneDB component stored under this key, or a scene derivation).
+/// The authored foliage source rows the type, layer and wind tables are derived from: 48
+/// words a row, the type's density first. Only foliage writes it.
+pub const FOLIAGE_SOURCES: helio_core::BufferContract<[u32; 48]> =
+    helio_core::BufferContract::new("foliage_sources");
+
 pub const FOLIAGE_LAYERS: helio_core::BufferContract<FoliageLayerRow> =
     helio_core::BufferContract::new("foliage_layers");
 
