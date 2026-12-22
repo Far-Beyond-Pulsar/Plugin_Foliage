@@ -314,6 +314,7 @@ impl Feature for FoliageFeature {
                         StoredCullPass::new(build.env.device, switch, 0.0)
                         .with_sway(sway)
                         .with_live(stored_live(build))
+                        .with_row_budget(build.env.shared(helio_pass_foliage_place::CladeRowBudget::default).clone())
                         // The run is built after this node: it answers through the offers what its bins hold.
                         .with_vg_run(
                             build.env.shared(StoredVgGate::default).0.clone(),
@@ -489,7 +490,10 @@ impl Feature for FoliageFeature {
                     // has no second chance, and the run's own depth test has two passes.
                     let live = stored_live(build);
                     build.graph.add_pass(Box::new(
-                        StoredVgPass::new(build.env.device, gate).with_live(live).with_stats(build.env.stats),
+                        StoredVgPass::new(build.env.device, gate)
+                            .with_live(live)
+                            .with_stats(build.env.stats)
+                            .with_row_budget(build.env.shared(helio_pass_foliage_place::CladeRowBudget::default).clone()),
                     ));
                     Ok(())
                 },

@@ -13,7 +13,6 @@
 //! height), which every layer file carries.
 
 use crate::StoredFoliageComponent;
-use crate::stored::is_shown;
 use crate::stored_pick::{StoredPickGrid, cell_enter};
 use engine_backend::subsystems::render::helio_renderer::{
     InstanceInfo, PickHit, PickShape, SelectionVolume, SubObjectFns, VolumeHits, VolumeRelation,
@@ -21,6 +20,7 @@ use engine_backend::subsystems::render::helio_renderer::{
 use glam::{EulerRot, Quat, Vec3};
 use helio_foliage_api::{PlacedInstance, StoredType, placed_instance};
 use helio_mesh_api::{ImpostorWants, MeshOutline};
+use pulsar_scene_model::shown::is_shown;
 use pulsar_scene_model::{HandleSet, InstanceHandle};
 use pulsar_scenedb::{Entity, World};
 use std::ops::ControlFlow;

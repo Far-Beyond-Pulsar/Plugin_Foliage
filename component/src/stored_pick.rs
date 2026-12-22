@@ -15,8 +15,8 @@ use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::{Arc, OnceLock};
 
-use crate::stored::is_shown;
 use crate::StoredFoliageComponent;
+use pulsar_scene_model::shown::is_shown;
 
 /// The cell table of one loaded layer: coordinate to index, and the layer's box.
 #[derive(Debug, Default)]

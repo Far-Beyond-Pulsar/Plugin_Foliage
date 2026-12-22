@@ -92,7 +92,7 @@ mod stored_near;
 mod stored_vg;
 mod stored_wind;
 pub use clade_budget::{
-    clade_clusters, held_eye, CLADE_ASKED, CLADE_BINS, CLADE_BIN_DIVISOR, CLADE_CANDIDATES, CLADE_CUT, CLADE_EYE_STEP, CLADE_FORM_SNIPPET,
+    clade_clusters, held_eye, row_capped, CladeRowBudget, CLADE_ASKED, CLADE_BINS, CLADE_BIN_DIVISOR, CLADE_CANDIDATES, CLADE_CUT, CLADE_EYE_STEP, CLADE_FORM_SNIPPET,
     CLADE_KEPT, CLADE_LISTED, CLADE_WORDS,
 };
 pub use stored_live::{StoredLive, StoredLiveValues};
@@ -131,7 +131,7 @@ pub use stored_near::{
     NEAR_WORK_WORDS, ROWS_PER_PLANT, STORED_NEAR_GROUND_SNIPPETS, STORED_NEAR_GROUND_SOURCE, STORED_NEAR_SNIPPETS, STORED_NEAR_SOURCE,
 };
 pub use stored_vg::{
-    grown_capacities, record_vg, vg_layout, vg_pipelines, StoredVgBuffers, StoredVgInputs, StoredVgPass, StoredVgStages,
+    grown_capacities, record_vg, row_limits, RowLimits, MIN_JOBS, vg_layout, vg_pipelines, StoredVgBuffers, StoredVgInputs, StoredVgPass, StoredVgStages,
     StoredVgUniforms, MIN_INSTANCES, MIN_OBJECTS, STORED_VG_SNIPPETS, STORED_VG_SOURCE, VG_W_INSTANCES, VG_W_LISTED,
     PROXY_MAX_ERROR_PIXELS, VG_W_OBJECTS, VG_W_OVERFLOW, WORK_WORDS,
 };
