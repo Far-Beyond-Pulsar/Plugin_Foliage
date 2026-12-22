@@ -21,6 +21,7 @@ use engine_backend::subsystems::render::helio_renderer::{
 use glam::{EulerRot, Quat, Vec3};
 use helio_foliage_api::{PlacedInstance, StoredType, placed_instance};
 use helio_mesh_api::{ImpostorWants, MeshOutline};
+use pulsar_scene_model::shown::is_shown;
 use pulsar_scene_model::{HandleSet, InstanceHandle};
 use pulsar_scenedb::{Entity, World};
 use std::ops::ControlFlow;

@@ -9,10 +9,7 @@
 
 use engine_class_derive::{engine_class, world_component};
 use helio_foliage_api::{StoredTypeGeometry, StoredTypeGpu, LAYER_VIRTUAL_GEOMETRY, StoredCell, StoredError, StoredFoliage, StoredInstance, StoredType};
-use pulsar_scene_model::attachments::object_of;
-use pulsar_scene_model::hierarchy_transform::MAX_DEPTH;
-use pulsar_scene_model::{Parent, Visibility};
-use pulsar_scenedb::{AssetId, AssetPayload, AssetView, Entity, World};
+use pulsar_scenedb::{AssetId, AssetPayload, AssetView};
 use std::sync::Arc;
 
 /// The class name level files use.
@@ -240,23 +237,6 @@ fn take(component: &mut StoredFoliageComponent, layer: &LoadedFoliage) {
 fn content_key(file: &[u8]) -> u128 {
     let tail = &file[file.len() - 8..];
     (u64::from_le_bytes(tail.try_into().expect("eight bytes")) as u128) << 64 | file.len() as u128
-}
-
-/// Whether the layer on `entity` (a component instance, or the object itself) is shown: neither its
-/// object nor any parent of it is hidden (`Visibility`). A hidden layer keeps what it loaded and is
-/// only left out of what draws it.
-pub(crate) fn is_shown(world: &World, entity: Entity) -> bool {
-    let mut at = Some(object_of(world, entity));
-    for _ in 0..MAX_DEPTH {
-        let Some(object) = at else {
-            break;
-        };
-        if world.get::<Visibility>(object).is_some_and(|v| !v.visible) {
-            return false;
-        }
-        at = world.get::<Parent>(object).map(|parent| parent.0);
-    }
-    true
 }
 
 /// Registers the asset kind's binding with SceneDB. The loader is the plugin
