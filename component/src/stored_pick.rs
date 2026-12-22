@@ -7,7 +7,7 @@
 //! section 4). The table that maps a cell coordinate to its index is built on
 //! the first pick and shared by clones of the component.
 
-use engine_backend::subsystems::render::helio_renderer::PickShape;
+use engine_backend::subsystems::render::helio_renderer::{PickShape, SelectionVolume, VolumeRelation};
 use glam::Vec3;
 use helio_foliage_api::StoredCell;
 use pulsar_scenedb::{Entity, World};
@@ -140,6 +140,55 @@ impl StoredPickGrid {
             t_in = t_next[axis];
             t_next[axis] += t_delta[axis];
         }
+    }
+
+    /// Visits the layer's cells that are not outside `volume`, nearest to its eye first, until
+    /// `visit` breaks. Blocks of the grid are cut in four and dropped whole when outside, so the
+    /// cost follows the cells the volume covers, not the layer's.
+    pub fn query_volume(&self, volume: &SelectionVolume, visit: &mut dyn FnMut(u32) -> ControlFlow<()>) {
+        if let Some((low, high)) = self.bounds {
+            let _ = self.query_block(volume, self.lo, self.hi, (low.y, high.y), visit);
+        }
+    }
+
+    fn query_block(
+        &self,
+        volume: &SelectionVolume,
+        lo: [i32; 2],
+        hi: [i32; 2],
+        heights: (f32, f32),
+        visit: &mut dyn FnMut(u32) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        let edge = self.edge;
+        let min = Vec3::new(lo[0] as f32 * edge, heights.0, lo[1] as f32 * edge);
+        let max = Vec3::new((hi[0] + 1) as f32 * edge, heights.1, (hi[1] + 1) as f32 * edge);
+        if volume.relation(min, max) == VolumeRelation::Outside {
+            return ControlFlow::Continue(());
+        }
+        if lo == hi {
+            return match self.cell_at(lo) {
+                Some(i) => visit(i),
+                None => ControlFlow::Continue(()),
+            };
+        }
+        let mid = [lo[0] + (hi[0] - lo[0]) / 2, lo[1] + (hi[1] - lo[1]) / 2];
+        let halves = |axis: usize| {
+            let second = (mid[axis] < hi[axis]).then(|| (mid[axis] + 1, hi[axis]));
+            [Some((lo[axis], mid[axis])), second].into_iter().flatten()
+        };
+        let mut blocks: Vec<([i32; 2], [i32; 2])> = halves(0)
+            .flat_map(|x| halves(1).map(move |z| ([x.0, z.0], [x.1, z.1])))
+            .collect();
+        let away = |(lo, hi): &([i32; 2], [i32; 2])| {
+            let x = (lo[0] + hi[0] + 1) as f32 * 0.5 * edge - volume.eye().x;
+            let z = (lo[1] + hi[1] + 1) as f32 * 0.5 * edge - volume.eye().z;
+            x * x + z * z
+        };
+        blocks.sort_by(|a, b| away(a).total_cmp(&away(b)));
+        for (lo, hi) in blocks {
+            self.query_block(volume, lo, hi, heights, visit)?;
+        }
+        ControlFlow::Continue(())
     }
 
     /// The nearest parameter at which the ray enters a cell's box (ground square, `min_y` to `top_y`).

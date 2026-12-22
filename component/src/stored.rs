@@ -147,6 +147,17 @@ fn property_written(component: &mut StoredFoliageComponent, property: Option<&st
     }
 }
 
+/// A decoded stored file as SceneDB keeps it: the arrays a component holds are
+/// these ones, shared, so a bound layer costs no second copy of its plants.
+pub(crate) struct LoadedFoliage {
+    pub(crate) cell_edge: f32,
+    pub(crate) types: Arc<Vec<StoredType>>,
+    pub(crate) cells: Arc<[StoredCell]>,
+    pub(crate) instances: Arc<[StoredInstance]>,
+    /// The content id the GPU copy is interned under.
+    pub(crate) key: u128,
+}
+
 /// Decodes a stored foliage file (the asset loader; runs on a worker).
 pub fn load(source: &str) -> Result<AssetPayload, String> {
     let bytes = engine_fs::virtual_fs::read_file(std::path::Path::new(source)).map_err(|e| format!("reading '{source}': {e}"))?;
@@ -159,12 +170,22 @@ pub fn load(source: &str) -> Result<AssetPayload, String> {
             helio_foliage_api::MAX_CELLS_PER_LAYER
         ));
     }
-    Ok(Arc::new(layer))
+    let key = content_key(&bytes);
+    // The file's bytes go before the arrays are moved into their shared form, so
+    // the load never holds three copies.
+    drop(bytes);
+    Ok(Arc::new(LoadedFoliage {
+        cell_edge: layer.cell_edge,
+        types: Arc::new(layer.types),
+        cells: Arc::from(layer.cells),
+        instances: Arc::from(layer.instances),
+        key,
+    }))
 }
 
 /// Bytes a decoded layer holds, for the cache budget.
 pub fn payload_size(payload: &AssetPayload) -> usize {
-    payload.downcast_ref::<StoredFoliage>().map_or(0, |layer| {
+    payload.downcast_ref::<LoadedFoliage>().map_or(0, |layer| {
         layer.instances.len() * std::mem::size_of::<helio_foliage_api::StoredInstance>()
             + layer.cells.len() * helio_foliage_api::STORED_CELL_BYTES
     })
@@ -175,7 +196,7 @@ pub fn bind(component: &mut StoredFoliageComponent, view: &AssetView) {
     if view.id != component.asset {
         return;
     }
-    let Some(layer) = view.payload::<StoredFoliage>() else {
+    let Some(layer) = view.payload::<LoadedFoliage>() else {
         tracing::warn!("StoredFoliageComponent: '{}' is unavailable ({:?})", component.file, view.state);
         component.key = StoredLayerKey::default();
         component.instances = Arc::from([]);
@@ -186,11 +207,17 @@ pub fn bind(component: &mut StoredFoliageComponent, view: &AssetView) {
         component.pick = Arc::default();
         return;
     };
+    take(component, &layer);
+}
+
+/// Hands `layer` to the component. Runs on the frame thread during a level
+/// load: it shares the loaded arrays and does no work per plant.
+fn take(component: &mut StoredFoliageComponent, layer: &LoadedFoliage) {
     // The key names this content: a rewritten file is a new key.
-    component.key = StoredLayerKey(content_key(&layer));
-    component.instances = Arc::from(layer.instances.as_slice());
-    component.cells = Arc::from(layer.cells.as_slice());
-    component.types = Arc::new(layer.types.clone());
+    component.key = StoredLayerKey(layer.key);
+    component.instances = Arc::clone(&layer.instances);
+    component.cells = Arc::clone(&layer.cells);
+    component.types = Arc::clone(&layer.types);
     component.type_params = layer
         .types
         .iter()
@@ -205,10 +232,11 @@ pub fn bind(component: &mut StoredFoliageComponent, view: &AssetView) {
     component.pick = Arc::default();
 }
 
-fn content_key(layer: &StoredFoliage) -> u128 {
-    let bytes = layer.encode();
-    let tail = &bytes[bytes.len() - 8..];
-    (u64::from_le_bytes(tail.try_into().expect("eight bytes")) as u128) << 64 | bytes.len() as u128
+/// The content id of a decoded file: its stored checksum (its last eight bytes,
+/// which the decode verified against the contents) and its length.
+fn content_key(file: &[u8]) -> u128 {
+    let tail = &file[file.len() - 8..];
+    (u64::from_le_bytes(tail.try_into().expect("eight bytes")) as u128) << 64 | file.len() as u128
 }
 
 /// Registers the asset kind's binding with SceneDB. The loader is the plugin
@@ -278,7 +306,12 @@ mod tests {
         let good = dir.join("good.foliage");
         std::fs::write(&good, layer.encode()).unwrap();
         let payload = load(good.to_str().unwrap()).unwrap();
-        assert_eq!(payload.downcast_ref::<StoredFoliage>().unwrap(), &layer);
+        let loaded = payload.downcast_ref::<LoadedFoliage>().unwrap();
+        assert_eq!(loaded.cell_edge, layer.cell_edge);
+        assert_eq!(*loaded.types, layer.types);
+        assert_eq!(loaded.cells[..], layer.cells[..]);
+        assert_eq!(loaded.instances[..], layer.instances[..]);
+        assert_eq!(loaded.key, content_key(&layer.encode()));
         assert_eq!(payload_size(&payload), 16 + 32);
 
         let bad = dir.join("bad.foliage");
@@ -289,6 +322,32 @@ mod tests {
         assert!(load(bad.to_str().unwrap()).is_err());
         assert!(load(dir.join("missing.foliage").to_str().unwrap()).is_err());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn binding_shares_the_loaded_arrays_instead_of_copying_them() {
+        let layer = StoredFoliage::build(
+            128.0,
+            vec![StoredType { mesh: "a.mesh".into(), materials: String::new(), radius: 2.0, height: 5.0 }],
+            [PlacedInstance { kind: 0, position: [3.0, 1.0, 4.0], yaw_degrees: 10.0, tilt_degrees: [0.0; 2], scale: 1.0, variant: 0 }],
+        );
+        let loaded = LoadedFoliage {
+            cell_edge: layer.cell_edge,
+            types: Arc::new(layer.types),
+            cells: Arc::from(layer.cells),
+            instances: Arc::from(layer.instances),
+            key: 7,
+        };
+        let mut first = typed(false);
+        let mut second = typed(false);
+        take(&mut first, &loaded);
+        take(&mut second, &loaded);
+        for bound in [&first, &second] {
+            assert!(Arc::ptr_eq(&bound.instances, &loaded.instances));
+            assert!(Arc::ptr_eq(&bound.cells, &loaded.cells));
+            assert!(Arc::ptr_eq(&bound.types, &loaded.types));
+            assert_eq!(bound.key, StoredLayerKey(7));
+        }
     }
 
     #[test]
