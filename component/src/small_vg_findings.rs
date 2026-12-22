@@ -4,10 +4,9 @@
 //!
 //! A plant counts while its type is small, the layer has Virtual Geometry on and the meshes' host
 //! has the type's Clade resident (so it is drawn as virtual geometry, whatever the settings that
-//! led there). A layer's plants are counted by type once a file, the first time it is needed; a
-//! frame only compares which types are drawn that way.
+//! led there). The plants of each type are counted by the file's loader, on its worker
+//! ([`StoredFoliageComponent::kind_counts`]); here a number is only read.
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -17,9 +16,9 @@ use pulsar_findings::{Category, Finding, Location, Severity};
 use pulsar_scene_model::Name;
 use pulsar_scene_model::attachments::ComponentOwner;
 use pulsar_scene_model::shown::is_shown;
-use pulsar_scenedb::{Entity, World};
+use pulsar_scenedb::World;
 
-use crate::stored::{StoredFoliageComponent, StoredLayerKey};
+use crate::stored::StoredFoliageComponent;
 
 /// How many types the finding names.
 const NAMED_TYPES: usize = 3;
@@ -37,8 +36,6 @@ struct Costly {
 /// One host's findings about its stored layers.
 pub(crate) struct SmallVgLayers {
     source: String,
-    /// Each layer's plants by type, for the file it holds.
-    counts: HashMap<Entity, (StoredLayerKey, Vec<usize>)>,
     published: Vec<Costly>,
     /// The world revision and resident plant Clades the findings were last made from.
     seen: Option<(u64, usize)>,
@@ -52,7 +49,6 @@ impl Default for SmallVgLayers {
                 "Small virtual geometry foliage#{}",
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ),
-            counts: HashMap::new(),
             published: Vec::new(),
             seen: None,
         }
@@ -78,14 +74,14 @@ impl SmallVgLayers {
             return;
         }
         self.seen = Some(now);
-        let costly = self.costly(world);
+        let costly = Self::costly(world);
         if costly != self.published {
             pulsar_findings::publish(&self.source, costly.iter().map(finding).collect());
             self.published = costly;
         }
     }
 
-    fn costly(&mut self, world: &World) -> Vec<Costly> {
+    fn costly(world: &World) -> Vec<Costly> {
         let mut found = Vec::new();
         for (entity, layer) in world.query::<&StoredFoliageComponent>() {
             if !layer.virtual_geometry || !layer.enabled {
@@ -115,24 +111,11 @@ impl SmallVgLayers {
             if drawn.is_empty() {
                 continue;
             }
-            if self
-                .counts
-                .get(&entity)
-                .is_none_or(|(key, _)| *key != layer.key)
-            {
-                let mut counts = vec![0; layer.types.len()];
-                for plant in layer.instances.iter() {
-                    if let Some(count) = counts.get_mut(usize::from(plant.kind)) {
-                        *count += 1;
-                    }
-                }
-                self.counts.insert(entity, (layer.key, counts));
-            }
-            let counts = &self.counts[&entity].1;
+            let count_of = |index: usize| layer.kind_counts.get(index).map_or(0, |&n| n as usize);
             let mut meshes: Vec<(String, usize)> = drawn
                 .into_iter()
-                .filter(|&index| counts[index] > 0)
-                .map(|index| (layer.types[index].mesh.clone(), counts[index]))
+                .filter(|&index| count_of(index) > 0)
+                .map(|index| (layer.types[index].mesh.clone(), count_of(index)))
                 .collect();
             if meshes.iter().map(|(_, count)| count).sum::<usize>() < MANY_SMALL_INSTANCES {
                 continue;
@@ -189,22 +172,14 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use helio_foliage_api::{StoredInstance, StoredType};
+    use crate::stored::StoredLayerKey;
+    use helio_foliage_api::StoredType;
     use helio_mesh_api::OwnedGeometryWant;
+    use pulsar_scenedb::Entity;
 
     /// A layer of `count` plants of one type of radius `radius`, its Clade resident.
     fn layer(world: &mut World, radius: f32, count: usize, virtual_geometry: bool) -> Entity {
         let entity = world.spawn();
-        let plant = StoredInstance {
-            x: 0,
-            z: 0,
-            y: 0,
-            yaw: 0,
-            tilt: [0; 2],
-            scale: 1,
-            kind: 0,
-            variant: 0,
-        };
         world.insert(
             entity,
             StoredFoliageComponent {
@@ -218,7 +193,7 @@ mod tests {
                     radius,
                     height: radius,
                 }]),
-                instances: Arc::from(vec![plant; count]),
+                kind_counts: Arc::from([count as u32]),
                 ..Default::default()
             },
         );
@@ -229,11 +204,7 @@ mod tests {
     }
 
     fn found(world: &World) -> Vec<Finding> {
-        SmallVgLayers::default()
-            .costly(world)
-            .iter()
-            .map(finding)
-            .collect()
+        SmallVgLayers::costly(world).iter().map(finding).collect()
     }
 
     #[test]
