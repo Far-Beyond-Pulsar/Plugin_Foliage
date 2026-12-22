@@ -182,7 +182,7 @@ impl Default for FoliageSettings {
             near_hashed_alpha: true,
             near_ground_conform: true,
             blade_transmission: 1.0,
-            stored_sway: 1.0,
+            stored_sway: 0.0,
         }
     }
 }
@@ -447,7 +447,7 @@ pub static FOLIAGE: Group = Group {
             "Trees Sway in Wind",
             NEAR,
             (0.0, 4.0, 0.1),
-            1.0,
+            0.0,
             "How far trees and plants of foliage layers lean in the level's wind, near and far alike. 0: they stand still. Their shadows stand still, and so do layers drawn leaf by leaf",
         )),
         advanced(display_pixels(following(far_detail(POINT_SIZES), replaces("far_point_pixels", WasUnit::RenderPixels, live(number(
