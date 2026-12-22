@@ -13,7 +13,6 @@
 //! height), which every layer file carries.
 
 use crate::StoredFoliageComponent;
-use crate::stored::is_shown;
 use crate::stored_pick::{StoredPickGrid, cell_enter};
 use engine_backend::subsystems::render::helio_renderer::{
     InstanceInfo, PickHit, PickShape, SelectionVolume, SubObjectFns, VolumeHits, VolumeRelation,
