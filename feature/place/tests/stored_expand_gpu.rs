@@ -203,7 +203,9 @@ fn far_plants_with_a_resident_atlas_become_instances_of_their_slot() {
     for row in 0..2 {
         let instance = &out.instances[row];
         assert_eq!(out.visible[row], row as u32);
-        assert_eq!(instance.flags, 65536 | 128 | 2, "impostor, ready, receives shadows, space 0");
+        // Listed far only: nothing else draws the plant, so the switch's dissolve band takes no pixel of it.
+        let alone = helio_mesh_api::INSTANCE_FLAG_IMPOSTOR_ALONE;
+        assert_eq!(instance.flags, 65536 | 128 | 2 | alone, "impostor, ready, receives shadows, space 0");
         assert_eq!(instance.object_row, row as u32);
         // The base at the plant's place; the bounds the cull's sphere: reach 3 m (half the
         // height), centred half the height up.

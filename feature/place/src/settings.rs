@@ -2,9 +2,20 @@
 //! (`RendererConfig::features`) and the node builds read, and their host
 //! description ([`FOLIAGE`], as `helio_settings` describes the renderer's):
 //! engines build their settings UI from it and read the values back
-//! through it.
+//! through it. Those marked `live` the passes ask for every frame ([`crate::StoredLive`]); the others are
+//! read when the graph is built, so a change rebuilds it.
+//!
+//! The group's first section is the project's front page for plants and trees: one overall quality and
+//! the few choices under it, which settings here and in the meshes' groups follow
+//! (`helio_settings::Follows`, `helio_mesh_api::quality`). Everything else is advanced.
+//!
+//! Sizes on screen are in display pixels; [`crate::StoredLiveValues::at_scale`] converts them.
 
-use helio_settings::{choice, integer, number, pick, toggle, Choice, Group, Resolved};
+use helio_mesh_api::quality;
+use helio_settings::{
+    advanced, choice, display_pixels, following, integer, live, metres, number, only_when, pick, replaces, toggle,
+    Choice, Fixed, Follows, Group, Resolved, WasUnit, CUSTOM,
+};
 
 use crate::FoliageQuality;
 
@@ -82,20 +93,33 @@ pub struct FoliageSettings {
     pub stored_occlusion: bool,
     /// Percent of the depth bands drawn before the test (at least one band, leaving one to test).
     pub stored_occlusion_early_percent: u32,
+    /// The stored cull tests cells and far plants against depth, in two passes: against the last
+    /// frame's depth pyramid before anything is drawn, then, for what that hid, against this frame's
+    /// depth once the meshes and the near plants are drawn (`StoredCullPass::late_pass`). A plant is
+    /// left out only when both hide it, so nothing that shows is missing. The passes that draw far
+    /// plants (the impostor expansion, the far points) then run inside the G-buffer phase, after the
+    /// second pass. Off: the frustum alone, and those passes run before the phase.
+    pub stored_cull_occlusion: bool,
     /// The stored plants' list and impostor rows are kept while the camera, the pools and the settings hold,
     /// and the near geometry's rows likewise, instead of being made again every frame.
     pub stored_reuse_lists: bool,
-    /// Stored plants narrower than this many pixels on screen are kept in proportion to their area
+    /// Stored plants narrower than this many display pixels are kept in proportion to their area
     /// and the kept ones enlarged to that width, before the rows run out (the reference's size
     /// schedule). 0: off, every plant drawn.
-    pub stored_thin_pixels: u32,
-    /// Stored far plants narrower than this many pixels (each at its own size within a quarter of it) are
-    /// drawn as points by compute from the atlas's mean look, with no row, box or march. 0: off.
-    pub far_point_pixels: u32,
-    /// Placements Clade plants (plants drawn as their twig and leaf placements, `pulsar.meshes`) draw a
-    /// frame, nearest plants first; the farthest plants past it draw with the classic drawer, which keeps
-    /// their look at the cost of a mesh draw. 0: no limit.
-    pub clade_max_placements: u32,
+    pub thin_size: f32,
+    /// Stored far plants narrower than this many display pixels (each at its own size within a quarter of it) are
+    /// drawn as points by compute from the atlas's thumbs, with no row, box or march. 0: off.
+    pub far_point_size: f32,
+    /// Clusters the Clade plants (plants drawn as their twig and leaf placements, `pulsar.meshes`) of a frame
+    /// may cost at their coarsest, nearest plants first; the plants past it are listed far and draw as their
+    /// impostors (never as their mesh). 0: what the virtual-geometry run's bins allow
+    /// ([`crate::clade_clusters`]), which a larger number does not raise.
+    pub clade_max_clusters: u32,
+    /// A Clade's placements are tested against the last frame's depth before their rows are written, and
+    /// the hidden ones are not written: fewer rows, but a placement that depth hid and this frame shows is
+    /// drawn a frame late. Off: every placement in view is written and the virtual-geometry run's own
+    /// two-pass depth test decides (last frame's depth, then this frame's), so none is late.
+    pub clade_placement_depth_cull: bool,
     /// Stored plants inside the impostor switch draw as real geometry from their records (the
     /// classic G-buffer drawer), dissolving into their impostors over the switch's band. Off: they
     /// draw as impostors at every distance.
@@ -142,10 +166,12 @@ impl Default for FoliageSettings {
             stored_traced_casters_k: 1024,
             stored_occlusion: false,
             stored_occlusion_early_percent: 50,
+            stored_cull_occlusion: true,
             stored_reuse_lists: true,
-            stored_thin_pixels: 0,
-            far_point_pixels: 2,
-            clade_max_placements: 4096,
+            thin_size: 0.0,
+            far_point_size: 2.7,
+            clade_max_clusters: 0,
+            clade_placement_depth_cull: false,
             near_geometry: true,
             near_max_plants: 8192,
             near_hashed_alpha: true,
@@ -155,6 +181,9 @@ impl Default for FoliageSettings {
     }
 }
 
+/// The choice the others of the front page follow.
+const OVERALL: &str = "overall";
+
 /// The quality tiers [`FoliageQuality`] maps.
 const QUALITY_TIERS: &[Choice] = &[
     choice("low", "Low"),
@@ -163,265 +192,394 @@ const QUALITY_TIERS: &[Choice] = &[
     choice("ultra", "Ultra"),
 ];
 
+/// The options of a detail choice of the front page.
+const DETAILS: &[Choice] = &[
+    choice(quality::LEVELS[0], "Low"),
+    choice(quality::LEVELS[1], "Medium"),
+    choice(quality::LEVELS[2], "High"),
+    choice(quality::LEVELS[3], "Ultra"),
+    choice(CUSTOM, "Custom"),
+];
+
+const DISTANCES: &[Choice] = &[
+    choice(quality::DISTANCES[0], "Near"),
+    choice(quality::DISTANCES[1], "Medium"),
+    choice(quality::DISTANCES[2], "Far"),
+    choice(quality::DISTANCES[3], "Farthest"),
+    choice(CUSTOM, "Custom"),
+];
+
+const HANDOVERS: &[Choice] = &[
+    choice(quality::HANDOVERS[0], "Instant"),
+    choice(quality::HANDOVERS[1], "Short Fade"),
+    choice(quality::HANDOVERS[2], "Smooth Fade"),
+    choice(quality::HANDOVERS[3], "Long Fade"),
+    choice(CUSTOM, "Custom"),
+];
+
+/// What each overall quality chooses, by its options: low, medium, high, ultra.
+const fn overall(values: &'static [(&'static str, Fixed)]) -> Follows {
+    Follows { group: quality::GROUP, key: OVERALL, values }
+}
+
+const SAME_LEVEL: &[(&str, Fixed)] = &[
+    (quality::LEVELS[0], Fixed::Text(quality::LEVELS[0])),
+    (quality::LEVELS[1], Fixed::Text(quality::LEVELS[1])),
+    (quality::LEVELS[2], Fixed::Text(quality::LEVELS[2])),
+    (quality::LEVELS[3], Fixed::Text(quality::LEVELS[3])),
+];
+const OVERALL_DISTANCES: &[(&str, Fixed)] = &[
+    (quality::LEVELS[0], Fixed::Text(quality::DISTANCES[0])),
+    (quality::LEVELS[1], Fixed::Text(quality::DISTANCES[1])),
+    (quality::LEVELS[2], Fixed::Text(quality::DISTANCES[2])),
+    (quality::LEVELS[3], Fixed::Text(quality::DISTANCES[3])),
+];
+const OVERALL_HANDOVERS: &[(&str, Fixed)] = &[
+    (quality::LEVELS[0], Fixed::Text(quality::HANDOVERS[0])),
+    (quality::LEVELS[1], Fixed::Text(quality::HANDOVERS[0])),
+    (quality::LEVELS[2], Fixed::Text(quality::HANDOVERS[1])),
+    (quality::LEVELS[3], Fixed::Text(quality::HANDOVERS[2])),
+];
+
+/// What each far detail means for a size.
+const fn far_detail(values: &'static [(&'static str, Fixed)]) -> Follows {
+    Follows { group: quality::GROUP, key: quality::FAR_DETAIL, values }
+}
+
+const POINT_SIZES: &[(&str, Fixed)] = &[
+    (quality::LEVELS[0], Fixed::Number(4.0)),
+    (quality::LEVELS[1], Fixed::Number(2.7)),
+    (quality::LEVELS[2], Fixed::Number(2.0)),
+    (quality::LEVELS[3], Fixed::Number(1.3)),
+];
+const THIN_SIZES: &[(&str, Fixed)] = &[
+    (quality::LEVELS[0], Fixed::Number(8.0)),
+    (quality::LEVELS[1], Fixed::Number(0.0)),
+    (quality::LEVELS[2], Fixed::Number(0.0)),
+    (quality::LEVELS[3], Fixed::Number(0.0)),
+];
+
 /// What a depth band holds the same amount of ([`FoliageSettings::impostor_band_balance`]).
-const BAND_BALANCE: &[Choice] = &[choice("plant_count", "Plant Count"), choice("screen_width", "Screen Width")];
+const BAND_BALANCE: &[Choice] = &[choice("plant_count", "Plants"), choice("screen_width", "Width on Screen")];
 
 /// How a near plant's leaf cut-out is tested ([`FoliageSettings::near_hashed_alpha`]).
-const LEAF_ALPHA: &[Choice] = &[choice("hashed", "Hashed"), choice("test", "Fixed Test")];
+const LEAF_ALPHA: &[Choice] = &[choice("hashed", "Fine Dots"), choice("test", "Hard Edge")];
+
+const FRONT: &str = "Trees and Plants";
+const GENERAL: &str = "General";
+const GRASS: &str = "Grass";
+const NEAR: &str = "Near Trees";
+const FAR: &str = "Far Trees";
+const SHADOWS: &str = "Shadows";
+const WORK: &str = "Saving Work";
 
 /// The foliage feature's host settings: a host lists it with its other
 /// settings groups.
 pub static FOLIAGE: Group = Group {
-    key: "foliage",
+    key: quality::GROUP,
     title: "Foliage",
-    description: "Scattered foliage (grass, flowers)",
+    description: "How grass, plants and trees look and what they cost",
     settings: &[
-        toggle(
-            "enabled",
-            "Foliage",
-            "Foliage",
-            true,
-            "Draw scattered foliage (grass, flowers)",
-        ),
-        pick(
+        live(pick(
+            OVERALL,
+            "Overall Quality",
+            FRONT,
+            DETAILS,
+            "medium",
+            "One choice for everything below: how close trees are drawn in full, how fine they are, and how thick the grass is. Low is for modest graphics cards, Ultra for screenshots. Changing any setting below by hand turns this to Custom",
+        )),
+        following(overall(SAME_LEVEL), live(pick(
+            quality::NEAR_DETAIL,
+            "Near Tree Detail",
+            FRONT,
+            DETAILS,
+            "medium",
+            "How finely the twigs and leaves of trees close to you are drawn. Each step up looks finer up close and draws more triangles, so it costs most in a forest. It affects foliage layers with Virtual Geometry on; others draw their near trees whole",
+        ))),
+        following(overall(OVERALL_DISTANCES), live(pick(
+            quality::SIMPLIFY_DISTANCE,
+            "Where Trees Simplify",
+            FRONT,
+            DISTANCES,
+            "medium",
+            "How far away a tree turns into its stand-in, a flat picture of itself. For a tree 10 m across on a 1080-line display (45 degree view): Near 14 m, Medium 19 m, Far 26 m, Farthest 38 m. Twice the distance means about four times as many full trees to draw. Closer than that, a stand-in looks soft",
+        ))),
+        following(overall(SAME_LEVEL), live(pick(
+            quality::FAR_DETAIL,
+            "Far Tree Detail",
+            FRONT,
+            DETAILS,
+            "medium",
+            "How finely stand-ins and the trees at the end of the view are drawn. Higher keeps tiny trees as shapes for longer, lower turns them into dots sooner. Low also draws fewer of the smallest ones, each a little larger, and lets dense crowns show a few small holes",
+        ))),
+        following(overall(OVERALL_HANDOVERS), live(pick(
+            quality::HANDOVER,
+            "Hand-Over",
+            FRONT,
+            HANDOVERS,
+            "instant",
+            "How a tree changes into its stand-in. Instant costs nothing and can be seen as a small jump. A fade hides the jump with a fine dot pattern, and draws every tree that is fading twice: the longer the fade, the more trees",
+        ))),
+        following(overall(SAME_LEVEL), pick(
             "quality",
-            "Foliage Quality",
-            "Foliage",
+            "Grass and Flowers",
+            FRONT,
             QUALITY_TIERS,
             "medium",
-            "Foliage range, density and LOD distances",
-        ),
-        number(
-            "range",
-            "Foliage Range",
+            "How far grass reaches, how dense it is and how close its blades are drawn in full",
+        )),
+        advanced(toggle(
+            "enabled",
             "Foliage",
-            (0.0, 4000.0, 10.0),
-            0.0,
-            "Metres foliage reaches; 0: the quality's",
-        ),
-        number(
-            "tufts_per_m2",
-            "Foliage Max Density",
-            "Foliage",
-            (0.0, 64.0, 0.5),
-            0.0,
-            "Densest foliage in tufts a square metre (denser types are thinned); 0: 16",
-        ),
-        number(
-            "blades_per_tuft",
-            "Foliage Blades per Tuft",
-            "Foliage",
-            (0.0, 64.0, 1.0),
-            0.0,
-            "Blades a tuft averages, sizing the near band; 0: 10",
-        ),
-        number(
-            "density_scale",
-            "Foliage Density Scale",
-            "Foliage",
-            (0.1, 1.0, 0.05),
-            1.0,
-            "Times the quality's density: thins foliage without shortening its range",
-        ),
-        number(
-            "lod_distance_scale",
-            "Foliage Detail Distance",
-            "Foliage",
-            (0.25, 2.0, 0.05),
-            1.0,
-            "Times the quality's distances at which foliage drops to simpler forms: farther \n             keeps full blades longer and costs more to draw",
-        ),
-        integer(
+            GENERAL,
+            true,
+            "Draw grass, flowers and the plants of foliage layers. Off: none of them, at no cost",
+        )),
+        advanced(integer(
             "portal_eyes",
-            "Foliage Through Portals",
-            "Foliage",
+            "Grass Seen Through Portals",
+            GENERAL,
             (0, 4),
             1,
-            "Places a portal shows that foliage keeps resident besides the camera's, the              nearest routes first; each costs about the foliage's memory again",
-        ),
-        toggle(
-            "thin_distant_impostors",
-            "Thin Distant Stored Plants",
-            "Foliage",
-            false,
-            "When more stored plants are drawn as impostors than their row budget holds, drop the smallest on screen by a stable per-plant rank and enlarge the rest to keep the coverage, instead of dropping the farthest",
-        ),
-        integer(
-            "impostor_row_budget_mb",
-            "Stored Plant Impostor Memory (MiB)",
-            "Foliage",
-            (16, 2048),
-            256,
-            "Memory for the rows of stored plants drawn as impostors, 212 bytes a plant: the rows grow to what the frame needs up to this; plants past it are thinned or dropped and counted",
-        ),
-        integer(
-            "impostor_depth_bands",
-            "Stored Plant Depth Bands",
-            "Foliage",
-            (1, helio_mesh_api::IMPOSTOR_MAX_BANDS as i64),
-            8,
-            "Stored plants drawn as impostors are drawn in this many bands, nearest first, each holding as many plants as the others; the depth test then skips the boxes behind what a nearer band covered. More bands: less to draw behind, a few more draw calls and atlas switches. 1: no ordering by depth",
-        ),
-        pick(
-            "impostor_band_balance",
-            "Stored Plant Depth Band Balance",
-            "Foliage",
-            BAND_BALANCE,
-            "plant_count",
-            "What every depth band of the stored impostors holds the same amount of. Plant Count: as many plants. Screen Width: the same summed width on screen, so the few big near plants are spread over more bands and ordered among themselves (less drawn behind). The same picture",
-        ),
-        toggle(
-            "stored_fast_workgroups",
-            "Stored Plant Expansion Without Workgroup Clears",
-            "Foliage",
-            true,
-            "The stages that turn stored plants into impostor rows clear the workgroup memory they use themselves; off has the driver clear it as well before every workgroup. The same picture",
-        ),
-        integer(
-            "stored_list_capacity_k",
-            "Stored Plant List Capacity (thousands)",
-            "Foliage",
-            (64, 4096),
-            4096,
-            "Entries the list of visible stored plants holds (16 bytes each: 4096 thousand is 64 MiB). Plants past it are not drawn and are counted in foliage.stored.overflow; lower it where the levels never list that many",
-        ),
-        integer(
-            "stored_shadow_row_shrink_builds",
-            "Stored Plant Shadow Memory Shrink Delay (builds)",
-            "Foliage",
-            (0, 1000),
-            32,
-            "The shadow casters' rows give memory back, to what the busiest face needs, after being more than four times that for this many shadow face builds in a row; growing is always at once. 0: they never shrink",
-        ),
-        integer(
-            "impostor_row_shrink_frames",
-            "Stored Plant Memory Shrink Delay (frames)",
-            "Foliage",
-            (0, 100000),
-            600,
-            "The impostor rows give memory back, to what the frame needs, after being more than four times that for this many frames in a row; growing is always at once. 0: they never shrink",
-        ),
-        integer(
-            "far_point_pixels",
-            "Stored Far Points (pixels)",
-            "Foliage",
-            (0, 16),
-            2,
-            "Stored plants whose crown is narrower than this on screen (each at its own size within a quarter of it) are drawn as points by compute, one mean colour of their atlas, with no impostor row, box or march; the web far field's recommended handover is 2. Needs the meshes' mean atlas look. 0: off, every plant is an impostor",
-        ),
-        integer(
-            "clade_max_placements",
-            "Clade Placements A Frame",
-            "Foliage",
-            (0, 262_144),
-            4096,
-            "Stored plants drawn as their twig and leaf placements (Clade) draw at most this many placements a frame, nearest plants first: the farthest plants past it draw with the classic drawer, the same plant as one mesh, rather than every plant losing detail. The count is from the last frame. 0: no limit (a dense stand can then run past what the frame holds, which coarsens every plant)",
-        ),
-        integer(
-            "stored_thin_pixels",
-            "Thin Small Stored Plants (pixels)",
-            "Foliage",
-            (0, 16),
-            0,
-            "Stored plants narrower than this on screen are kept in proportion to their area (a stable per-plant rank, so nothing flickers) and the kept ones enlarged to this width, so the coverage stays and only plants whose shape cannot be seen are dropped; at most 15 of 16 go. Cheaper expand and impostor draw in a far view. 0: off, every plant drawn",
-        ),
-        toggle(
-            "stored_shadows",
-            "Stored Plants Cast Sun Shadows",
-            "Foliage",
-            true,
-            "Stored plants cast the sun's shadows at the far cascades, as their impostors (cached with the static layer); off: they cast none and cost nothing",
-        ),
-        integer(
-            "stored_shadow_row_budget_mb",
-            "Stored Plant Shadow Memory (MiB)",
-            "Foliage",
-            (16, 2048),
-            256,
-            "Memory for the rows of stored plants listed as shadow casters, 212 bytes a plant: the rows grow to what the busiest shadow face needs up to this; plants past it cast no shadow and are counted",
-        ),
-        toggle(
-            "stored_traced_shadows",
-            "Stored Plants Traced Sun Shadows",
-            "Foliage",
-            true,
-            "When the mesh impostors trace the sun's shadows (Mesh Impostors: Traced Sun Shadows), stored plants are traced too: each plant's atlas is marched along every pixel's ray to the sun, so crowns shade the crowns and the ground behind them, within about 1.8 km of the eye. Off (or with the impostors not tracing): they cast into the sun's shadow faces",
-        ),
-        toggle(
-            "stored_traced_in_maps",
-            "Stored Plants In Sun Shadow Maps While Traced",
-            "Foliage",
-            true,
-            "While stored plants are traced and rays shadow the sun (Shadows: Sun Shadow), they are also drawn into the sun's shadow maps, which only the volumetric fog's light shafts, lens flare occlusion and transparent surfaces then read: crowns cut shafts through the fog. Drawn into the cached static layer, again only when the sun or a cascade moves, and only while something reads the maps. Never while the maps shadow the surfaces (a plant would shade them twice). Off: fog and flares see no stored plants",
-        ),
-        integer(
-            "stored_traced_casters_k",
-            "Stored Plants Traced (thousands)",
-            "Foliage",
-            (16, 4096),
-            1024,
-            "Most stored plants the sun tracer's grid lists (64 bytes a plant), in thousands: the plants within about 2 km of the eye; plants past it cast no traced shadow",
-        ),
-        toggle(
-            "stored_occlusion",
-            "Stored Plants Occlusion Test",
-            "Foliage",
-            false,
-            "Draw the stored impostors in two steps: the nearest depth bands first, then the later bands without the plants that this frame's depth so far (terrain, near geometry, near impostors) proves hidden. The same picture; needs two or more depth bands. Off: every listed plant is drawn and the depth test rejects the hidden ones' fragments",
-        ),
-        integer(
-            "stored_occlusion_early_percent",
-            "Stored Plants Occlusion Early Bands (%)",
-            "Foliage",
-            (5, 95),
-            50,
-            "With the occlusion test on: the share of the depth bands drawn before the test, nearest first. More: a fuller occluder depth, fewer plants left to test",
-        ),
-        toggle(
-            "stored_reuse_lists",
-            "Keep Stored Plant Lists While Still",
-            "Foliage",
-            true,
-            "While the camera, the plants and these settings hold still, keep the list of visible stored plants, their impostor rows and the near geometry's rows instead of making them again each frame. The same picture; the cost returns as soon as anything moves",
-        ),
-        toggle(
-            "near_geometry",
-            "Stored Plants Near Geometry",
-            "Foliage",
-            true,
-            "Stored plants close enough that their impostor would be magnified draw as real geometry, from their records on the GPU, and dissolve into their impostor over the impostor switch's band (Mesh Impostors: Switch Size, Switch Dissolve Band: the hand-over distance scales with the plant's size through them). Off: they draw as impostors at every distance, which smears below the horizon",
-        ),
-        integer(
-            "near_max_plants",
-            "Stored Plants Near Geometry Limit",
-            "Foliage",
-            (64, 65536),
-            8192,
-            "Most stored plants drawn as real geometry at once (instance rows are 208 bytes a plant and section). Past it the farthest plants go back to their impostors: the near limit tightens while a frame is over this and loosens when it is not",
-        ),
-        pick(
-            "near_leaf_alpha",
-            "Near Leaf Cut-Out",
-            "Foliage",
-            LEAF_ALPHA,
-            "hashed",
-            "How the cut-out leaves of near geometry are tested. Hashed: a threshold hashed from the surface's position, so a leaf keeps its coverage when minified (needs the temporal pass to settle). Test: the material's fixed threshold, which thins distant leaves and shimmers",
-        ),
-        toggle(
-            "near_ground_conform",
-            "Near Plants Follow The Ground",
-            "Foliage",
-            true,
-            "Stored plants drawn as near geometry follow the ground under them: nine short rays a plant against the ground meshes (foliage_ground) lift each vertex near the root to the ground there, so a flat patch of grass sits on a bumpy ground instead of floating or sinking at its edge (tips stay where they were). Needs ray tracing; off: the plant's own plane",
-        ),
-        number(
+            "How many places seen through portals have grass ready besides the one you are in, nearest first. Each takes about the grass's video memory again",
+        )),
+        advanced(metres(number(
+            "range",
+            "Grass Range",
+            GRASS,
+            (0.0, 4000.0, 10.0),
+            0.0,
+            "How far grass reaches. Farther costs more video memory and drawing. 0: what Grass and Flowers chooses",
+        ))),
+        advanced(number(
+            "tufts_per_m2",
+            "Most Tufts per Square Metre",
+            GRASS,
+            (0.0, 64.0, 0.5),
+            0.0,
+            "The densest any grass gets; denser kinds are thinned to it. Higher costs more everywhere there is grass. 0: 16",
+        )),
+        advanced(number(
+            "blades_per_tuft",
+            "Blades per Tuft",
+            GRASS,
+            (0.0, 64.0, 1.0),
+            0.0,
+            "How many blades a tuft has on average, which decides how much memory the grass near you gets. 0: 10",
+        )),
+        advanced(number(
+            "density_scale",
+            "Grass Density",
+            GRASS,
+            (0.1, 1.0, 0.05),
+            1.0,
+            "Draw only this share of the grass, as far as before. Half is close to half the cost",
+        )),
+        advanced(number(
+            "lod_distance_scale",
+            "Grass Detail Distance",
+            GRASS,
+            (0.25, 2.0, 0.05),
+            1.0,
+            "Multiplies the distances at which blades get simpler. Higher keeps full blades farther out and costs more",
+        )),
+        advanced(number(
             "blade_transmission",
-            "Painted Blade Transmission",
-            "Foliage",
+            "Light Through Blades",
+            GRASS,
             (0.0, 8.0, 0.1),
             1.0,
-            "The light a painted grass blade lets through from behind, as a multiple of its colour: back-lit grass glows by it. 1 is a real blade (it passes about what it reflects); a dark, calibrated colour may need more. Bounded by energy (colour plus light through never above one); 0: opaque blades. Stored plants take their material's transmission instead",
-        ),
+            "How much grass glows with the sun behind it. 1 is a real blade, 0 lets no light through. No cost either way. Plants of foliage layers take this from their material",
+        )),
+        advanced(toggle(
+            "near_geometry",
+            "Full Trees Up Close",
+            NEAR,
+            true,
+            "Draw the trees and plants of foliage layers in full when they are close. Off: they are flat stand-ins at every distance, which is fast and looks smeared up close",
+        )),
+        advanced(only_when("near_geometry", "true", integer(
+            "near_max_plants",
+            "Most Full Plants",
+            NEAR,
+            (64, 65_536),
+            8192,
+            "The most plants drawn in full at once; past it the farthest of them become stand-ins sooner. Higher takes more video memory and time in dense places",
+        ))),
+        advanced(live(integer(
+            "clade_max_clusters",
+            "Most Leaf-by-Leaf Detail",
+            NEAR,
+            (0, 1_048_576),
+            0,
+            "The most pieces the trees drawn leaf by leaf may take in a frame, nearest trees first; trees past it are drawn as stand-ins. Lower is faster and brings the stand-ins closer. 0: as many as the renderer has room for",
+        ))),
+        advanced(live(toggle(
+            "clade_placement_depth_cull",
+            "Skip Twigs Hidden Last Frame",
+            NEAR,
+            false,
+            "Leave out twigs that something covered in the last frame. Faster in dense forests; a twig that comes into view appears one frame late",
+        ))),
+        advanced(only_when("near_geometry", "true", pick(
+            "near_leaf_alpha",
+            "Leaf Edges Up Close",
+            NEAR,
+            LEAF_ALPHA,
+            "hashed",
+            "How the outline of leaves on full plants is drawn. Fine Dots keeps distant leaves as full as near ones and needs the upscaler or anti-aliasing to smooth it. Hard Edge is crisp, thins out far leaves and shimmers",
+        ))),
+        advanced(only_when("near_geometry", "true", toggle(
+            "near_ground_conform",
+            "Plants Follow the Ground",
+            NEAR,
+            true,
+            "Bend the foot of near plants to the ground under them, so grass does not float or sink on bumps. Costs a few rays a plant and needs ray tracing; without it plants stand on a flat plane",
+        ))),
+        advanced(display_pixels(following(far_detail(POINT_SIZES), replaces("far_point_pixels", WasUnit::RenderPixels, live(number(
+            "far_point_size",
+            "Dots Below",
+            FAR,
+            (0.0, 16.0, 0.1),
+            2.7,
+            "A plant narrower than this on the display is drawn as a dot in its average colour, which costs almost nothing. Higher is faster and shows dots sooner. 0: never",
+        )))))),
+        advanced(display_pixels(following(far_detail(THIN_SIZES), replaces("stored_thin_pixels", WasUnit::RenderPixels, live(number(
+            "thin_size",
+            "Fewer Plants Below",
+            FAR,
+            (0.0, 16.0, 0.5),
+            0.0,
+            "Of the plants narrower than this on the display only some are drawn, each larger, so the forest stays as full for less work. It does something only above Dots Below. 0: every plant is drawn",
+        )))))),
+        advanced(integer(
+            "impostor_row_budget_mb",
+            "Far Plant Memory (MiB)",
+            FAR,
+            (16, 2048),
+            256,
+            "The most video memory for the list of plants drawn as stand-ins, 212 bytes a plant. Plants past it are missing, the farthest first, unless Thin When Full is on",
+        )),
+        advanced(toggle(
+            "thin_distant_impostors",
+            "Thin When Full",
+            FAR,
+            false,
+            "When more plants are in view than Far Plant Memory holds, leave out some of the smallest and enlarge the rest instead of cutting off the farthest",
+        )),
+        advanced(integer(
+            "impostor_depth_bands",
+            "Near-to-Far Steps",
+            FAR,
+            (1, helio_mesh_api::IMPOSTOR_MAX_BANDS as i64),
+            8,
+            "Draw far plants in this many groups, nearest first, so what they hide is skipped. The picture is the same; more steps save work in dense forests for a few more draw calls",
+        )),
+        advanced(pick(
+            "impostor_band_balance",
+            "Steps Share",
+            FAR,
+            BAND_BALANCE,
+            "plant_count",
+            "What each near-to-far step gets the same amount of. Width on Screen splits the few large near plants over more steps. The picture is the same",
+        )),
+        advanced(toggle(
+            "stored_shadows",
+            "Plants Cast Sun Shadows",
+            SHADOWS,
+            true,
+            "Plants of foliage layers cast the sun's shadow. Off: none, which saves their shadow work and looks flat",
+        )),
+        advanced(only_when("stored_shadows", "true", toggle(
+            "stored_traced_shadows",
+            "Traced Plant Shadows",
+            SHADOWS,
+            true,
+            "Find these plants' sun shadow per pixel, so crowns shade each other in detail, to about 1.8 km. Works while Traced Tree Shadows (Mesh Impostors) is on. Off: softer shadows from shadow maps",
+        ))),
+        advanced(only_when("stored_shadows", "true", toggle(
+            "stored_traced_in_maps",
+            "Plants in Fog Light Shafts",
+            SHADOWS,
+            true,
+            "While their shadows are traced, also draw the plants into the sun's shadow maps, so trees cut shafts of light through fog and cover lens flares. Off: fog and flares ignore them, and the maps cost less",
+        ))),
+        advanced(only_when("stored_shadows", "true", integer(
+            "stored_traced_casters_k",
+            "Most Plants Traced (thousands)",
+            SHADOWS,
+            (16, 4096),
+            1024,
+            "The most plants that cast a traced shadow, within about 2 km. 64 bytes of video memory each; plants past it cast none",
+        ))),
+        advanced(only_when("stored_shadows", "true", integer(
+            "stored_shadow_row_budget_mb",
+            "Plant Shadow Memory (MiB)",
+            SHADOWS,
+            (16, 2048),
+            256,
+            "The most video memory for the list of plants drawn into shadow maps, 212 bytes a plant. Plants past it cast no shadow there",
+        ))),
+        advanced(only_when("stored_shadows", "true", integer(
+            "stored_shadow_row_shrink_builds",
+            "Give Shadow Memory Back After (redraws)",
+            SHADOWS,
+            (0, 1000),
+            32,
+            "How many shadow redraws in a row must need far less memory before some is given back. 0: never",
+        ))),
+        advanced(toggle(
+            "stored_cull_occlusion",
+            "Skip Hidden Plants",
+            WORK,
+            true,
+            "Leave out plants that terrain, meshes or nearer plants cover. Checked twice, so nothing that shows is missing. Saves most in hills and dense forests and costs a little in open views",
+        )),
+        advanced(only_when("impostor_depth_bands", "2|3|4|5|6|7|8", toggle(
+            "stored_occlusion",
+            "Skip Plants Behind Plants",
+            WORK,
+            false,
+            "Draw the nearest stand-ins first and leave out the later ones they cover. The picture is the same. Can save work in very dense forests; needs at least two Near-to-Far Steps",
+        ))),
+        advanced(only_when("stored_occlusion", "true", integer(
+            "stored_occlusion_early_percent",
+            "Drawn Before That Check (%)",
+            WORK,
+            (5, 95),
+            50,
+            "The share of the near-to-far steps Skip Plants Behind Plants draws first. More hides more of the rest and leaves less to skip",
+        ))),
+        advanced(toggle(
+            "stored_reuse_lists",
+            "Reuse Lists While Still",
+            WORK,
+            true,
+            "Keep the lists of visible plants while the camera and the plants hold still. The picture is the same for less work",
+        )),
+        advanced(integer(
+            "stored_list_capacity_k",
+            "Most Visible Plants (thousands)",
+            WORK,
+            (64, 4096),
+            4096,
+            "Room in the list of plants in view, 16 bytes of video memory each. Plants past it are missing; lower it only where levels never show that many",
+        )),
+        advanced(integer(
+            "impostor_row_shrink_frames",
+            "Give Memory Back After (frames)",
+            WORK,
+            (0, 100_000),
+            600,
+            "How many frames in a row must need far less memory for far plants before some is given back. 0: never",
+        )),
+        advanced(toggle(
+            "stored_fast_workgroups",
+            "Skip Driver Memory Clears",
+            WORK,
+            true,
+            "Do not let the driver clear memory the renderer writes anyway. The picture is the same and slightly faster; off only to look for a fault",
+        )),
     ],
 };
 
@@ -458,10 +616,12 @@ impl FoliageSettings {
             stored_traced_casters_k: settings.number("stored_traced_casters_k").clamp(16.0, 4096.0) as u32,
             stored_occlusion: settings.bool("stored_occlusion"),
             stored_occlusion_early_percent: settings.number("stored_occlusion_early_percent").clamp(5.0, 95.0) as u32,
+            stored_cull_occlusion: settings.bool("stored_cull_occlusion"),
             stored_reuse_lists: settings.bool("stored_reuse_lists"),
-            stored_thin_pixels: settings.number("stored_thin_pixels").clamp(0.0, 16.0) as u32,
-            far_point_pixels: settings.number("far_point_pixels").clamp(0.0, 16.0) as u32,
-            clade_max_placements: settings.number("clade_max_placements").clamp(0.0, 262_144.0) as u32,
+            thin_size: settings.number("thin_size") as f32,
+            far_point_size: settings.number("far_point_size") as f32,
+            clade_max_clusters: settings.number("clade_max_clusters").clamp(0.0, 1_048_576.0) as u32,
+            clade_placement_depth_cull: settings.bool("clade_placement_depth_cull"),
             near_geometry: settings.bool("near_geometry"),
             near_max_plants: settings.number("near_max_plants").clamp(64.0, 65_536.0) as u32,
             near_hashed_alpha: settings.text("near_leaf_alpha") == "hashed",
@@ -479,6 +639,49 @@ impl FoliageSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The front page is short, comes first and is all that is not advanced.
+    #[test]
+    fn the_front_page_is_six_choices() {
+        let front: Vec<&str> = FOLIAGE.settings.iter().filter(|s| !s.advanced).map(|s| s.key).collect();
+        assert_eq!(front, ["overall", "near_detail", "simplify_distance", "far_detail", "handover", "quality"]);
+        for s in FOLIAGE.settings.iter() {
+            assert_eq!(s.page == FRONT, !s.advanced, "{}", s.key);
+            assert_eq!(s.accept(s.default.clone()).as_ref(), Some(&s.default), "{}", s.key);
+            assert!(s.description.len() > 40, "{}", s.key);
+            if let Some((key, _)) = s.enabled_when {
+                assert!(FOLIAGE.setting(key).is_some(), "{} waits for {key}", s.key);
+            }
+        }
+        assert!(FOLIAGE.settings[..front.len()].iter().all(|s| !s.advanced), "they come first");
+    }
+
+    #[test]
+    fn the_choices_lead_what_follows_them_without_a_fault() {
+        let host = helio_settings::HostValues { groups: &[&FOLIAGE], stored: &|_, _| None };
+        assert_eq!(host.faults(), Vec::<String>::new());
+    }
+
+    /// Medium, the default, is what a project without keys drew at the default render scale before the sizes
+    /// were in display pixels; Low draws less far away and Ultra more.
+    #[test]
+    fn each_overall_quality_chooses_the_rest() {
+        let at = |level: &'static str| {
+            let stored = move |_: &str, key: &str| (key == OVERALL).then(|| helio_settings::Value::Text(level.into()));
+            let host = helio_settings::HostValues { groups: &[&FOLIAGE], stored: &stored };
+            let resolved = host.resolve(&FOLIAGE);
+            (FoliageSettings::from_settings(&resolved), resolved)
+        };
+        assert_eq!(at("medium").0, FoliageSettings::default());
+        assert!((FoliageSettings::default().far_point_size * 0.75 - 2.0).abs() < 0.03);
+        let (low, choices) = at("low");
+        assert_eq!((low.quality, low.far_point_size, low.thin_size), (FoliageQuality::Low, 4.0, 8.0));
+        assert_eq!(choices.text("simplify_distance"), "near");
+        assert_eq!(choices.text("handover"), "instant");
+        let (ultra, choices) = at("ultra");
+        assert_eq!((ultra.quality, ultra.far_point_size), (FoliageQuality::Ultra, 1.3));
+        assert_eq!((choices.text("near_detail"), choices.text("handover")), ("ultra", "smooth"));
+    }
 
     #[test]
     fn host_defaults_are_the_default_settings() {
@@ -519,10 +722,12 @@ mod scale_tests {
     use super::*;
     use helio_settings::{Kind, Value};
 
-    /// Changing any one setting changes what the passes are built with.
+    /// Changing any one setting changes what the passes are built with. (A choice that leads others
+    /// reaches them, `each_overall_quality_chooses_the_rest`; it has no value of its own to read.)
     #[test]
     fn every_setting_reaches_the_configuration() {
-        for setting in FOLIAGE.settings {
+        let leads = |key: &str| ["overall", "near_detail", "simplify_distance", "far_detail", "handover"].contains(&key);
+        for setting in FOLIAGE.settings.iter().filter(|s| !leads(s.key)) {
             let other = match (setting.kind, &setting.default) {
                 (Kind::Toggle, Value::Bool(on)) => Value::Bool(!on),
                 (Kind::Number { min, max, .. }, Value::Number(n)) => {

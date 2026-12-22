@@ -6,13 +6,13 @@
 //!use mesh_impostor_view_mapping
 
 // Far points: stored plants too small to march (the cull listed them from the end of the visible
-// list, `C_POINTS` of them) drawn without a row, a box or an atlas read. Each plant is the
-// rectangle of its crown frame facing the camera; every pixel whose sample point lies in the
-// rectangle is covered with the probability of the foliage share of the views facing the eye, and
-// its surface is those views' mean look (`impostor_mean`'s view rows: albedo, occlusion, normal,
-// spread, roughness, transmission), blended by the views' sharpened weights round the eye's
-// direction in the plant's space. The nearest sample per pixel wins, found in two passes
-// over the same plants because WGSL has only 32-bit atomics: the first keeps the largest depth
+// list, `C_POINTS` of them) drawn without a row, a box or an atlas read: an impostor of 16 x 16 texels a view
+// (`IMPOSTOR_THUMBS`: coverage, colour, occlusion, normal, depth), read once a pixel. Each plant is the
+// rectangle of its atlas frame facing the camera; a pixel whose sample point lies in it takes one of the three
+// views round the eye's direction by chance, as the march does, and is covered with the probability of the
+// foliage share of that view's texel there. The texel's depth toward the eye is the sample's, so a crown is
+// round: it meets the ground and shades itself as the impostor's does. The nearest sample per pixel wins, found
+// in two passes over the same plants because WGSL has only 32-bit atomics: the first keeps the largest depth
 // (reversed Z) per pixel with `atomicMax` on the float's bits, the second writes the plant where
 // its depth is the one that was kept. A third packs each pixel's surface for the resolve, a
 // full-screen draw into the G-buffer.
@@ -24,10 +24,7 @@
 //
 // Ported from a web far field's compute rasteriser: the per-sample test, the view rectangle
 // and the two-pass nearest-sample are its own (`tf_far_core.wgsl` tree_view / eval_sample /
-// pixel_span, `tf_far_compute.wgsl` cs_raster); the surface is its "mean" mode (`colour_mean`, COL 1:
-// the view's mean texel, the tree's tint on its leaves), with the three views' expected look in place of
-// one view picked by chance per sample, and the coverage of a sample from the views' foliage share in
-// place of the atlas texel's (no atlas is bound here).
+// pixel_span, `tf_far_compute.wgsl` cs_raster), with the thumb's texel in place of the atlas's.
 
 struct PointUniforms {
     // Target size in pixels.
@@ -57,11 +54,15 @@ struct PointUniforms {
 @group(0) @binding(13) var<storage, read_write> pixels: array<vec4<u32>>;
 // The dispatch of the point stages (x, y, z).
 @group(0) @binding(14) var<storage, read_write> dispatch: array<u32>;
+@group(0) @binding(15) var<storage, read> thumbs: array<ImpostorThumbTexel>;
 
 const WG_SIZE: u32 = 64u;
 const DISPATCH_X: u32 = 65535u;
-// The most pixels a point covers along each axis: a point is under a few pixels by the handover.
-const MAX_SPAN: i32 = 4;
+// The most pixels a point is tested at along each axis, a bound on the loops only: over the width of the widest
+// handover the setting allows, at the side of a wide view (`the_span_holds_the_widest_point`), so no plant is cut.
+const MAX_SPAN: i32 = 128;
+// Two evaluations of one sample's depth, in two pipelines, are the same depth within this many steps of a float.
+const DEPTH_STEPS: u32 = 2u;
 const NO_SLOT: u32 = 0xffffffffu;
 
 // Entries the list holds (`foliage.stored_list_capacity_k`): the points are listed from its end.
@@ -72,16 +73,6 @@ fn list_capacity() -> u32 {
 fn point_count() -> u32 {
     let front = min(counters[C_VISIBLE], list_capacity());
     return min(counters[C_POINTS], list_capacity() - front);
-}
-
-fn rnd01(h: u32) -> f32 {
-    return f32(h >> 8u) / 16777216.0;
-}
-
-// A number in [0, 1) for (pixel, frame, point, channel): white noise, new every frame, so the
-// temporal resolve integrates the estimator (the reference's NOISE 0).
-fn rand(p: vec2<u32>, key: u32, channel: u32) -> f32 {
-    return rnd01(helio_pcg(p.x * 1973u + p.y * 9277u) ^ helio_pcg(pts.frame * 2654435761u + key * 97u + channel));
 }
 
 fn find_ready(key: vec4<u32>) -> u32 {
@@ -130,13 +121,18 @@ struct PointView {
     c_px: vec2<f32>,
     inv: vec4<f32>,
     bound: vec2<f32>,
-    // Reversed-Z depth of the plant's centre.
-    depth: f32,
-    mean: ImpostorMean,
-    // The plant's rotation and scale, columns, for the mean normal.
+    // Clip-space z and w of the plant's centre, and what they gain to the rectangle's right and upper edges
+    // and an atlas radius toward the eye.
+    centre: vec2<f32>,
+    across: vec2<f32>,
+    up: vec2<f32>,
+    toward: vec2<f32>,
+    // The atlas's views round the eye's direction, its grid and its first view row.
+    blend: ImpostorViewBlend,
+    grid: u32,
+    first: u32,
+    // The plant's rotation and scale, columns, for the normals.
     model: mat3x3<f32>,
-    // From the plant to the eye, unit, frame space.
-    toward: vec3<f32>,
     // The plant's index: keys its samples.
     seed: u32,
     // The record's tint seed (`impostor_tree_tint`; 0: none).
@@ -159,17 +155,21 @@ fn point_view(index: u32) -> PointView {
     if slot == NO_SLOT || slot >= arrayLength(&means) {
         return v;
     }
-    let whole = means[slot];
-    // No mean published yet: nothing to draw it as.
-    if whole.albedo.w <= 0.0 {
+    let whole = means[slot].views;
+    // No views published yet: nothing to draw it as.
+    v.first = whole.x;
+    v.grid = whole.y;
+    let last = v.first + v.grid * v.grid - 1u;
+    if v.grid < 2u || last >= arrayLength(&means) || impostor_thumb_texel(last, vec2<f32>(1.0)) >= arrayLength(&thumbs) {
         return v;
     }
     let cell = cells[listed.cell];
     let info = types[type_handles[listed.layer].x + kind];
     let scale = stored_scale(record);
     let base = stored_position(record, cell, cell.edge) - pts.origin.xyz;
-    let reach = max(info.radius, info.height * 0.5) * scale;
-    let centre = base + vec3<f32>(0.0, info.height * 0.5 * scale, 0.0);
+    let m = stored_model(record, base);
+    v.model = mat3x3<f32>(m[0].xyz, m[1].xyz, m[2].xyz);
+    let centre = base + v.model * vec3<f32>(0.0, info.height * 0.5, 0.0);
     let camera = cameras[0];
     let rel = centre - camera.position_near.xyz;
     let dist = length(rel);
@@ -180,16 +180,19 @@ fn point_view(index: u32) -> PointView {
     if cc.w <= 0.1 {
         return v;
     }
-    // The rectangle faces the camera: right and up are across the view direction.
+    // The rectangle faces the camera: right and up are across the view direction, as the atlas's frames hold a
+    // view (`impostor_frame`), and it is the frame's size.
     let dir = rel / dist;
-    var right = cross(vec3<f32>(0.0, 1.0, 0.0), dir);
+    let extent = unpack2x16float(whole.w) * scale;
+    var right = cross(dir, vec3<f32>(0.0, 1.0, 0.0));
     if dot(right, right) < 1e-6 {
         right = vec3<f32>(1.0, 0.0, 0.0);
     }
     right = normalize(right);
-    let up = cross(dir, right);
-    let ca = camera.view_proj * vec4<f32>(centre + right * reach, 1.0);
-    let cb = camera.view_proj * vec4<f32>(centre + up * reach, 1.0);
+    let up = cross(right, dir);
+    let ca = camera.view_proj * vec4<f32>(centre + right * extent.x, 1.0);
+    let cb = camera.view_proj * vec4<f32>(centre + up * extent.y, 1.0);
+    let ct = camera.view_proj * vec4<f32>(-dir * (unpack2x16float(whole.z).y * scale), 0.0);
     if ca.w <= 0.1 || cb.w <= 0.1 {
         return v;
     }
@@ -202,47 +205,47 @@ fn point_view(index: u32) -> PointView {
     }
     v.inv = vec4<f32>(ey.y, -ey.x, -ex.y, ex.x) / det;
     v.bound = abs(ex) + abs(ey);
-    v.depth = cc.z / cc.w;
-    let m = stored_model(record, base);
-    v.model = mat3x3<f32>(m[0].xyz, m[1].xyz, m[2].xyz);
-    v.toward = -dir;
-    v.mean = view_mean(whole, v.model, -dir);
+    v.centre = cc.zw;
+    v.across = ca.zw - cc.zw;
+    v.up = cb.zw - cc.zw;
+    v.toward = ct.zw;
+    // Rotation and uniform scale (tilts are rotations): the transpose takes the direction home.
+    v.blend = impostor_view_blend(whole.z & 0xffffu, v.grid, normalize(transpose(v.model) * -dir));
     v.seed = listed.instance;
     v.tint = stored_variant(record);
-    v.ok = v.depth > 0.0 && v.depth < 1.0 && v.mean.albedo.w > 0.0;
+    v.ok = true;
     return v;
 }
 
-// The look of the views of `whole`'s atlas facing `toward` (frame space, unit, from the plant to the eye),
-// `model` the plant's rotation and scale: the three views round the direction in the plant's space, their
-// means weighted as the march picks them. An atlas without view rows reads as its whole mean.
-fn view_mean(whole: ImpostorMean, model: mat3x3<f32>, toward: vec3<f32>) -> ImpostorMean {
-    let first = whole.views.x;
-    let grid = whole.views.y;
-    if grid < 2u || first + grid * grid > arrayLength(&means) {
-        return whole;
-    }
-    // Rotation and uniform scale (tilts are rotations): the transpose takes the direction home.
-    let local = normalize(transpose(model) * toward);
-    let blend = impostor_view_blend(whole.views.z, grid, local);
-    let row = vec3<u32>(
-        blend.cells[0].y * grid + blend.cells[0].x,
-        blend.cells[1].y * grid + blend.cells[1].x,
-        blend.cells[2].y * grid + blend.cells[2].x,
-    ) + vec3<u32>(first);
-    return impostor_mean_blend(means[row.x], means[row.y], means[row.z], blend.sharpened);
+// What a plant shows at a pixel: nothing (`depth` 0), or the sample's reversed-Z depth, the row of the view it is
+// of and its thumb's texel.
+struct PointSample {
+    depth: f32,
+    row: u32,
+    texel: u32,
 }
 
-// Whether the sample point of pixel `p` is on the plant: inside its rectangle and let through by
-// the mean foliage share. The draw is keyed by the plant (its index), not its place in the cull's list, so a
-// plant has the same samples whatever else is listed and whichever order the cull wrote.
-fn sample_hits(v: PointView, p: vec2<i32>, key: u32) -> bool {
+// The sample of the plant at pixel `p`: inside its rectangle and let through by the foliage share there. The draws
+// (the impostors', so the temporal resolve reaches the share in fewer frames than by chance) are keyed by the
+// plant, not its place in the cull's list, so a plant has the same samples whatever else is listed and whichever
+// order the cull wrote.
+fn point_sample(v: PointView, p: vec2<i32>) -> PointSample {
     let d = vec2<f32>(p) + vec2<f32>(0.5) - v.c_px;
     let ab = vec2<f32>(v.inv.x * d.x + v.inv.y * d.y, v.inv.z * d.x + v.inv.w * d.y);
     if any(abs(ab) > vec2<f32>(1.0)) {
-        return false;
+        return PointSample(0.0, 0u, 0u);
     }
-    return rand(vec2<u32>(p), key, 7u) < v.mean.albedo.w;
+    let draws = impostor_stratified(vec2<u32>(p), pts.frame, v.seed);
+    var blend = v.blend;
+    let cell = blend.cells[impostor_view_drawn(blend, draws.x)];
+    let row = v.first + cell.y * v.grid + cell.x;
+    let texel = impostor_thumb_texel(row, ab * 0.5 + 0.5);
+    if draws.y >= unpack4x8unorm(thumbs[texel].look).w {
+        return PointSample(0.0, 0u, 0u);
+    }
+    let lift = unpack4x8unorm(thumbs[texel].shape).w * 2.0 - 1.0;
+    let zw = v.centre + v.across * ab.x + v.up * ab.y + v.toward * lift;
+    return PointSample(clamp(zw.x / zw.y, 0.0, 1.0), row, texel);
 }
 
 // The pixels whose sample points can fall in the rectangle, lo..hi inclusive, on screen (hi < lo: none).
@@ -279,11 +282,11 @@ fn cs_depth(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocati
     }
     let span = point_span(v);
     let width = pts.screen.x;
-    let bits = bitcast<u32>(v.depth);
     for (var y = span[0].y; y <= span[1].y; y++) {
         for (var x = span[0].x; x <= span[1].x; x++) {
-            if sample_hits(v, vec2<i32>(x, y), v.seed) {
-                atomicMax(&depthbuf[u32(y) * width + u32(x)], bits);
+            let depth = point_sample(v, vec2<i32>(x, y)).depth;
+            if depth > 0.0 {
+                atomicMax(&depthbuf[u32(y) * width + u32(x)], bitcast<u32>(depth));
             }
         }
     }
@@ -301,12 +304,12 @@ fn cs_ids(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocation
     }
     let span = point_span(v);
     let width = pts.screen.x;
-    let bits = bitcast<u32>(v.depth);
     for (var y = span[0].y; y <= span[1].y; y++) {
         for (var x = span[0].x; x <= span[1].x; x++) {
-            if sample_hits(v, vec2<i32>(x, y), v.seed) {
+            let depth = point_sample(v, vec2<i32>(x, y)).depth;
+            if depth > 0.0 {
                 let i = u32(y) * width + u32(x);
-                if atomicLoad(&depthbuf[i]) == bits {
+                if bitcast<u32>(depth) + DEPTH_STEPS >= atomicLoad(&depthbuf[i]) {
                     atomicMax(&ids[i], index + 1u);
                 }
             }
@@ -324,15 +327,6 @@ fn pack_rgb9e5(c_in: vec3<f32>) -> u32 {
     return q.r | (q.g << 9u) | (q.b << 18u) | (u32(e) << 27u) | 1u;
 }
 
-// A plant's own colour: its record's tint seed as the impostor takes it; a plant without one a brightness
-// of its own, so a stand is not one flat tone (the same plant the same every frame).
-fn tinted(v: PointView) -> vec3<f32> {
-    if v.tint != 0u {
-        return impostor_tree_tint(v.tint, v.mean.albedo.rgb);
-    }
-    return v.mean.albedo.rgb * (0.9 + 0.2 * rnd01(helio_pcg(v.seed * 7919u + 11u)));
-}
-
 @compute @workgroup_size(64)
 fn cs_pack(@builtin(global_invocation_id) id: vec3<u32>) {
     let i = id.x + id.y * DISPATCH_X * WG_SIZE;
@@ -346,26 +340,22 @@ fn cs_pack(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let v = point_view(owner - 1u);
-    if !v.ok {
+    let hit = point_sample(v, vec2<i32>(vec2<u32>(i % pts.screen.x, i / pts.screen.x)));
+    if !v.ok || hit.depth <= 0.0 {
         pixels[i] = vec4<u32>(0u);
         return;
     }
-    // The views' mean normal, unit and facing the eye (the reference's `n_dir`); how coherent the leaves are
-    // is the mean spread, which the lighting takes as the crown's (`surface_with_crown_spread`).
-    let normal = v.model * v.mean.normal.xyz;
-    var n = v.toward;
-    if dot(normal, normal) > 1e-12 {
-        n = normalize(normal);
-        if dot(n, v.toward) < 0.0 {
-            n = -n;
-        }
-    }
-    let s = v.mean.surface;
+    let look = unpack4x8unorm(thumbs[hit.texel].look).rgb;
+    let shape = unpack4x8unorm(thumbs[hit.texel].shape);
+    let n = normalize(v.model * impostor_oct_decode(IMPOSTOR_SPHERE, shape.xy));
+    // How coherent the leaves are is the view's mean spread, which the lighting takes as the crown's
+    // (`surface_with_crown_spread`).
+    let s = means[hit.row].surface;
     pixels[i] = vec4<u32>(
-        pack_rgb9e5(tinted(v)),
+        pack_rgb9e5(impostor_tree_tint(v.tint, look * look)),
         pack2x16snorm(n.xz),
         bitcast<u32>(n.y),
         // Roughness, occlusion, spread and transmission (no metallic: leaves, as the reference's shading).
-        pack4x8unorm(vec4<f32>(clamp(s.y, 0.045, 1.0), v.mean.normal.w, s.x, s.w / IMPOSTOR_TRANSMISSION_SCALE)),
+        pack4x8unorm(vec4<f32>(clamp(s.y, 0.045, 1.0), shape.z, s.x, s.w / IMPOSTOR_TRANSMISSION_SCALE)),
     );
 }

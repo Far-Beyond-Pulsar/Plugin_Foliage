@@ -207,21 +207,30 @@ impl SceneDerivation for TypeAtlasPublisher {
 
 /// Whether the project asks for stored plants near the camera as real geometry.
 fn near_geometry_on() -> bool {
-    use engine_backend::subsystems::render::helio_renderer::project_settings;
-    helio_pass_foliage_place::FoliageSettings::from_settings(&project_settings::resolved(&helio_pass_foliage_place::FOLIAGE))
-        .near_geometry
+    crate::project_foliage_settings().near_geometry
 }
 
-/// Puts the layer's meshes on its entity as real-geometry wants, or takes them off (`None`).
-fn set_near(world: &mut World, entity: Entity, types: Option<&Arc<Vec<helio_foliage_api::StoredType>>>) {
+/// Puts the layer's meshes on its entity as real-geometry wants, or takes them off (`None`). `composed`: the
+/// layer draws its near plants with virtual geometry, so each mesh is wanted as a composed plant (a Clade:
+/// `OwnedGeometryWant::composed`); the meshes' host makes a plant of no other mesh.
+fn set_near(world: &mut World, entity: Entity, types: Option<&Arc<Vec<helio_foliage_api::StoredType>>>, composed: bool) {
     match types {
         Some(types) => world.insert(
             entity,
-            OwnedGeometryWants(types.iter().map(|t| OwnedGeometryWant::new(t.mesh.clone(), t.materials.clone())).collect()),
+            OwnedGeometryWants(types.iter().map(|t| geometry_want(t, composed)).collect()),
         ),
         None => {
             world.remove::<OwnedGeometryWants>(entity);
         }
+    }
+}
+
+/// The want of one type's mesh: as a composed plant where the layer draws Clades, else as its sections only.
+fn geometry_want(kind: &helio_foliage_api::StoredType, composed: bool) -> OwnedGeometryWant {
+    if composed {
+        OwnedGeometryWant::composed(kind.mesh.clone(), kind.materials.clone())
+    } else {
+        OwnedGeometryWant::new(kind.mesh.clone(), kind.materials.clone())
     }
 }
 
@@ -230,6 +239,8 @@ fn set_near(world: &mut World, entity: Entity, types: Option<&Arc<Vec<helio_foli
 struct Wants {
     /// Each layer's entity, the file it holds and the wants of its types.
     held: HashMap<Entity, (StoredLayerKey, Vec<ImpostorWant>)>,
+    /// Whether each layer's wants were made as composed plants (its `virtual_geometry`).
+    composed: HashMap<Entity, bool>,
     /// Whether the layers' meshes were asked for as real geometry (`foliage.near_geometry`).
     near: bool,
 }
@@ -239,7 +250,7 @@ impl Wants {
     /// component instance is disabled on its object (the editor's component toggle,
     /// `attachments::set_enabled`) is left out, so it leaves the cull's layer list and its
     /// wants are let go, as with its own `enabled` off.
-    fn bound(world: &World) -> Vec<(Entity, StoredLayerKey, Arc<Vec<helio_foliage_api::StoredType>>, Arc<[helio_foliage_api::StoredCell]>, Arc<[helio_foliage_api::StoredInstance]>)> {
+    fn bound(world: &World) -> Vec<(Entity, StoredLayerKey, Arc<Vec<helio_foliage_api::StoredType>>, Arc<[helio_foliage_api::StoredCell]>, Arc<[helio_foliage_api::StoredInstance]>, bool)> {
         world
             .query::<&StoredFoliageComponent>()
             .filter(|(entity, layer)| {
@@ -249,7 +260,7 @@ impl Wants {
                         .get::<pulsar_scene_model::attachments::ComponentOwner>(*entity)
                         .is_none_or(|owner| owner.is_enabled())
             })
-            .map(|(entity, layer)| (entity, layer.key, Arc::clone(&layer.types), Arc::clone(&layer.cells), Arc::clone(&layer.instances)))
+            .map(|(entity, layer)| (entity, layer.key, Arc::clone(&layer.types), Arc::clone(&layer.cells), Arc::clone(&layer.instances), layer.virtual_geometry))
             .collect()
     }
 
@@ -257,11 +268,11 @@ impl Wants {
     /// components only; cheap enough for every frame.
     fn differs(&self, world: &World) -> bool {
         let bound = Self::bound(world);
-        near_geometry_on() != self.near
+        (!bound.is_empty() && near_geometry_on() != self.near)
             || bound.len() != self.held.len()
             || bound
                 .iter()
-                .any(|(entity, key, _, _, _)| self.held.get(entity).is_none_or(|(held, _)| held != key))
+                .any(|(entity, key, _, _, _, composed)| self.held.get(entity).is_none_or(|(held, _)| held != key) || self.composed.get(entity) != Some(composed))
     }
 
     /// Makes the wants of new and changed layers, puts them on the layers' entities, and lets
@@ -274,11 +285,12 @@ impl Wants {
         let gone: Vec<Entity> = self
             .held
             .keys()
-            .filter(|entity| !bound.iter().any(|(e, _, _, _, _)| e == *entity))
+            .filter(|entity| !bound.iter().any(|(e, _, _, _, _, _)| e == *entity))
             .copied()
             .collect();
         for entity in gone {
             self.held.remove(&entity);
+            self.composed.remove(&entity);
             // The component goes with a removed entity; a live one still holds wants.
             if world.is_alive(entity) {
                 world.remove::<ImpostorWants>(entity);
@@ -286,10 +298,11 @@ impl Wants {
                 world.remove::<CanopyVolumes>(entity);
             }
         }
-        for (entity, key, types, cells, plants) in bound {
+        for (entity, key, types, cells, plants, composed) in bound {
+            let composed_changed = self.composed.insert(entity, composed) != Some(composed);
             if self.held.get(&entity).is_some_and(|(held, _)| *held == key) {
-                if near_changed {
-                    set_near(world, entity, near.then_some(&types));
+                if near_changed || composed_changed {
+                    set_near(world, entity, near.then_some(&types), composed);
                 }
                 continue;
             }
@@ -299,7 +312,7 @@ impl Wants {
                 .collect();
             world.insert(entity, ImpostorWants(wants.clone()));
             // The same meshes as real geometry for the near field, held resident by the meshes' host.
-            set_near(world, entity, near.then_some(&types));
+            set_near(world, entity, near.then_some(&types), composed);
             // The layer's canopy, for the ray scene to trace when ray tracing is on (nothing is built until it asks).
             world.insert(entity, CanopyVolumes(Arc::new(crate::canopy::StoredCanopy::new(cells, plants, &types))));
             self.held.insert(entity, (key, wants));
@@ -322,6 +335,7 @@ pub struct FoliageHostPart {
     /// The world revision and `near_geometry` the wants were last compared at: while both
     /// stand they cannot differ (`rendering.skip_unchanged_work`).
     seen: Option<(u64, bool)>,
+    findings: crate::settings_findings::SettingsFindings,
 }
 
 impl FoliageHostPart {
@@ -350,6 +364,7 @@ impl RenderHostPart for FoliageHostPart {
 
     fn prepare_frame(&mut self, scene: &SharedScene) {
         use engine_backend::subsystems::render::helio_renderer::project_settings;
+        self.findings.update(&crate::project_foliage_settings(), self.wants.composed.values().any(|on| *on));
         {
             let store = scene.read();
             // A world with no change tracker reads revision 0: always compare.
@@ -485,6 +500,41 @@ mod tests {
         assert!(world.get::<ImpostorWants>(b).is_none());
         assert!(world.get::<CanopyVolumes>(b).is_none(), "and takes it back with the layer");
         assert!(world.get::<ImpostorWants>(a).is_some());
+    }
+
+    /// A layer that draws its near plants with virtual geometry wants its meshes as composed plants (Clades),
+    /// so the meshes' host derives and cooks a plant only for those; flipping the layer's switch remakes its
+    /// wants though its file (its key) is the same.
+    #[test]
+    fn a_layer_that_draws_with_virtual_geometry_wants_its_meshes_as_composed_plants() {
+        let mut world = World::new();
+        let a = world.spawn();
+        let classic = layer(31, &["assets/tree.mesh", "assets/rock.mesh"]);
+        let types = Arc::clone(&classic.types);
+        world.insert(a, classic);
+        set_near(&mut world, a, Some(&types), false);
+        let plain: Vec<OwnedGeometryWant> = world.get::<OwnedGeometryWants>(a).expect("wants").0.clone();
+        assert!(plain.len() == 2 && plain.iter().all(|want| !want.wants_composed()));
+        set_near(&mut world, a, Some(&types), true);
+        let composed: Vec<OwnedGeometryWant> = world.get::<OwnedGeometryWants>(a).expect("wants").0.clone();
+        assert!(composed.iter().all(OwnedGeometryWant::wants_composed));
+        assert_eq!(composed[0].key(), plain[0].key(), "the same mesh: one holder either way");
+        set_near(&mut world, a, None, true);
+        assert!(world.get::<OwnedGeometryWants>(a).is_none());
+
+        let mut wants = Wants::default();
+        wants.apply(&mut world);
+        assert!(!wants.differs(&world));
+        let mut on = layer(31, &["assets/tree.mesh", "assets/rock.mesh"]);
+        on.virtual_geometry = true;
+        world.insert(a, on);
+        assert!(wants.differs(&world), "the same file, drawn another way");
+        wants.apply(&mut world);
+        assert!(!wants.differs(&world));
+        // With `foliage.near_geometry` on (the default) the layer holds wants, and they are composed ones.
+        if let Some(near) = world.get::<OwnedGeometryWants>(a) {
+            assert!(near.0.iter().all(OwnedGeometryWant::wants_composed));
+        }
     }
 
     /// The editor's component toggle (`attachments::set_enabled`) takes a layer out of the

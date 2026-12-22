@@ -47,7 +47,7 @@ struct ExpandUniforms {
     // The word of `work` where the tables start: the size histogram, the shares, the depth bin
     // histogram, the band of each depth bin.
     tail_word: u32,
-    // Thinning by size (`foliage.stored_thin_pixels`, 0: off): the cull already dropped the plants (they
+    // Thinning by size (`foliage.thin_size`, 0: off): the cull already dropped the plants (they
     // are not listed); here the survivors of a far plant are drawn wider by the inverse root of its octave's share.
     thin_pixels: f32,
     // The far rectangle (`impostors.far_quad_distance`): bits 0..7 the bands drawn as boxes (0: all
@@ -250,8 +250,11 @@ fn instance_of(v: StoredVisible, row: u32, boost: f32) -> GpuInstanceData {
         // The tint seed of the plant (the record's variant; 0 is untinted): `impostor_tree_tint`.
         stored_variant(record),
         0u,
+        // A plant listed far only is drawn by nothing else, however wide it is (past the Clade budget, its
+        // geometry not resident): the switch's dissolve band takes no pixel of it.
         INSTANCE_FLAG_IMPOSTOR | INSTANCE_FLAG_IMPOSTOR_READY | INSTANCE_FLAG_RECEIVES_SHADOW
-            | select(0u, INSTANCE_FLAG_TINT_SEED, stored_variant(record) != 0u),
+            | select(0u, INSTANCE_FLAG_TINT_SEED, stored_variant(record) != 0u)
+            | select(0u, INSTANCE_FLAG_IMPOSTOR_ALONE, ((v.kind_class >> 16u) & CLASS_NEAR) == 0u),
         row,
     );
 }

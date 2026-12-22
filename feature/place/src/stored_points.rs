@@ -1,8 +1,9 @@
 //! Far points: the stored plants the cull listed as too small to march (the end of the visible list,
 //! `StoredCounters::points` of them), rasterised by compute without a row, a box or an atlas read, into
 //! per-pixel buffers the gbuffer feature's resolve draws into the G-buffer (`shaders/stored_points.wgsl`
-//! has the algorithm and where it comes from). A plant whose atlas has no published mean look
-//! (`helio_mesh_api::IMPOSTOR_MEAN`) draws nothing here.
+//! has the algorithm and where it comes from). They are drawn from their atlas's thumbs
+//! (`helio_mesh_api::IMPOSTOR_THUMBS`, 16 x 16 texels a view); a plant whose atlas has none published draws nothing
+//! here.
 
 use bytemuck::{Pod, Zeroable};
 use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
@@ -10,7 +11,7 @@ use helio_foliage_api::{
     STORED_CELLS_BUFFER, STORED_COUNTERS, STORED_INSTANCES_BUFFER, STORED_TYPES_BUFFER, STORED_TYPES_HANDLES,
     STORED_TYPE_ATLAS, STORED_VISIBLE, VISIBLE_CAPACITY,
 };
-use helio_mesh_api::{IMPOSTOR_MEAN, IMPOSTOR_READY};
+use helio_mesh_api::{IMPOSTOR_MEAN, IMPOSTOR_READY, IMPOSTOR_THUMBS};
 
 use crate::stored_pass::origin_of;
 
@@ -75,6 +76,7 @@ pub fn points_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     });
     entries.extend((2..=10).map(|binding| storage_entry(binding, true)));
     entries.extend((11..=14).map(|binding| storage_entry(binding, false)));
+    entries.push(storage_entry(15, true));
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Stored Foliage Points BGL"),
         entries: &entries,
@@ -165,6 +167,7 @@ pub struct StoredPointsInputs<'a> {
     pub type_atlas: &'a wgpu::Buffer,
     pub ready: &'a wgpu::Buffer,
     pub means: &'a wgpu::Buffer,
+    pub thumbs: &'a wgpu::Buffer,
 }
 
 impl StoredPointsBuffers {
@@ -191,6 +194,7 @@ impl StoredPointsBuffers {
                 entry(12, &self.ids),
                 entry(13, &self.pixels),
                 entry(14, &self.dispatch),
+                entry(15, i.thumbs),
             ],
         })
     }
@@ -237,6 +241,8 @@ pub struct StoredPointsPass {
     buffers: StoredPointsBuffers,
     bind_group: Option<(Vec<wgpu::Buffer>, wgpu::BindGroup)>,
     active: bool,
+    /// Whether far plants are drawn as points is read here each frame (`foliage.far_point_size`).
+    live: crate::StoredLive,
     /// The target size the buffers were made for.
     size: (u32, u32),
     uniforms: StoredPointsUniforms,
@@ -252,9 +258,17 @@ impl StoredPointsPass {
             buffers: StoredPointsBuffers::new(device, 1),
             bind_group: None,
             active: false,
+            live: crate::StoredLive::default(),
             size: (0, 0),
             uniforms: StoredPointsUniforms::zeroed(),
         }
+    }
+
+    /// Reads the live settings from `live`: with no far points (`foliage.far_point_size` 0) the pass
+    /// leaves the frame and holds no per-pixel buffer.
+    pub fn with_live(mut self, live: crate::StoredLive) -> Self {
+        self.live = live;
+        self
     }
 }
 
@@ -265,6 +279,17 @@ fn key(name: &'static str) -> helio_core::BufferKey {
 impl RenderPass for StoredPointsPass {
     fn name(&self) -> &'static str {
         "StoredFoliagePoints"
+    }
+
+    /// A member while far plants are drawn as points.
+    fn is_member(&mut self, _scene: &mut helio_core::SceneContent<'_>) -> bool {
+        self.live.get().point_pixels > 0.0
+    }
+
+    fn on_leave(&mut self, device: &wgpu::Device) {
+        self.buffers = StoredPointsBuffers::new(device, 1);
+        self.bind_group = None;
+        self.size = (0, 0);
     }
 
     fn scene_buffers(&self) -> &'static [&'static str] {
@@ -308,6 +333,7 @@ impl RenderPass for StoredPointsPass {
             STORED_TYPE_ATLAS.name(),
             IMPOSTOR_READY.name(),
             IMPOSTOR_MEAN.name(),
+            IMPOSTOR_THUMBS.name(),
         ]
         .iter()
         .all(|name| ctx.scene_buffers.get(key(name)).is_some());
@@ -341,7 +367,16 @@ impl RenderPass for StoredPointsPass {
             return Ok(());
         };
         let pool = |name: &'static str| ctx.scene_buffers.get(key(name)).map(|handle| handle.buffer.clone());
-        let (Some(instances), Some(cells), Some(types), Some(type_handles), Some(type_atlas), Some(ready), Some(means)) = (
+        let (
+            Some(instances),
+            Some(cells),
+            Some(types),
+            Some(type_handles),
+            Some(type_atlas),
+            Some(ready),
+            Some(means),
+            Some(thumbs),
+        ) = (
             pool(STORED_INSTANCES_BUFFER),
             pool(STORED_CELLS_BUFFER),
             pool(STORED_TYPES_BUFFER),
@@ -349,6 +384,7 @@ impl RenderPass for StoredPointsPass {
             pool(STORED_TYPE_ATLAS.name()),
             pool(IMPOSTOR_READY.name()),
             pool(IMPOSTOR_MEAN.name()),
+            pool(IMPOSTOR_THUMBS.name()),
         ) else {
             return Ok(());
         };
@@ -363,6 +399,7 @@ impl RenderPass for StoredPointsPass {
             type_atlas,
             ready,
             means,
+            thumbs,
         ];
         let stale = self
             .bind_group
@@ -383,6 +420,7 @@ impl RenderPass for StoredPointsPass {
                     type_atlas: &held[7],
                     ready: &held[8],
                     means: &held[9],
+                    thumbs: &held[10],
                 },
             );
             self.bind_group = Some((held, group));
@@ -394,3 +432,25 @@ impl RenderPass for StoredPointsPass {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `MAX_SPAN` bounds the raster's loops; it must not cut a plant. The widest point is the largest handover
+    /// `foliage.far_point_size` allows, past the band the plants change hands over. Its frame reaches past
+    /// that width by a box's corner at most (sqrt 2 across or up), and a rectangle that starts between two
+    /// pixels touches one more. The handover is the width in the middle of the view: at its side a plant is wider
+    /// by the square of its distance over its depth, 4 where the view is 120 degrees across.
+    #[test]
+    fn the_span_holds_the_widest_point() {
+        let line = STORED_POINTS_SOURCE.lines().find(|l| l.starts_with("const MAX_SPAN: i32 = ")).expect("the shader's bound");
+        let span: f32 = line.trim_start_matches("const MAX_SPAN: i32 = ").trim_end_matches(';').parse().expect("a number");
+        let handover = crate::FOLIAGE.setting("far_point_size").expect("the setting");
+        // At most as many render pixels as display pixels: frames are never larger than the display.
+        let helio_settings::Kind::Number { max, .. } = handover.kind else {
+            panic!("a number of pixels");
+        };
+        let widest = max as f32 * (1.0 + crate::stored_pass::POINT_BAND) * std::f32::consts::SQRT_2 * 4.0 + 1.0;
+        assert!(span >= widest, "a point {widest} pixels wide is cut to {span}");
+    }
+}
