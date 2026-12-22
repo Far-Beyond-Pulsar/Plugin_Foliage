@@ -431,6 +431,8 @@ pub struct FoliageHostPart {
     /// stand they cannot differ (`rendering.skip_unchanged_work`).
     seen: Option<(u64, bool)>,
     findings: crate::settings_findings::SettingsFindings,
+    /// What the Problems panel says about layers of many small virtual-geometry plants.
+    small_vg: crate::small_vg_findings::SmallVgLayers,
 }
 
 impl FoliageHostPart {
@@ -466,6 +468,8 @@ impl RenderHostPart for FoliageHostPart {
         }
         {
             let store = scene.read();
+            // Before the early return: it has its own, which also sees a Clade become resident.
+            self.small_vg.update(&store.world);
             // A world with no change tracker reads revision 0: always compare.
             let now = (store.world.revision(), near_geometry_on());
             let unchanged = self.seen == Some(now) && now.0 != 0 && project_settings::skip_unchanged_work();
