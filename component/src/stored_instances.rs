@@ -14,11 +14,13 @@
 
 use crate::StoredFoliageComponent;
 use crate::stored_pick::{StoredPickGrid, cell_enter};
-use engine_backend::subsystems::render::helio_renderer::{InstanceInfo, PickHit, PickShape, SubObjectFns};
+use engine_backend::subsystems::render::helio_renderer::{
+    InstanceInfo, PickHit, PickShape, SelectionVolume, SubObjectFns, VolumeHits, VolumeRelation,
+};
 use glam::{EulerRot, Quat, Vec3};
 use helio_foliage_api::{PlacedInstance, StoredType, placed_instance};
 use helio_mesh_api::{ImpostorWants, MeshOutline};
-use pulsar_scene_model::InstanceHandle;
+use pulsar_scene_model::{HandleSet, InstanceHandle};
 use pulsar_scenedb::{Entity, World};
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -29,7 +31,9 @@ pub static STORED_SUB_OBJECTS: SubObjectFns = SubObjectFns {
     pick_ray: stored_pick_ray,
     resolve: stored_resolve,
     count: stored_count,
-    // Moving, deleting or duplicating plants needs the overlay that draws an edited plant (P5).
+    pick_volume: Some(stored_pick_volume),
+    // Moving, deleting or duplicating plants needs a cell overlay over the base file
+    // (`.agents/FOLIAGE_VOLUME_PLAN.md`, V4).
     apply: None,
 };
 
@@ -168,6 +172,74 @@ fn pick_layer((layer, outlines): &Layer<'_>, n: usize, origin: Vec3, direction: 
     });
 }
 
+/// The plants whose middle (halfway up from the base) is inside the volume.
+fn stored_pick_volume(world: &World, object: Entity, volume: &SelectionVolume, limit: usize) -> VolumeHits {
+    let layers = pulsar_scene_model::attachments::enabled_components_of::<StoredFoliageComponent>(world, object);
+    select_in(layers.iter().map(|(_, layer)| *layer), volume, limit)
+}
+
+/// The point a box select takes a plant by.
+fn middle_of(placed: &PlacedInstance, types: &[StoredType]) -> Vec3 {
+    let height = types.get(placed.kind as usize).map_or(0.0, |kind| kind.height);
+    let base = Vec3::new(placed.position[0] as f32, placed.position[1] as f32, placed.position[2] as f32);
+    base + Vec3::Y * (0.5 * height * placed.scale)
+}
+
+/// A cell wholly inside the volume is taken as one range without reading its plants; only the
+/// cells across its edges are tested plant by plant. At most `limit` plants.
+fn select_in<'a>(
+    layers: impl Iterator<Item = &'a StoredFoliageComponent>,
+    volume: &SelectionVolume,
+    limit: usize,
+) -> VolumeHits {
+    let mut ranges: Vec<(u64, u64)> = Vec::new();
+    let (mut taken, mut truncated) = (0usize, false);
+    for (n, layer) in layers.enumerate() {
+        if truncated || layer.cells.is_empty() {
+            continue;
+        }
+        layer.pick_grid().query_volume(volume, &mut |i| {
+            let cell = &layer.cells[i as usize];
+            let edge = layer.cell_edge;
+            let (x, z) = (cell.coord[0] as f32 * edge, cell.coord[1] as f32 * edge);
+            // Every plant's middle is in this box.
+            match volume.relation(Vec3::new(x, cell.min_y, z), Vec3::new(x + edge, cell.top_y, z + edge)) {
+                VolumeRelation::Outside => {}
+                VolumeRelation::Inside => {
+                    let count = (cell.count as usize).min(limit - taken);
+                    ranges.push((handle_of(n, cell.first).0, count as u64));
+                    taken += count;
+                    truncated |= count < cell.count as usize;
+                }
+                VolumeRelation::Partial => {
+                    for index in cell.first..cell.first + cell.count {
+                        let placed = placed_instance(cell, &layer.instances[index as usize], edge);
+                        if !volume.contains(middle_of(&placed, &layer.types)) {
+                            continue;
+                        }
+                        if taken == limit {
+                            truncated = true;
+                            break;
+                        }
+                        let handle = handle_of(n, index).0;
+                        match ranges.last_mut() {
+                            Some((start, len)) if *start + *len == handle => *len += 1,
+                            _ => ranges.push((handle, 1)),
+                        }
+                        taken += 1;
+                    }
+                }
+            }
+            if truncated {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+    }
+    VolumeHits { set: HandleSet::from_ranges(ranges), truncated }
+}
+
 /// The plant behind a handle: its pose in the layer's space and a label.
 fn stored_resolve(world: &World, object: Entity, handle: InstanceHandle) -> Option<InstanceInfo> {
     resolve_in(&layers(world, object), handle)
@@ -187,9 +259,11 @@ fn resolve_in(layers: &[Layer<'_>], handle: InstanceHandle) -> Option<InstanceIn
     let shape = plant_shape(&placed, &layer.types, outlines)?;
     let kind = layer.types.get(placed.kind as usize)?;
     let name = kind.mesh.rsplit(['/', '\\']).next().unwrap_or(&kind.mesh);
+    // The drawer's Rx * Ry * Rz as a `Transform`'s angles (YXZ).
+    let (yaw, pitch, roll) = rotation_of(&placed).to_euler(EulerRot::YXZ);
     Some(InstanceInfo {
         position: placed.position,
-        rotation: [placed.tilt_degrees[0], placed.yaw_degrees, placed.tilt_degrees[1]],
+        rotation: [pitch.to_degrees(), yaw.to_degrees(), roll.to_degrees()],
         scale: [placed.scale; 3],
         bounds: shape.bounds(),
         label: format!("{name} #{index}"),
@@ -342,6 +416,66 @@ mod tests {
         wants[2].publish_outline(Some(tree_outline()));
         world.insert(entity, ImpostorWants(wants.to_vec()));
         assert_eq!(outlines_of(&world, entity, &layer), vec![Some(tree_outline()), None, None, None]);
+    }
+
+    /// A box select over the cells takes what testing every plant one by one takes.
+    #[test]
+    fn a_volume_takes_the_plants_a_pass_over_all_of_them_takes() {
+        let layer = layer(6, 40);
+        let (low, high) = layer.pick_grid().bounds().expect("plants");
+        let size = high - low;
+        // Sides as fractions of the layer's box, and one slanted plane.
+        let boxed = |from: Vec3, to: Vec3, slant: Option<glam::Vec4>| {
+            let (a, b) = (low + size * from, low + size * to);
+            let mut planes = vec![
+                glam::Vec4::new(1.0, 0.0, 0.0, -a.x),
+                glam::Vec4::new(-1.0, 0.0, 0.0, b.x),
+                glam::Vec4::new(0.0, 0.0, 1.0, -a.z),
+                glam::Vec4::new(0.0, 0.0, -1.0, b.z),
+            ];
+            planes.extend(slant);
+            SelectionVolume::new(planes, low)
+        };
+        let middle = (low + high) * 0.5;
+        let slant = glam::Vec4::new(-1.0, 0.0, -1.0, middle.x + middle.z);
+        let volumes = [
+            boxed(Vec3::splat(-0.1), Vec3::splat(1.1), None),
+            boxed(Vec3::splat(0.2), Vec3::splat(0.65), None),
+            boxed(Vec3::splat(0.1), Vec3::splat(0.9), Some(slant)),
+            boxed(Vec3::splat(2.0), Vec3::splat(3.0), None),
+        ];
+        for volume in &volumes {
+            let expected: Vec<u64> = (0..layer.instances.len() as u32)
+                .filter(|&index| {
+                    let at = layer.cells.partition_point(|c| c.first <= index) - 1;
+                    let placed = placed_instance(&layer.cells[at], &layer.instances[index as usize], layer.cell_edge);
+                    volume.contains(middle_of(&placed, &layer.types))
+                })
+                .map(|index| handle_of(0, index).0)
+                .collect();
+            let hits = select_in(std::iter::once(&layer), volume, usize::MAX);
+            assert_eq!(hits.set.iter().map(|h| h.0).collect::<Vec<_>>(), expected);
+            assert!(!hits.truncated);
+        }
+        let all = select_in(std::iter::once(&layer), &volumes[0], usize::MAX).set.len();
+        assert_eq!(all, layer.instances.len() as u64);
+    }
+
+    /// The limit holds through whole cells and single plants, and is only reported when it cut.
+    #[test]
+    fn a_volume_stops_at_its_limit_and_says_so() {
+        let layer = layer(4, 40);
+        let everywhere = SelectionVolume::new(Vec::new(), Vec3::ZERO);
+        let all = layer.instances.len();
+        for (limit, expected, truncated) in [(0, 0, true), (95, 95, true), (all, all, false), (all + 1, all, false)] {
+            let hits = select_in(std::iter::once(&layer), &everywhere, limit);
+            assert_eq!((hits.set.len(), hits.truncated), (expected as u64, truncated), "limit {limit}");
+        }
+        // Across cells that are only partly inside.
+        let (low, high) = layer.pick_grid().bounds().expect("plants");
+        let half = SelectionVolume::new(vec![glam::Vec4::new(-1.0, 0.0, 0.0, low.x + (high.x - low.x) * 0.1)], low);
+        let hits = select_in(std::iter::once(&layer), &half, 7);
+        assert_eq!((hits.set.len(), hits.truncated), (7, true));
     }
 
     /// What one click costs on a layer the size of the bench's trees layer (10,609 cells, 3.99 M plants,
