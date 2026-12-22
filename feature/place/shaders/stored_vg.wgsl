@@ -12,7 +12,7 @@
 //!use helio_foliage_clade
 
 // Stored foliage near the camera as virtual-geometry instances
-// (`helio_mesh_api::VgRun::FOLIAGE`). Reads the plants the cull listed with
+// (`helio_mesh_api::VgPublished`). Reads the plants the cull listed with
 // CLASS_NEAR (`stored_cull.wgsl`: only layers that asked for virtual geometry
 // and types whose asset is resident are listed near) and writes, for the
 // meshes' virtual-geometry run, `VgInstance` rows and one object row a
@@ -323,7 +323,7 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
     // Plants inside the switch's dissolve band are also the impostor's: the
     // geometry keeps its share of each pixel (`VG_INST_IMPOSTOR`, tested
     // against the object row's bounds, the sphere the impostor dithers by).
-    var flags = VG_INST_ENABLED | (sections << VG_INST_SECTION_SHIFT);
+    var flags = VG_INST_ENABLED | VG_INST_PUBLISHED | (sections << VG_INST_SECTION_SHIFT);
     if (class_bits & CLASS_FAR) != 0u {
         flags = flags | VG_INST_IMPOSTOR;
     }
@@ -393,7 +393,7 @@ fn cs_compose(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invoca
     let plant = stored_model(record, position);
     let scale = stored_scale(record);
     let sphere = stored_sphere(position, scale, info.radius, info.height);
-    var flags = VG_INST_ENABLED | VG_INST_COMPOSED;
+    var flags = VG_INST_ENABLED | VG_INST_PUBLISHED | VG_INST_COMPOSED;
     if (class_bits & CLASS_FAR) != 0u {
         flags = flags | VG_INST_IMPOSTOR;
     }

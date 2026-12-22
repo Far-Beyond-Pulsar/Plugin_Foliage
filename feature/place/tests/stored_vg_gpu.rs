@@ -9,7 +9,7 @@ use helio_foliage_api::{
     LAYER_VIRTUAL_GEOMETRY, STORED_NEAR_LIST_COUNT_WORD, STORED_NEAR_LIST_HEADER_WORDS, VISIBLE_CAPACITY,
 };
 use helio_mesh_api::{
-    crown_sky_plane, owned_geometry_key, pack_crown_sky, GpuVgInstance, OwnedComposedRow, OwnedGeometryRow, OwnedPlacement, StaticObjectRow, INST_COMPOSED, INST_ENABLED, INST_IMPOSTOR,
+    crown_sky_plane, owned_geometry_key, pack_crown_sky, GpuVgInstance, OwnedComposedRow, OwnedGeometryRow, OwnedPlacement, StaticObjectRow, INST_COMPOSED, INST_ENABLED, INST_IMPOSTOR, INST_PUBLISHED,
     INST_SECTION_SHIFT, OWNED_GEOMETRY_NOT_READY,
 };
 use helio_pass_foliage_place::{
@@ -391,7 +391,8 @@ fn run(device: &wgpu::Device, queue: &wgpu::Queue, setup: &Setup) -> Outcome {
     Rig::new(device, queue, setup).frame(4)
 }
 
-const ENABLED: u32 = INST_ENABLED;
+/// Every row is live and indexes the owner's own object rows.
+const ENABLED: u32 = INST_ENABLED | INST_PUBLISHED;
 const IMPOSTOR: u32 = INST_IMPOSTOR;
 const SECTIONS_SHIFT: u32 = INST_SECTION_SHIFT;
 const W_CULLED: u32 = StoredVgBuffers::W_CULLED;
@@ -546,7 +547,7 @@ fn a_composed_type_writes_an_instance_a_placement_with_its_part_and_rank_words()
     assert_eq!(written.len(), 4);
     let mut seen = Vec::new();
     for instance in written {
-        assert_ne!(instance.flags & INST_COMPOSED, 0);
+        assert_eq!(instance.flags & (ENABLED | INST_COMPOSED), ENABLED | INST_COMPOSED);
         assert_eq!(instance.flags >> SECTIONS_SHIFT & 0xff, 2);
         let placement = COMPOSED_PLACEMENTS.iter().position(|p| p.0 == instance.asset_slot).expect("a prototype's slot");
         let (_, t, parts_base, rank_base) = COMPOSED_PLACEMENTS[placement];
