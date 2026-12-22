@@ -49,6 +49,7 @@ fn face(projection: Mat4) -> LightMatrix {
 }
 
 struct Scene {
+    pools: StoredShadowPools,
     source: std::sync::Arc<StoredShadowSource>,
     matrices: wgpu::Buffer,
     dirty: wgpu::Buffer,
@@ -90,12 +91,14 @@ fn scene(device: &wgpu::Device, origin_shift: f64, dirty: [u32; 2]) -> Scene {
         types: upload(device, "types", &types),
         type_handles: upload(device, "type handles", &handles([0u32, 2])),
         layer_rows: upload(device, "layer rows", &[1u32, LAYER_ROW, 0, 0]),
+        layer_rows_generation: 1,
         type_atlas: upload(device, "type atlas", &[StoredTypeAtlas { key: TREE_KEY }, StoredTypeAtlas::default()]),
         ready: upload(device, "ready", &ready),
     };
     let source = StoredShadowSource::new(1 << 20);
-    source.set_pools(Some(pools));
+    source.set_pools(Some(pools.clone()));
     Scene {
+        pools,
         source,
         matrices: upload(device, "shadow matrices", &[sun_face(), spot_face()]),
         dirty: upload(device, "face dirty", &dirty),
@@ -247,6 +250,21 @@ fn a_second_face_reuses_the_buffers_and_lists_its_own_plants() {
     let second = list(&device, &queue, &scene, [0.0; 4], &jobs, 1).expect("lists");
     assert_eq!(first.draw[1], 2);
     assert_eq!(second.draw[1], 0, "the first face's draw is not left over");
+}
+
+/// Hiding one of several layers rewrites the list in place: the cached shadows are built again.
+#[test]
+fn a_changed_layer_list_moves_the_revision() {
+    let Some((device, _queue)) = software_device() else {
+        eprintln!("skipped: no software adapter");
+        return;
+    };
+    let scene = scene(&device, 0.0, [0; 2]);
+    let held = scene.source.revision();
+    scene.source.set_pools(Some(scene.pools.clone()));
+    assert_eq!(scene.source.revision(), held, "nothing changed");
+    scene.source.set_pools(Some(StoredShadowPools { layer_rows_generation: 2, ..scene.pools.clone() }));
+    assert_ne!(scene.source.revision(), held);
 }
 
 #[test]

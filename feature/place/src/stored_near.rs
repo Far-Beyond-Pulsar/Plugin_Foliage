@@ -586,6 +586,7 @@ impl RenderPass for StoredNearPass {
         }
         self.draw_count = sections.len() as u32;
         self.active = self.draw_count != 0
+            && crate::stored_pass::lists_layers(ctx.scene_buffers)
             && [
                 STORED_INSTANCES_BUFFER,
                 STORED_CELLS_BUFFER,
