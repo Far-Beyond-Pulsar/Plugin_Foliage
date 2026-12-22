@@ -17,7 +17,7 @@ mod common;
 use common::{read, software_device, upload};
 use helio_foliage_api::{
     PlacedInstance, StoredCounters, StoredFoliage, StoredType, StoredTypeGeometry, StoredTypeGpu, StoredVisible,
-    CLASS_FAR, CLASS_NEAR, LAYER_VIRTUAL_GEOMETRY, STORED_NEAR_LIST_COUNT_WORD,
+    CLASS_FAR, CLASS_NEAR, LAYER_KEEP_CLASSIC, LAYER_VIRTUAL_GEOMETRY, STORED_NEAR_LIST_COUNT_WORD,
     STORED_NEAR_LIST_HEADER_WORDS, STORED_NEAR_LIST_OVERFLOW_WORD,
 };
 use helio_mesh_api::{owned_geometry_key, OwnedComposedRow, OwnedGeometryRow, OWNED_GEOMETRY_NOT_READY};
@@ -331,6 +331,26 @@ fn a_layer_with_the_flag_lists_a_type_without_a_resident_clade_far_and_never_as_
     let out = cull(&device, &queue, &Setup { resident: [false, false], ..setup });
     assert!(out.classes.iter().all(|&(_, class)| class == CLASS_FAR), "{:?}", out.classes);
     assert_eq!((out.counters.near, out.near.len()), (0, 0));
+}
+
+#[test]
+fn a_layer_switching_to_clades_draws_as_before_until_they_are_resident() {
+    let Some((device, queue)) = software_device() else {
+        eprintln!("skipped: no software adapter");
+        return;
+    };
+    // No Clade is resident and the run's pipelines compile: a layer switched from the classic drawer
+    // (`LAYER_KEEP_CLASSIC`) keeps listing its plants near for that drawer, as a layer without the flag.
+    let setup = Setup {
+        flags: LAYER_VIRTUAL_GEOMETRY | LAYER_KEEP_CLASSIC,
+        resident: [false, false],
+        vg_compiling: true,
+        ..Setup::default()
+    };
+    let out = cull(&device, &queue, &setup);
+    assert!(out.classes.iter().all(|&(_, class)| class == CLASS_NEAR), "{:?}", out.classes);
+    assert_eq!((out.counters.near, out.counters.far), (4, 0));
+    assert_eq!(out.near, vec![0, 1, 2, 3]);
 }
 
 #[test]

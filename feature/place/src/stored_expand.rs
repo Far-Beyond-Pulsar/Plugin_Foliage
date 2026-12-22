@@ -848,7 +848,9 @@ impl RenderPass for StoredExpandPass {
             IMPOSTOR_READY.name(),
         ]
         .iter()
-        .all(|name| ctx.scene_buffers.get(key(name)).is_some());
+        .all(|name| ctx.scene_buffers.get(key(name)).is_some())
+            // No layer to draw: the cull lists nothing, so its last list is not read again.
+            && crate::stored_pass::lists_layers(ctx.scene_buffers);
         // The sun shadows' casters read the same pools: they are listed when the shadow drawer asks.
         let pools = if self.active {
             crate::stored_shadow::StoredShadowPools::of(ctx.scene_buffers)

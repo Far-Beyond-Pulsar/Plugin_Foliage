@@ -140,3 +140,5 @@ struct StoredTypeGeometry {
 
 // `helio_foliage_api::LAYER_VIRTUAL_GEOMETRY`: a bit of a layer's flags.
 const LAYER_VIRTUAL_GEOMETRY: u32 = 1u;
+// `helio_foliage_api::LAYER_KEEP_CLASSIC`: a bit of a layer's flags.
+const LAYER_KEEP_CLASSIC: u32 = 2u;

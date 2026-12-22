@@ -265,6 +265,10 @@ pub const STORED_LAYER_FLAG_HANDLES: &str = "foliage_stored_layer_flags::handles
 /// draw as impostors at every distance, no geometry is asked of the meshes' host for its types,
 /// and nothing of it enters the virtual-geometry run.
 pub const LAYER_VIRTUAL_GEOMETRY: u32 = 1;
+/// A bit of the layer's flags, beside [`LAYER_VIRTUAL_GEOMETRY`]: the layer was switched to virtual
+/// geometry while it drew its near plants with the classic drawer, and goes on doing so until the
+/// Clades of its types are resident. The foliage host sets and clears it.
+pub const LAYER_KEEP_CLASSIC: u32 = 2;
 
 /// The key of the geometry of each type of a layer (`helio_mesh_api::owned_geometry_key` of its
 /// mesh and materials), indexed like the type table. 16 bytes; content-interned with the file,
