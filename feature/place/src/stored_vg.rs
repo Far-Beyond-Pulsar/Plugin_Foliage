@@ -33,7 +33,10 @@
 //! it is published; else one lane a listed plant), then the placements of the plants drawn as
 //! placements, then the rows that pass. The instance, object and job buffers grow from the totals
 //! the GPU counted (read back a frame or two later); a frame that asks for more than they hold
-//! draws what fits and counts the rest ([`VG_W_OVERFLOW`]).
+//! draws what fits and counts the rest ([`VG_W_OVERFLOW`]). A composed plant there is no job for
+//! draws as its proxy. The buffers never grow past what the device can bind ([`row_limits`]); where
+//! the object rows would, the cull's Clade budget is lowered ([`crate::CladeRowBudget`]), so the
+//! nearest plants keep their Clade and the rest are listed far, and the pass reports it.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -90,8 +93,8 @@ const VG_W_CUT: u32 = 17;
 /// Words of the work buffer.
 pub const WORK_WORDS: u32 = 20;
 /// Words read back to grow the buffers, from [`VG_W_INSTANCES`]: instances, object rows, overflow,
-/// plants written, jobs.
-const READBACK_WORDS: u32 = VG_W_JOBS - VG_W_INSTANCES + 1;
+/// plants written, jobs, up to the placements cut.
+const READBACK_WORDS: u32 = VG_W_CUT - VG_W_INSTANCES + 1;
 const JOB_BYTES: u64 = 8;
 /// The fewest instances, object rows and composed plants (jobs) the buffers hold.
 pub const MIN_INSTANCES: u32 = 1024;
@@ -513,6 +516,20 @@ fn grown(held: u32, asked: u32, min: u32) -> u32 {
     }
 }
 
+/// The most rows of each buffer a device binds: instances, object rows and jobs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowLimits {
+    pub instances: u32,
+    pub objects: u32,
+    pub jobs: u32,
+}
+
+/// The [`RowLimits`] of a device with these buffer and storage binding limits, in bytes.
+pub fn row_limits(max_binding: u64, max_buffer: u64) -> RowLimits {
+    let most = |bytes: u64| u32::try_from(max_binding.min(max_buffer) / bytes).unwrap_or(u32::MAX);
+    RowLimits { instances: most(INSTANCE_BYTES), objects: most(OBJECT_ROW_BYTES), jobs: most(JOB_BYTES) }
+}
+
 /// The depth pyramid's mips for a view `width` by `height` (as the stored cull counts them).
 fn hiz_mips(width: u32, height: u32) -> u32 {
     (u32::BITS - width.max(height).max(1).leading_zeros()).max(1)
@@ -556,6 +573,12 @@ pub struct StoredVgPass {
     /// Whether placements are tested against the last frame's depth before their rows are written, read
     /// every frame (`foliage.clade_placement_depth_cull`). Off: the run's own two-pass depth test decides.
     live: crate::StoredLive,
+    /// What the device binds at most; the buffers never grow past it.
+    limits: RowLimits,
+    /// The cull's Clade budget, lowered while the rows asked for pass `limits`.
+    rows: crate::CladeRowBudget,
+    /// Placements past [`MAX_PLACEMENTS_PER_PLANT`] of their plant, as last read back.
+    cut: u32,
 }
 
 impl StoredVgPass {
@@ -584,7 +607,19 @@ impl StoredVgPass {
             last_instances: 0,
             last_origin: None,
             live: crate::StoredLive::default(),
+            limits: {
+                let limits = device.limits();
+                row_limits(limits.max_storage_buffer_binding_size, limits.max_buffer_size)
+            },
+            rows: crate::CladeRowBudget::default(),
+            cut: 0,
         }
+    }
+
+    /// The budget shared with the cull ([`crate::StoredCullPass::with_row_budget`]).
+    pub fn with_row_budget(mut self, rows: crate::CladeRowBudget) -> Self {
+        self.rows = rows;
+        self
     }
 
     /// Reads from `live` whether a composed plant's placements are tested against the last frame's depth
@@ -627,17 +662,20 @@ impl StoredVgPass {
                     let i = i as usize * 4;
                     u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]])
                 };
-                [word(0), word(VG_W_OBJECTS - VG_W_INSTANCES), word(VG_W_JOBS - VG_W_INSTANCES)]
+                [word(0), word(VG_W_OBJECTS - VG_W_INSTANCES), word(VG_W_JOBS - VG_W_INSTANCES), word(VG_W_CUT - VG_W_INSTANCES)]
             })
-            .unwrap_or([0; 3])
+            .unwrap_or([0; 4])
         };
         buffer.unmap();
         self.readback = None;
-        let [asked, rows, jobs] = totals;
+        let [asked, rows, jobs, cut] = totals;
+        self.cut = cut;
+        self.rows.follow_rows(rows, self.limits.objects);
         self.last_instances = asked.min(self.buffers.instance_capacity);
         let held = (self.buffers.instance_capacity, self.buffers.object_capacity, self.buffers.job_capacity);
         let (instances, objects) = grown_capacities((held.0, held.1), asked, rows);
-        let job_capacity = grown(held.2, jobs, MIN_JOBS);
+        let job_capacity = grown(held.2, jobs, MIN_JOBS).min(self.limits.jobs);
+        let (instances, objects) = (instances.min(self.limits.instances), objects.min(self.limits.objects));
         if (instances, objects, job_capacity) != held {
             // The new buffers are zero: no row, a count of zero, nothing to trim.
             helio_core::cpu_scope!("StoredFoliageVg: grow buffers");
@@ -666,6 +704,14 @@ impl RenderPass for StoredVgPass {
         self.gate.set(false);
         // The next frame recorded is not the one after the last: its pyramid is not tested.
         self.last_origin = None;
+    }
+
+    fn diagnostics(&self) -> Option<String> {
+        (self.wanted && self.cut > 0).then(|| {
+            "WARNING: A plant has more parts than one plant may place. Its remaining parts are not drawn: make it from \
+             fewer, larger parts."
+                .to_string()
+        })
     }
 
     fn scene_buffers(&self) -> &'static [&'static str] {
@@ -908,6 +954,18 @@ mod tests {
         assert_eq!(grown_capacities((4096, 16384), 10, 10), (4096, 16384));
         assert_eq!(grown(MIN_JOBS, 5000, MIN_JOBS), 8192);
         assert_eq!(grown(MIN_JOBS, u32::MAX, MIN_JOBS), u32::MAX, "a count past the last power of two does not wrap");
+    }
+
+    /// The buffers stop at the device's binding limit, however much is asked for.
+    #[test]
+    fn the_rows_stop_at_what_the_device_binds() {
+        let limits = row_limits(128 << 20, 256 << 20);
+        assert_eq!(limits.objects, ((128u64 << 20) / OBJECT_ROW_BYTES) as u32);
+        assert!(u64::from(limits.objects) * OBJECT_ROW_BYTES <= 128 << 20);
+        let (_, objects) = grown_capacities((MIN_INSTANCES, MIN_OBJECTS), 0, limits.objects + 1);
+        assert!(objects > limits.objects, "the power of two alone passes the limit");
+        assert_eq!(row_limits(u64::MAX, u64::MAX).objects, u32::MAX);
+        const { assert!(VG_W_INSTANCES + READBACK_WORDS <= WORK_WORDS) };
     }
 
     #[test]
