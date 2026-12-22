@@ -653,7 +653,9 @@ impl RenderPass for StoredVgPass {
     /// A member only while some layer asked for virtual geometry: the layers' flags column holds a
     /// non-zero word. The run's passes follow through the gate (the graph asks this pass before them).
     fn is_member(&mut self, scene: &mut helio_core::SceneContent<'_>) -> bool {
-        self.wanted = scene.holds_rows(STORED_LAYER_FLAGS);
+        // Every layer hidden: the run leaves the graph until one shows again.
+        self.wanted = scene.holds_rows(STORED_LAYER_FLAGS)
+            && scene.scene_buffers().is_some_and(crate::stored_pass::lists_layers);
         self.gate.set(self.wanted);
         self.wanted
     }
@@ -755,6 +757,8 @@ impl RenderPass for StoredVgPass {
             pool(OWNED_GEOMETRY.name()),
             pool(OWNED_GEOMETRY_SECTIONS.name()),
         );
+        // No layer to draw: the cull's list is not current, so nothing is expanded from it.
+        let visible_listed = crate::stored_pass::lists_layers(ctx.scene_buffers);
         let (
             Some(visible),
             Some(counters),
@@ -767,7 +771,7 @@ impl RenderPass for StoredVgPass {
             Some(layer_flag_handles),
             Some(owned_geometry),
             Some(sections),
-        ) = inputs
+        ) = (if visible_listed { inputs } else { Default::default() })
         else {
             // Nothing to expand from: the run still reads this frame's rows, so they are emptied,
             // and the count with them (no row, nothing for the next frame to trim).

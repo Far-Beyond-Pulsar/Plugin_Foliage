@@ -110,6 +110,12 @@ impl StoredListRevision {
 /// from the next list on, so the second is the first that is right.
 const SETTLE: u32 = 2;
 
+/// Whether the owner lists any stored layer to draw. It publishes no list while there is none, or
+/// every one of them is hidden.
+pub fn lists_layers(buffers: &helio_core::SceneBufferProjection) -> bool {
+    buffers.get(helio_core::BufferKey::of(STORED_LAYER_ROWS.name())).is_some()
+}
+
 /// Whether the content of the named pools changed: a signature of their allocations and contents.
 pub(crate) fn pools_signature(buffers: &helio_core::SceneBufferProjection, names: &[&'static str]) -> u64 {
     names.iter().fold(0u64, |sum, name| {

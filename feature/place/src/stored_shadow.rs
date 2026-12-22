@@ -179,6 +179,9 @@ pub struct StoredShadowPools {
     pub types: wgpu::Buffer,
     pub type_handles: wgpu::Buffer,
     pub layer_rows: wgpu::Buffer,
+    /// The list's content: it is rewritten in the same buffer when the shown layers change, and the
+    /// cached shadows must be built again then.
+    pub layer_rows_generation: u64,
     pub type_atlas: wgpu::Buffer,
     pub ready: wgpu::Buffer,
 }
@@ -196,6 +199,7 @@ impl StoredShadowPools {
             types: pool(STORED_TYPES_BUFFER)?,
             type_handles: pool(STORED_TYPES_HANDLES)?,
             layer_rows: pool(STORED_LAYER_ROWS.name())?,
+            layer_rows_generation: buffers.get(helio_core::BufferKey::of(STORED_LAYER_ROWS.name()))?.content_generation,
             type_atlas: pool(STORED_TYPE_ATLAS.name())?,
             ready: pool(IMPOSTOR_READY.name())?,
         })

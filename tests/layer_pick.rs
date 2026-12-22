@@ -4,7 +4,7 @@
 // The plugin as a game links it: its root, with every registration.
 use foliage_plugin as _;
 
-use engine_backend::scene::{SceneWorldExt, SpawnObject, Transform, TransformValue};
+use engine_backend::scene::{Parent, SceneWorldExt, SpawnObject, Transform, TransformValue, Visibility};
 use engine_backend::subsystems::render::helio_renderer::SceneInteraction;
 use foliage_component::StoredFoliageComponent;
 use glam::{DVec3, Vec3};
@@ -92,4 +92,23 @@ fn a_click_selects_the_plant_under_it_and_describes_it() {
     assert_eq!(interaction.pick_sub_object(&world, DVec3::ZERO, Vec3::new(52.0, 3.0, -148.5), "forest"), None);
     let summary = sub_object_summary(&world, owner).expect("a layer's plants");
     assert_eq!((summary.noun, summary.total), ("plants", 32));
+}
+
+/// Hidden plants are not drawn, so a click does not find them: the object hidden, or a parent of it.
+#[test]
+fn a_hidden_layer_is_not_picked() {
+    let mut world = World::new();
+    let owner = spawn_layer(&mut world, "forest", [-256.0, -5.0, -200.0]);
+    let group = world.spawn_object(SpawnObject::new("group").with_id("group")).unwrap();
+    world.insert(owner, Parent(group));
+    let interaction = SceneInteraction::default();
+    let picked = |world: &World| interaction.pick(world, DVec3::ZERO, -Vec3::Z);
+    assert_eq!(picked(&world), Some("forest".into()));
+    for hidden in [owner, group] {
+        world.insert(hidden, Visibility { visible: false, locked: false });
+        assert_eq!(picked(&world), None);
+        assert_eq!(interaction.pick_sub_object(&world, DVec3::ZERO, -Vec3::Z, "forest"), None);
+        world.insert(hidden, Visibility::default());
+        assert_eq!(picked(&world), Some("forest".into()));
+    }
 }

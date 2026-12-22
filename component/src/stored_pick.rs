@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::{Arc, OnceLock};
 
+use crate::stored::is_shown;
 use crate::StoredFoliageComponent;
 
 /// The cell table of one loaded layer: coordinate to index, and the layer's box.
@@ -227,6 +228,10 @@ impl StoredFoliageComponent {
 /// The box around the object's enabled stored layers, in its local space
 /// (`ContentGeometryRegistration::local_bounds`).
 pub fn stored_local_bounds(world: &World, object: Entity) -> Option<(Vec3, Vec3)> {
+    // Hidden plants are not drawn, so they are not picked (without a shape the hit is never asked).
+    if !is_shown(world, object) {
+        return None;
+    }
     let layers = pulsar_scene_model::attachments::enabled_components_of::<StoredFoliageComponent>(world, object);
     let mut union: Option<(Vec3, Vec3)> = None;
     for (_, layer) in layers {
