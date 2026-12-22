@@ -499,13 +499,14 @@ mod tests {
 
     #[test]
     fn a_layer_with_too_many_cells_gets_larger_cells() {
-        let placed: Vec<PlacedInstance> = (0..9000)
+        const COUNT: usize = MAX_CELLS_PER_LAYER as usize + 1000;
+        let placed: Vec<PlacedInstance> = (0..COUNT)
             .map(|i| PlacedInstance { kind: 0, position: [i as f64 * 1.5, 1.0, 0.5], yaw_degrees: 0.0, tilt_degrees: [0.0; 2], scale: 1.0, variant: 0 })
             .collect();
         let types = vec![StoredType { mesh: "a.mesh".into(), materials: String::new(), radius: 1.0, height: 2.0 }];
         let layer = build_fitting(1.0, types, &placed);
         assert!(layer.cells.len() as u32 <= MAX_CELLS_PER_LAYER && layer.cell_edge > 1.0);
-        assert_eq!(layer.instances.len(), 9000, "no plant lost");
+        assert_eq!(layer.instances.len(), COUNT, "no plant lost");
     }
 
     #[test]

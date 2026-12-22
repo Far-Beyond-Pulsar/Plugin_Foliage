@@ -4,18 +4,36 @@
 //! A stored plant has no entity, so the scene's virtual-geometry instances never hold it. This pass
 //! reads the plants [`crate::StoredCullPass`] listed with the near class, looks up each type's
 //! geometry in the meshes' rows (`helio_mesh_api::OWNED_GEOMETRY`: the asset's slot, its sections'
-//! object row templates), and writes per plant a [`helio_mesh_api::GpuVgInstance`] and an object row
-//! a section, placed where the plant stands. The run culls, rasterises and shades them like any
+//! object row templates), and writes [`helio_mesh_api::GpuVgInstance`] rows and an object row a
+//! section, placed where the plant stands. The run culls, rasterises and shades them like any
 //! instances, against the depth the drawers before it left. `shaders/stored_vg.wgsl` has the stages.
+//!
+//! A plant of a composed type (`helio_mesh_api::OWNED_COMPOSED`, a Clade) is drawn plant first:
+//!
+//! * as **one instance of its proxy** while it is small on screen: narrower than the size its cook
+//!   chose and with the proxy's error under [`PROXY_MAX_ERROR_PIXELS`] of a pixel. A type with no
+//!   proxy, or whose proxy is not resident or has no known error, is never drawn this way;
+//! * else as **its placements**, each tested before a row is reserved for it: against the view and
+//!   against [`PLACEMENT_FLOOR_PIXELS`], and, only with `foliage.clade_placement_depth_cull`, against
+//!   the last frame's depth pyramid (`helio_frame_api::depth::HIZ`). That depth test has no second
+//!   chance, so it is off by default: the run's own cull tests every instance against depth in two
+//!   passes (the last frame's, then this frame's), and nothing that shows is a frame late. A
+//!   placement whose bounds are not known is always written.
+//!
+//! The rows are packed and counted: the count is published under the run's
+//! `VgRun::instance_count` key, and every row past it is zero, kept so by a trim of the rows
+//! between this frame's count and the last one's (never a clear of the buffer).
 //!
 //! Virtual geometry is opt-in per layer (`StoredFoliageComponent::virtual_geometry`): the cull lists a
 //! plant near only for a layer that asked and a type whose asset is resident. This pass is a graph
 //! member, and the run's gate open, only while some layer's flag is set (`holds_rows` of the flags'
 //! column: every word zero is dead rows), so with no layer asking nothing of it is scheduled.
 //!
-//! Cost follows the plants the cull listed near, never the file. The instance and object buffers
-//! grow from the totals the GPU counted (read back a frame or two later); a frame that asks for
-//! more than they hold draws the plants that fit and counts the rest ([`VG_W_OVERFLOW`]).
+//! Cost follows the near plants (the cull's near list, `helio_foliage_api::STORED_NEAR_LIST`, when
+//! it is published; else one lane a listed plant), then the placements of the plants drawn as
+//! placements, then the rows that pass. The instance, object and job buffers grow from the totals
+//! the GPU counted (read back a frame or two later); a frame that asks for more than they hold
+//! draws what fits and counts the rest ([`VG_W_OVERFLOW`]).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -25,7 +43,8 @@ use helio_core::graph::ResourceBuilder;
 use helio_core::{PassContext, PrepareContext, RenderPass, ResourceKey, Result as HelioResult};
 use helio_foliage_api::{
     StoredCell, StoredCounters, StoredVisible, STORED_CELLS_BUFFER, STORED_COUNTERS, STORED_INSTANCES_BUFFER,
-    STORED_LAYER_FLAGS, STORED_LAYER_FLAG_HANDLES, STORED_TYPES_BUFFER, STORED_TYPES_HANDLES, STORED_TYPE_GEOMETRY_BUFFER, STORED_VISIBLE,
+    STORED_LAYER_FLAGS, STORED_LAYER_FLAG_HANDLES, STORED_NEAR_LIST, STORED_NEAR_LIST_HEADER_WORDS, STORED_TYPES_BUFFER,
+    STORED_TYPES_HANDLES, STORED_TYPE_GEOMETRY_BUFFER, STORED_VISIBLE,
 };
 use helio_mesh_api::{
     GpuVgInstance, OwnedComposedRow, OwnedPlacement, StaticObjectRow, VgRun, VgRunGate, OWNED_COMPOSED, OWNED_COMPOSED_PARTS,
@@ -33,15 +52,18 @@ use helio_mesh_api::{
 };
 
 /// The snippets `stored_vg.wgsl` is compiled with.
-pub const STORED_VG_SNIPPETS: [helio_core::shader::ShaderSnippet; 8] = [
+pub const STORED_VG_SNIPPETS: [helio_core::shader::ShaderSnippet; 11] = [
     helio_foliage_api::STORED_SNIPPET,
     helio_foliage_api::STORED_VISIBLE_SNIPPET,
     helio_foliage_api::STORED_GEOMETRY_SNIPPET,
+    helio_foliage_api::VISIBILITY_SNIPPET,
     helio_mesh_api::OWNED_GEOMETRY_SNIPPET,
     helio_mesh_api::IMPOSTOR_READY_SNIPPET,
     helio_mesh_api::OBJECT_ROW_SNIPPET,
     helio_mesh_api::VG_FORMAT_SNIPPET,
     helio_mesh_api::OWNED_COMPOSED_SNIPPET,
+    helio_mesh_api::CROWN_SKY_SNIPPET,
+    crate::clade_budget::CLADE_FORM_SNIPPET,
 ];
 
 /// The shader as given to the shader loader.
@@ -52,47 +74,87 @@ const WORKGROUP: u32 = 64;
 pub const VG_W_INSTANCES: u32 = 4;
 /// Word counting the object rows asked for (`VG_W_OBJECTS`).
 pub const VG_W_OBJECTS: u32 = 5;
-/// Word counting the plants dropped for want of rows (`W_OVERFLOW` of the shader).
+/// Word counting the plants and placements dropped for want of rows (`W_OVERFLOW` of the shader).
 pub const VG_W_OVERFLOW: u32 = 6;
-/// Word counting the plants written (`W_LISTED` of the shader).
+/// Word counting the plants written as one instance (`W_LISTED` of the shader).
 pub const VG_W_LISTED: u32 = 7;
 /// Word counting the composed plants queued for the compose stage (`W_JOBS`); the stage's dispatch
 /// follows in three words.
 pub const VG_W_JOBS: u32 = 8;
 const VG_W_COMPOSE_DISPATCH: u32 = 9;
+const VG_W_TRIM_DISPATCH: u32 = 12;
+const VG_W_CULLED: u32 = 15;
+const VG_W_PROXIES: u32 = 16;
+const VG_W_CUT: u32 = 17;
 /// Words of the work buffer.
-pub const WORK_WORDS: u32 = 12;
-/// Composed plants (Clade, `helio_mesh_api::OWNED_COMPOSED`) one frame writes at most; more are
-/// counted as overflow. Each is a near plant of several hundred placements, so the instance and
-/// object capacities bind long before this.
-pub const MAX_COMPOSED_PLANTS: u32 = 4096;
-const JOB_BYTES: u64 = 16;
-/// The fewest instances and object rows the buffers hold.
+pub const WORK_WORDS: u32 = 20;
+/// Words read back to grow the buffers, from [`VG_W_INSTANCES`]: instances, object rows, overflow,
+/// plants written, jobs.
+const READBACK_WORDS: u32 = VG_W_JOBS - VG_W_INSTANCES + 1;
+const JOB_BYTES: u64 = 8;
+/// The fewest instances, object rows and composed plants (jobs) the buffers hold.
 pub const MIN_INSTANCES: u32 = 1024;
 pub const MIN_OBJECTS: u32 = 4096;
+pub const MIN_JOBS: u32 = 1024;
+/// Placements of one plant the compose stage walks at most (`MAX_PLACEMENTS` of the shader, the
+/// bound of its loop: 1024 rounds of 64); a plant with more draws these and the rest are counted
+/// ([`StoredVgBuffers::W_CUT`]). A beech has 743.
+pub const MAX_PLACEMENTS_PER_PLANT: u32 = 65536;
+/// The projected error, in pixels, under which a plant may draw as its proxy: under a pixel, so the
+/// change between a plant's placements and its proxy moves nothing by a pixel.
+pub const PROXY_MAX_ERROR_PIXELS: f32 = 1.0;
+/// The width on screen, in pixels, under which a placement is not written: a whole prototype (a
+/// branch with its leaves) narrower than a pixel. 0 would write every placement.
+pub const PLACEMENT_FLOOR_PIXELS: f32 = 1.0;
+/// How far, in pixels, a placement's parts may reach past its sphere, allowed for in the frustum
+/// and depth tests: the part rules enlarge a surviving part to about their target size
+/// (`helio_vg_format` `vg_composed_growth_px`: 2 pixels for a leaf and 6 for a needle under the
+/// default tuning), about its own centre, so by less than that past the sphere.
+pub const PLACEMENT_GROWTH_PIXELS: f32 = 8.0;
+/// Words of the run's count buffer (`helio_vg_format::INSTANCE_COUNT_WORDS`; word 0 the rows
+/// written, the rest this pass's: where the next trim starts and where this frame's ended).
+const RUN_COUNT_WORDS: u64 = 4;
 
 const OBJECT_ROW_BYTES: u64 = std::mem::size_of::<StaticObjectRow>() as u64;
 const INSTANCE_BYTES: u64 = std::mem::size_of::<GpuVgInstance>() as u64;
 
-/// Mirrors `VgExpandUniforms` (32 bytes).
+/// Mirrors `VgExpandUniforms` (64 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct StoredVgUniforms {
     pub visible_capacity: u32,
     pub instance_capacity: u32,
     pub object_capacity: u32,
-    pub _pad: u32,
+    /// 1: the cull's near list is bound and a lane reads one of its entries; 0: the visible list.
+    pub near_list: u32,
+    /// 1: the bound depth pyramid is the last frame's; 0: no placement is tested against depth.
+    pub hiz_valid: u32,
+    pub screen_height: u32,
+    pub hiz_mip_count: u32,
+    pub job_capacity: u32,
     /// The frame's world origin, xyz (`ctx.world_origin`, [`crate::origin_of`]); w unused.
     pub origin: [f32; 4],
+    /// The view's height in pixels (0: no size is known, so no proxy draws and no placement is
+    /// dropped for its size), [`PROXY_MAX_ERROR_PIXELS`], [`PLACEMENT_FLOOR_PIXELS`],
+    /// [`PLACEMENT_GROWTH_PIXELS`].
+    pub limits: [f32; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<StoredVgUniforms>() == 32);
+const _: () = assert!(std::mem::size_of::<StoredVgUniforms>() == 64);
 
 /// The run's registry keys: where the instances and the object rows are published.
 const fn run_keys() -> (&'static str, &'static str) {
     match VgRun::FOLIAGE.registry_keys() {
         Some((instances, objects, _)) => (instances, objects),
         None => panic!("the foliage run reads published instances"),
+    }
+}
+
+/// Where the run reads the rows written this frame.
+const fn count_key() -> &'static str {
+    match VgRun::FOLIAGE.instance_count {
+        Some(key) => key,
+        None => panic!("the foliage run seeds from a published count"),
     }
 }
 
@@ -129,18 +191,36 @@ pub fn vg_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     entries.extend((12..=14).map(|binding| storage_entry(binding, false)));
     entries.extend((15..=16).map(|binding| storage_entry(binding, true)));
     entries.push(storage_entry(17, false));
+    // The cameras.
+    entries.push(storage_entry(18, true));
+    // The last frame's depth pyramid: texels are loaded, never sampled.
+    entries.push(wgpu::BindGroupLayoutEntry {
+        binding: 19,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    });
+    // The near list, then the run's count.
+    entries.push(storage_entry(20, true));
+    entries.push(storage_entry(21, false));
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Stored Foliage VG BGL"),
         entries: &entries,
     })
 }
 
-/// The two stages' pipelines.
+/// The stages' pipelines.
 pub struct StoredVgStages {
     pub args: wgpu::ComputePipeline,
     pub list: wgpu::ComputePipeline,
     pub compose_args: wgpu::ComputePipeline,
     pub compose: wgpu::ComputePipeline,
+    pub finish: wgpu::ComputePipeline,
+    pub trim: wgpu::ComputePipeline,
 }
 
 /// The stages' pipelines over `bgl`.
@@ -167,6 +247,8 @@ pub fn vg_pipelines(device: &wgpu::Device, bgl: &wgpu::BindGroupLayout) -> Store
         list: pipeline("cs_list"),
         compose_args: pipeline("cs_compose_args"),
         compose: pipeline("cs_compose"),
+        finish: pipeline("cs_finish"),
+        trim: pipeline("cs_trim"),
     }
 }
 
@@ -177,26 +259,63 @@ pub struct StoredVgBuffers {
     pub work: wgpu::Buffer,
     /// The dispatch's copy of `work`'s first words.
     pub dispatch: wgpu::Buffer,
-    /// `GpuVgInstance` rows; a row of zeros is disabled.
+    /// `GpuVgInstance` rows: the first [`Self::count`] written this frame, the rest zero (disabled).
     pub instances: wgpu::Buffer,
     /// `StaticObjectRow` rows, one a section of an instance.
     pub objects: wgpu::Buffer,
-    /// The composed plants listed this frame ([`MAX_COMPOSED_PLANTS`] rows).
+    /// The composed plants listed this frame (`job_capacity` rows).
     pub jobs: wgpu::Buffer,
-    /// The compose stage's dispatch, copied from `work`.
+    /// The compose and trim stages' dispatches, copied from `work`.
     pub compose_dispatch: wgpu::Buffer,
+    pub trim_dispatch: wgpu::Buffer,
+    /// The run's count (`VgRun::instance_count`): word 0 the rows of `instances` written this frame.
+    /// Kept across frames (its second word is where the next frame's trim starts).
+    pub count: wgpu::Buffer,
     /// Bound as the composed plants and placements while the meshes publish none.
     pub composed_stand_in: (wgpu::Buffer, wgpu::Buffer),
+    /// Bound as the near list while the cull publishes none: a header of zeros and one entry.
+    pub near_stand_in: wgpu::Buffer,
+    /// Bound as the depth pyramid while the frame has none (`hiz_valid` is then 0).
+    pub hiz_stand_in: wgpu::TextureView,
     pub instance_capacity: u32,
     pub object_capacity: u32,
+    pub job_capacity: u32,
 }
 
 impl StoredVgBuffers {
+    /// Word of `work` counting the placements not written: outside the view, hidden by the last
+    /// frame's depth, or under the size floor (`W_CULLED` of the shader).
+    pub const W_CULLED: u32 = VG_W_CULLED;
+    /// Word counting the plants drawn as their proxy (`W_PROXIES`).
+    pub const W_PROXIES: u32 = VG_W_PROXIES;
+    /// Word counting the placements past [`MAX_PLACEMENTS_PER_PLANT`] of their plant (`W_CUT`).
+    pub const W_CUT: u32 = VG_W_CUT;
+    /// Word counting the composed plants queued, room or not (`W_JOBS`).
+    pub const W_JOBS: u32 = VG_W_JOBS;
+
     pub fn new(device: &wgpu::Device, instance_capacity: u32, object_capacity: u32) -> Self {
+        Self::with_jobs(device, instance_capacity, object_capacity, MIN_JOBS)
+    }
+
+    /// [`Self::new`] holding `job_capacity` composed plants a frame.
+    pub fn with_jobs(device: &wgpu::Device, instance_capacity: u32, object_capacity: u32, job_capacity: u32) -> Self {
         let buffer = |label: &str, size: u64, usage: wgpu::BufferUsages| {
             device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
         };
         let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
+        let indirect = wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST;
+        let hiz_stand_in = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("Stored Foliage VG HiZ Stand-in"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R32Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
         Self {
             uniforms: buffer(
                 "Stored Foliage VG Uniforms",
@@ -204,25 +323,26 @@ impl StoredVgBuffers {
                 wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             ),
             work: buffer("Stored Foliage VG Work", u64::from(WORK_WORDS) * 4, storage),
-            dispatch: buffer(
-                "Stored Foliage VG Dispatch",
-                16,
-                wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
-            ),
+            dispatch: buffer("Stored Foliage VG Dispatch", 16, indirect),
             instances: buffer("Stored Foliage VG Instances", u64::from(instance_capacity) * INSTANCE_BYTES, storage),
             objects: buffer("Stored Foliage VG Objects", u64::from(object_capacity) * OBJECT_ROW_BYTES, storage),
-            jobs: buffer("Stored Foliage VG Compose Jobs", u64::from(MAX_COMPOSED_PLANTS) * JOB_BYTES, storage),
-            compose_dispatch: buffer(
-                "Stored Foliage VG Compose Dispatch",
-                16,
-                wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
-            ),
+            jobs: buffer("Stored Foliage VG Compose Jobs", u64::from(job_capacity.max(1)) * JOB_BYTES, storage),
+            compose_dispatch: buffer("Stored Foliage VG Compose Dispatch", 16, indirect),
+            trim_dispatch: buffer("Stored Foliage VG Trim Dispatch", 16, indirect),
+            count: buffer("Stored Foliage VG Instance Count", RUN_COUNT_WORDS * 4, storage),
             composed_stand_in: (
                 buffer("Stored Foliage VG Composed Stand-in", std::mem::size_of::<OwnedComposedRow>() as u64, storage),
                 buffer("Stored Foliage VG Placements Stand-in", std::mem::size_of::<OwnedPlacement>() as u64, storage),
             ),
+            near_stand_in: buffer(
+                "Stored Foliage VG Near List Stand-in",
+                (u64::from(STORED_NEAR_LIST_HEADER_WORDS) + 1) * 4,
+                storage,
+            ),
+            hiz_stand_in,
             instance_capacity,
             object_capacity,
+            job_capacity,
         }
     }
 
@@ -232,14 +352,22 @@ impl StoredVgBuffers {
         self.uniforms_in(visible_capacity, [0.0; 4])
     }
 
-    /// [`Self::uniforms_of`] for a frame whose world origin is `origin` ([`crate::origin_of`]).
+    /// [`Self::uniforms_of`] for a frame whose world origin is `origin` ([`crate::origin_of`]). The
+    /// view's height is 0 (no size known), there is no depth pyramid and no near list: a caller
+    /// that has them sets `limits[0]` and `screen_height`, `hiz_valid` and `hiz_mip_count`,
+    /// `near_list`.
     pub fn uniforms_in(&self, visible_capacity: u32, origin: [f32; 4]) -> StoredVgUniforms {
         StoredVgUniforms {
-            origin,
             visible_capacity,
             instance_capacity: self.instance_capacity,
             object_capacity: self.object_capacity,
-            _pad: 0,
+            near_list: 0,
+            hiz_valid: 0,
+            screen_height: 0,
+            hiz_mip_count: 1,
+            job_capacity: self.job_capacity,
+            origin,
+            limits: [0.0, PROXY_MAX_ERROR_PIXELS, PLACEMENT_FLOOR_PIXELS, PLACEMENT_GROWTH_PIXELS],
         }
     }
 
@@ -272,6 +400,13 @@ impl StoredVgBuffers {
                 entry(15, inputs.owned_composed.unwrap_or(&self.composed_stand_in.0)),
                 entry(16, inputs.placements.unwrap_or(&self.composed_stand_in.1)),
                 entry(17, &self.jobs),
+                entry(18, inputs.cameras),
+                wgpu::BindGroupEntry {
+                    binding: 19,
+                    resource: wgpu::BindingResource::TextureView(inputs.hiz.unwrap_or(&self.hiz_stand_in)),
+                },
+                entry(20, inputs.near_list.unwrap_or(&self.near_stand_in)),
+                entry(21, &self.count),
             ],
         })
     }
@@ -297,11 +432,19 @@ pub struct StoredVgInputs<'a> {
     /// The meshes' composed plants and placements (`OWNED_COMPOSED`, `OWNED_PLACEMENTS`), when published.
     pub owned_composed: Option<&'a wgpu::Buffer>,
     pub placements: Option<&'a wgpu::Buffer>,
+    /// The frame's cameras (`array<Camera, 2>`, the prelude's).
+    pub cameras: &'a wgpu::Buffer,
+    /// The last frame's depth pyramid (`helio_frame_api::depth::HIZ`), when the frame has one; the
+    /// uniforms' `hiz_valid` says whether it is tested.
+    pub hiz: Option<&'a wgpu::TextureView>,
+    /// The cull's near list (`helio_foliage_api::STORED_NEAR_LIST`), when published; the uniforms'
+    /// `near_list` says whether it is read.
+    pub near_list: Option<&'a wgpu::Buffer>,
 }
 
-/// Records the stages over a bound group: the instances and the work words cleared first (a row of
-/// zeros is a disabled instance, so a frame that lists fewer leaves none of the last frame's), the
-/// next stage's dispatch copied from `work` between the stages.
+/// Records the stages over a bound group, the next stage's dispatch copied from `work` between
+/// them. Only the work words are cleared: the rows under the count are all written, and the trim
+/// stage zeroes the rows the last frame wrote past it.
 pub fn record_vg(
     encoder: &mut helio_core::CommandRecorder<'_>,
     stages: &StoredVgStages,
@@ -309,7 +452,6 @@ pub fn record_vg(
     buffers: &StoredVgBuffers,
 ) {
     encoder.clear_buffer(&buffers.work, 0, None);
-    encoder.clear_buffer(&buffers.instances, 0, None);
     {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("Stored Foliage VG Args"),
@@ -333,26 +475,46 @@ pub fn record_vg(
         pass.dispatch_workgroups(1, 1, 1);
     }
     encoder.copy_buffer_to_buffer(&buffers.work, u64::from(VG_W_COMPOSE_DISPATCH) * 4, &buffers.compose_dispatch, 0, 12);
+    {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("Stored Foliage VG Compose"),
+            timestamp_writes: None,
+        });
+        pass.set_bind_group(0, group, &[]);
+        pass.set_pipeline(&stages.compose);
+        pass.dispatch_workgroups_indirect(&buffers.compose_dispatch, 0);
+        // The rows written: the count, and the rows of the last frame to zero.
+        pass.set_pipeline(&stages.finish);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+    encoder.copy_buffer_to_buffer(&buffers.work, u64::from(VG_W_TRIM_DISPATCH) * 4, &buffers.trim_dispatch, 0, 12);
     let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-        label: Some("Stored Foliage VG Compose"),
+        label: Some("Stored Foliage VG Trim"),
         timestamp_writes: None,
     });
     pass.set_bind_group(0, group, &[]);
-    pass.set_pipeline(&stages.compose);
-    pass.dispatch_workgroups_indirect(&buffers.compose_dispatch, 0);
+    pass.set_pipeline(&stages.trim);
+    pass.dispatch_workgroups_indirect(&buffers.trim_dispatch, 0);
 }
 
 /// The capacities that hold `asked` instances and `rows` object rows: powers of two, never under
 /// the minimums or what is held.
 pub fn grown_capacities(held: (u32, u32), asked: u32, rows: u32) -> (u32, u32) {
-    let fit = |held: u32, asked: u32, min: u32| {
-        if asked > held {
-            asked.next_power_of_two().max(min)
-        } else {
-            held.max(min)
-        }
-    };
-    (fit(held.0, asked, MIN_INSTANCES), fit(held.1, rows, MIN_OBJECTS))
+    (grown(held.0, asked, MIN_INSTANCES), grown(held.1, rows, MIN_OBJECTS))
+}
+
+/// The capacity that holds `asked` rows: a power of two, never under `min` or what is held.
+fn grown(held: u32, asked: u32, min: u32) -> u32 {
+    if asked > held {
+        asked.checked_next_power_of_two().unwrap_or(u32::MAX).max(min)
+    } else {
+        held.max(min)
+    }
+}
+
+/// The depth pyramid's mips for a view `width` by `height` (as the stored cull counts them).
+fn hiz_mips(width: u32, height: u32) -> u32 {
+    (u32::BITS - width.max(height).max(1).leading_zeros()).max(1)
 }
 
 fn key(name: &'static str) -> helio_core::BufferKey {
@@ -361,23 +523,38 @@ fn key(name: &'static str) -> helio_core::BufferKey {
 
 type Readback = (helio_core::gpu_cache::PooledBuffer, Arc<AtomicBool>, bool);
 
+/// What a bind group was built over: rebuilt when any of it is replaced.
+struct Bound {
+    buffers: Vec<wgpu::Buffer>,
+    composed: bool,
+    near_list: bool,
+    hiz: Option<wgpu::TextureView>,
+    group: wgpu::BindGroup,
+}
+
 /// The stored foliage virtual-geometry expansion pass.
 pub struct StoredVgPass {
     stages: StoredVgStages,
     bgl: wgpu::BindGroupLayout,
     buffers: StoredVgBuffers,
-    bind_group: Option<(Vec<wgpu::Buffer>, wgpu::BindGroup)>,
+    bind_group: Option<Bound>,
     readback: Option<Readback>,
     readbacks: helio_core::gpu_cache::ReadbackPool,
     gate: VgRunGate,
     /// Whether some layer asked for virtual geometry this frame.
-    live: bool,
+    wanted: bool,
     /// The meshes' composed part table this frame, published as the run's.
     composed_parts: Option<wgpu::Buffer>,
     parts_stand_in: wgpu::Buffer,
     /// `foliage.stored.vg_instances`: the frame stats, its slot, and the last total read.
     stats: Option<(helio_core::FrameStats, helio_core::stats::StatSlot)>,
     last_instances: u32,
+    /// The world origin of the last frame recorded: the depth pyramid is the last frame's, drawn
+    /// relative to that origin, so a frame whose origin stepped tests no placement against it.
+    last_origin: Option<glam::DVec3>,
+    /// Whether placements are tested against the last frame's depth before their rows are written, read
+    /// every frame (`foliage.clade_placement_depth_cull`). Off: the run's own two-pass depth test decides.
+    live: crate::StoredLive,
 }
 
 impl StoredVgPass {
@@ -393,7 +570,7 @@ impl StoredVgPass {
             readback: None,
             readbacks: helio_core::gpu_cache::ReadbackPool::new("Stored Foliage VG Readback"),
             gate,
-            live: false,
+            wanted: false,
             composed_parts: None,
             parts_stand_in: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Stored Foliage VG Composed Parts Stand-in"),
@@ -404,7 +581,25 @@ impl StoredVgPass {
             }),
             stats: None,
             last_instances: 0,
+            last_origin: None,
+            live: crate::StoredLive::default(),
         }
+    }
+
+    /// Reads from `live` whether a composed plant's placements are tested against the last frame's depth
+    /// pyramid before their rows are written (`foliage.clade_placement_depth_cull`). That test has no second chance: a
+    /// placement the last frame's depth hid and this frame shows would be drawn a frame late. Off (the
+    /// default), every placement in view is written and the meshes' foliage run decides by depth in two
+    /// passes (the last frame's depth, then this frame's), so nothing that shows is missing.
+    pub fn with_live(mut self, live: crate::StoredLive) -> Self {
+        self.live = live;
+        self
+    }
+
+    /// Whether this frame's placements are tested against the pyramid: the setting, a pyramid, and a
+    /// frame that follows one recorded at the same world origin (the pyramid is the last frame's).
+    fn tests_depth(on: bool, has_pyramid: bool, frame: u64, last_origin: Option<glam::DVec3>, origin: glam::DVec3) -> bool {
+        on && has_pyramid && frame > 0 && last_origin == Some(origin)
     }
 
     /// Reports the instances written (`helio_foliage_api::stats::STORED_VG_INSTANCES`) as a frame stat.
@@ -425,20 +620,26 @@ impl StoredVgPass {
             return;
         }
         let totals = {
-            let view = buffer.slice(..8).get_mapped_range();
+            let view = buffer.slice(..u64::from(READBACK_WORDS) * 4).get_mapped_range();
             view.map(|bytes| {
-                let word = |i: usize| u32::from_le_bytes([bytes[i * 4], bytes[i * 4 + 1], bytes[i * 4 + 2], bytes[i * 4 + 3]]);
-                [word(0), word(1)]
+                let word = |i: u32| {
+                    let i = i as usize * 4;
+                    u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]])
+                };
+                [word(0), word(VG_W_OBJECTS - VG_W_INSTANCES), word(VG_W_JOBS - VG_W_INSTANCES)]
             })
-            .unwrap_or([0, 0])
+            .unwrap_or([0; 3])
         };
         buffer.unmap();
         self.readback = None;
-        self.last_instances = totals[0];
-        let held = (self.buffers.instance_capacity, self.buffers.object_capacity);
-        let (instances, objects) = grown_capacities(held, totals[0], totals[1]);
-        if (instances, objects) != held {
-            self.buffers = StoredVgBuffers::new(device, instances, objects);
+        let [asked, rows, jobs] = totals;
+        self.last_instances = asked.min(self.buffers.instance_capacity);
+        let held = (self.buffers.instance_capacity, self.buffers.object_capacity, self.buffers.job_capacity);
+        let (instances, objects) = grown_capacities((held.0, held.1), asked, rows);
+        let job_capacity = grown(held.2, jobs, MIN_JOBS);
+        if (instances, objects, job_capacity) != held {
+            // The new buffers are zero: no row, a count of zero, nothing to trim.
+            self.buffers = StoredVgBuffers::with_jobs(device, instances, objects, job_capacity);
             self.bind_group = None;
         }
     }
@@ -452,13 +653,15 @@ impl RenderPass for StoredVgPass {
     /// A member only while some layer asked for virtual geometry: the layers' flags column holds a
     /// non-zero word. The run's passes follow through the gate (the graph asks this pass before them).
     fn is_member(&mut self, scene: &mut helio_core::SceneContent<'_>) -> bool {
-        self.live = scene.holds_rows(STORED_LAYER_FLAGS);
-        self.gate.set(self.live);
-        self.live
+        self.wanted = scene.holds_rows(STORED_LAYER_FLAGS);
+        self.gate.set(self.wanted);
+        self.wanted
     }
 
     fn on_leave(&mut self, _device: &wgpu::Device) {
         self.gate.set(false);
+        // The next frame recorded is not the one after the last: its pyramid is not tested.
+        self.last_origin = None;
     }
 
     fn scene_buffers(&self) -> &'static [&'static str] {
@@ -484,9 +687,14 @@ impl RenderPass for StoredVgPass {
     }
 
     fn declare_resources(&self, builder: &mut ResourceBuilder) {
+        // The last frame's depth pyramid and the cull's near list, where the frame has them: a
+        // stand-in otherwise (no depth test; one lane a listed plant).
+        builder.read_optional(helio_frame_api::depth::HIZ);
+        builder.read_optional(STORED_NEAR_LIST);
         let (instances, objects) = run_keys();
         builder.write_buffer(instances);
         builder.write_buffer(objects);
+        builder.write_buffer(count_key());
         if let Some(parts) = VgRun::FOLIAGE.composed_parts() {
             builder.write_buffer(parts);
         }
@@ -499,6 +707,7 @@ impl RenderPass for StoredVgPass {
         let (instances, objects) = run_keys();
         frame.write_buffer(ResourceKey::new(instances), own(&self.buffers.instances), "StoredFoliageVg");
         frame.write_buffer(ResourceKey::new(objects), own(&self.buffers.objects), "StoredFoliageVg");
+        frame.write_buffer(ResourceKey::new(count_key()), own(&self.buffers.count), "StoredFoliageVg");
         // The run's part table: the meshes' (`OWNED_COMPOSED_PARTS`), else a stand-in no instance reads.
         if let Some(key) = VgRun::FOLIAGE.composed_parts() {
             let parts = self.composed_parts.as_ref().unwrap_or(&self.parts_stand_in);
@@ -521,11 +730,6 @@ impl RenderPass for StoredVgPass {
             stats.add(*slot, u64::from(self.last_instances));
         }
         self.composed_parts = ctx.scene_buffers.get(key(OWNED_COMPOSED_PARTS.name())).map(|handle| handle.buffer.clone());
-        ctx.write_buffer(
-            &self.buffers.uniforms,
-            0,
-            bytemuck::bytes_of(&self.buffers.uniforms_in(helio_foliage_api::VISIBLE_CAPACITY, crate::stored_pass::origin_of(ctx.world_origin))),
-        );
         Ok(())
     }
 
@@ -565,8 +769,12 @@ impl RenderPass for StoredVgPass {
             Some(sections),
         ) = inputs
         else {
-            // Nothing to expand from: the run still reads this frame's rows, so they are emptied.
-            ctx.graphics_cmds().clear_buffer(&self.buffers.instances, 0, None);
+            // Nothing to expand from: the run still reads this frame's rows, so they are emptied,
+            // and the count with them (no row, nothing for the next frame to trim).
+            let mut encoder = ctx.graphics_cmds();
+            encoder.clear_buffer(&self.buffers.instances, 0, None);
+            encoder.clear_buffer(&self.buffers.count, 0, None);
+            self.last_origin = None;
             return Ok(());
         };
         let mut held = vec![
@@ -581,6 +789,7 @@ impl RenderPass for StoredVgPass {
             layer_flag_handles,
             owned_geometry,
             sections,
+            ctx.camera.clone(),
         ];
         // The composed plants and placements, when the meshes publish them (stand-ins otherwise).
         let composed = pool(OWNED_COMPOSED.name()).zip(pool(OWNED_PLACEMENTS.name()));
@@ -588,12 +797,27 @@ impl RenderPass for StoredVgPass {
             held.push(rows.clone());
             held.push(placements.clone());
         }
+        // The cull's near list, when it writes one.
+        let near_list = ctx.registry.buffer_binding(STORED_NEAR_LIST).cloned();
+        if let Some(list) = &near_list {
+            held.push(list.clone());
+        }
+        // The pyramid is the last frame's depth, relative to the last frame's origin: tested only
+        // when this frame follows one this pass recorded at the same origin.
+        let hiz = ctx.resource_pool.get_view_2d(helio_frame_api::depth::HIZ).cloned();
+        let hiz_valid = Self::tests_depth(self.live.get().clade_placement_depth_cull, hiz.is_some(), ctx.frame_num, self.last_origin, ctx.world_origin);
+        self.last_origin = Some(ctx.world_origin);
+
         // The pools can be replaced when they grow: rebuilt only then.
-        let stale = self
-            .bind_group
-            .as_ref()
-            .is_none_or(|(buffers, _)| buffers.len() != held.len() || buffers.iter().zip(&held).any(|(a, b)| a != b));
+        let stale = self.bind_group.as_ref().is_none_or(|bound| {
+            bound.composed != composed.is_some()
+                || bound.near_list != near_list.is_some()
+                || bound.hiz != hiz
+                || bound.buffers.len() != held.len()
+                || bound.buffers.iter().zip(&held).any(|(a, b)| a != b)
+        });
         if stale {
+            let after = 12 + if composed.is_some() { 2 } else { 0 };
             let group = self.buffers.bind_group(
                 ctx.device,
                 &self.bgl,
@@ -609,19 +833,40 @@ impl RenderPass for StoredVgPass {
                     layer_flag_handles: &held[8],
                     owned_geometry: &held[9],
                     sections: &held[10],
-                    owned_composed: held.get(11),
-                    placements: held.get(12),
+                    cameras: &held[11],
+                    owned_composed: composed.as_ref().map(|_| &held[12]),
+                    placements: composed.as_ref().map(|_| &held[13]),
+                    hiz: hiz.as_ref(),
+                    near_list: near_list.as_ref().map(|_| &held[after]),
                 },
             );
-            self.bind_group = Some((held, group));
+            self.bind_group = Some(Bound {
+                buffers: held,
+                composed: composed.is_some(),
+                near_list: near_list.is_some(),
+                hiz: hiz.clone(),
+                group,
+            });
         }
-        let (_, group) = self.bind_group.as_ref().expect("built above");
+        // Written here, not in `prepare`: what the frame offers (the pyramid, the near list) is
+        // known only now. Queue writes land before the frame's commands are submitted.
+        let mut uniforms =
+            self.buffers.uniforms_in(helio_foliage_api::VISIBLE_CAPACITY, crate::stored_pass::origin_of(ctx.world_origin));
+        uniforms.near_list = u32::from(near_list.is_some());
+        uniforms.hiz_valid = u32::from(hiz_valid);
+        uniforms.screen_height = ctx.height;
+        uniforms.hiz_mip_count = hiz_mips(ctx.width, ctx.height);
+        uniforms.limits[0] = ctx.height as f32;
+        ctx.queue.write_buffer(&self.buffers.uniforms, 0, bytemuck::bytes_of(&uniforms));
+
+        let group = &self.bind_group.as_ref().expect("built above").group;
         let mut encoder = ctx.graphics_cmds();
         record_vg(&mut encoder, &self.stages, group, &self.buffers);
         // The totals, read back to grow the buffers.
         if self.readback.is_none() {
-            let buffer = self.readbacks.get(ctx.device, 8);
-            encoder.copy_buffer_to_buffer(&self.buffers.work, u64::from(VG_W_INSTANCES) * 4, &buffer, 0, 8);
+            let bytes = u64::from(READBACK_WORDS) * 4;
+            let buffer = self.readbacks.get(ctx.device, bytes);
+            encoder.copy_buffer_to_buffer(&self.buffers.work, u64::from(VG_W_INSTANCES) * 4, &buffer, 0, bytes);
             self.readback = Some((buffer, Arc::new(AtomicBool::new(false)), false));
         }
         Ok(())
@@ -634,30 +879,104 @@ const _: () = {
     assert!(std::mem::size_of::<StoredCell>() == 32);
     assert!(std::mem::size_of::<StoredCounters>() == 32);
     assert!(WORKGROUP == 64);
+    assert!(MAX_PLACEMENTS_PER_PLANT % WORKGROUP == 0);
+    assert!(VG_W_COMPOSE_DISPATCH + 3 <= VG_W_TRIM_DISPATCH && VG_W_TRIM_DISPATCH + 3 <= VG_W_CULLED);
 };
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A `const NAME: u32 = <n>u;` of the shader.
+    fn shader_word(name: &str) -> u32 {
+        let declaration = format!("const {name}: u32 = ");
+        let at = STORED_VG_SOURCE.find(&declaration).unwrap_or_else(|| panic!("no const {name}")) + declaration.len();
+        let digits: String = STORED_VG_SOURCE[at..].chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().unwrap_or_else(|_| panic!("const {name} is not a number"))
+    }
+
     #[test]
     fn capacities_grow_to_a_power_of_two_and_never_shrink() {
         assert_eq!(grown_capacities((MIN_INSTANCES, MIN_OBJECTS), 0, 0), (MIN_INSTANCES, MIN_OBJECTS));
         assert_eq!(grown_capacities((MIN_INSTANCES, MIN_OBJECTS), 1025, 5000), (2048, 8192));
         assert_eq!(grown_capacities((4096, 16384), 10, 10), (4096, 16384));
+        assert_eq!(grown(MIN_JOBS, 5000, MIN_JOBS), 8192);
+        assert_eq!(grown(MIN_JOBS, u32::MAX, MIN_JOBS), u32::MAX, "a count past the last power of two does not wrap");
     }
 
     #[test]
     fn the_work_words_are_distinct_and_in_the_buffer() {
-        let words = [VG_W_INSTANCES, VG_W_OBJECTS, VG_W_OVERFLOW, VG_W_LISTED];
+        let words = [VG_W_INSTANCES, VG_W_OBJECTS, VG_W_OVERFLOW, VG_W_LISTED, VG_W_JOBS, VG_W_CULLED, VG_W_PROXIES, VG_W_CUT];
         assert!(words.iter().all(|word| *word >= 4 && *word < WORK_WORDS));
         assert_eq!(words.len(), words.iter().collect::<std::collections::BTreeSet<_>>().len());
+        // No counter lies in a dispatch's three words.
+        for dispatch in [VG_W_COMPOSE_DISPATCH, VG_W_TRIM_DISPATCH] {
+            assert!(dispatch + 3 <= WORK_WORDS);
+            assert!(words.iter().all(|word| !(dispatch..dispatch + 3).contains(word)));
+        }
+    }
+
+    /// The shader's words and its loop bound are the ones the pass names (`SHADER_LOOP_AUDIT.md`:
+    /// a bound the shader and the CPU side share, under a test).
+    #[test]
+    fn the_shader_s_words_and_loop_bound_are_the_pass_s() {
+        for (name, word) in [
+            ("W_INSTANCES", VG_W_INSTANCES),
+            ("W_OBJECTS", VG_W_OBJECTS),
+            ("W_OVERFLOW", VG_W_OVERFLOW),
+            ("W_LISTED", VG_W_LISTED),
+            ("W_JOBS", VG_W_JOBS),
+            ("W_COMPOSE_DISPATCH", VG_W_COMPOSE_DISPATCH),
+            ("W_TRIM_DISPATCH", VG_W_TRIM_DISPATCH),
+            ("W_CULLED", VG_W_CULLED),
+            ("W_PROXIES", VG_W_PROXIES),
+            ("W_CUT", VG_W_CUT),
+            ("LANES", WORKGROUP),
+            ("MAX_PLACEMENTS", MAX_PLACEMENTS_PER_PLANT),
+        ] {
+            assert_eq!(shader_word(name), word, "{name}");
+        }
+        // The run's count words this pass adds are inside the buffer, past the run's own.
+        assert!(u64::from(shader_word("RUN_NEXT_TRIM")) < RUN_COUNT_WORDS && u64::from(shader_word("RUN_TRIM_END")) < RUN_COUNT_WORDS);
+        assert!(shader_word("RUN_NEXT_TRIM") != 0 && shader_word("RUN_TRIM_END") != 0 && shader_word("RUN_NEXT_TRIM") != shader_word("RUN_TRIM_END"));
+    }
+
+    /// Placements are tested against the last frame's depth only where the setting asks, the frame has a
+    /// pyramid, and it follows a frame recorded at the same origin. Off (the default) nothing is tested
+    /// here, so no placement can arrive a frame late: the run's two-pass depth test decides.
+    #[test]
+    fn placements_are_tested_against_the_last_depth_only_where_the_setting_asks() {
+        let here = glam::DVec3::new(1024.0, 0.0, 0.0);
+        assert!(StoredVgPass::tests_depth(true, true, 7, Some(here), here));
+        assert!(!StoredVgPass::tests_depth(false, true, 7, Some(here), here), "off by default: never tested");
+        assert!(!StoredVgPass::tests_depth(true, false, 7, Some(here), here), "no pyramid");
+        assert!(!StoredVgPass::tests_depth(true, true, 0, Some(here), here), "the first frame has no last depth");
+        assert!(!StoredVgPass::tests_depth(true, true, 7, Some(glam::DVec3::ZERO), here), "the origin stepped");
+        assert!(!StoredVgPass::tests_depth(true, true, 7, None, here), "the last frame was not recorded");
+        assert!(!crate::FoliageSettings::default().clade_placement_depth_cull);
+    }
+
+    /// The far field's bound: a proxy draws only where its error is under a pixel, and a placement
+    /// is dropped for its size only under a pixel.
+    #[test]
+    fn the_size_limits_are_under_a_pixel() {
+        assert!(PROXY_MAX_ERROR_PIXELS > 0.0 && PROXY_MAX_ERROR_PIXELS <= 1.0);
+        assert!((0.0..=1.0).contains(&PLACEMENT_FLOOR_PIXELS));
+        assert!(PLACEMENT_GROWTH_PIXELS >= 0.0);
+    }
+
+    #[test]
+    fn the_pyramid_s_mips_follow_the_larger_side() {
+        assert_eq!(hiz_mips(0, 0), 1);
+        assert_eq!(hiz_mips(256, 128), 9);
+        assert_eq!(hiz_mips(2560, 1440), 12);
     }
 
     #[test]
     fn the_run_publishes_where_the_meshes_read() {
         let (instances, objects) = run_keys();
         assert_eq!((instances, objects), ("vg_foliage_instances", "vg_foliage_objects"));
+        assert_eq!(Some(count_key()), VgRun::FOLIAGE.instance_count);
         assert!(!VgRun::FOLIAGE.chained());
     }
 }

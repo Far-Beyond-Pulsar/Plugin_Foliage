@@ -74,14 +74,21 @@ mod frame_data;
 mod pass;
 mod reference;
 mod residency;
+mod clade_budget;
 mod stored_expand;
 mod stored_late;
+mod stored_live;
 mod stored_pass;
 mod stored_points;
 mod stored_shadow;
 mod stored_traced;
 mod stored_near;
 mod stored_vg;
+pub use clade_budget::{
+    clade_clusters, held_eye, CLADE_ASKED, CLADE_BINS, CLADE_BIN_DIVISOR, CLADE_CANDIDATES, CLADE_CUT, CLADE_EYE_STEP, CLADE_FORM_SNIPPET,
+    CLADE_KEPT, CLADE_LISTED, CLADE_WORDS,
+};
+pub use stored_live::{StoredLive, StoredLiveValues};
 pub use stored_expand::{
     dispatch_of, expand_layout, expand_pipelines, far_split, grown_rows, near_bands_of, record_expand, rows_in, work_bytes, StoredExpandBuffers,
     StoredExpandInputs, StoredExpandPass, StoredExpandStages, StoredExpandUniforms, StoredImpostorSource,
@@ -106,8 +113,8 @@ pub use stored_points::{
     STORED_POINTS_SOURCE,
 };
 pub use stored_pass::{
-    cull_layout, cull_pipelines, origin_of, StoredCullPass, StoredCullStages, StoredCullUniforms, StoredListRevision, CELL_CAPACITY,
-    CLADE_ASKED, CLADE_KEPT, CLADE_LAST_BIN, CLADE_WORDS,
+    cull_layout, cull_pipelines, origin_of, StoredCullBuffers, StoredCullLatePass, StoredCullPass, StoredCullStages, StoredCullUniforms,
+    StoredListRevision, CELL_CAPACITY,
     STORED_CULL_SNIPPETS,
 };
 pub use stored_near::{
@@ -118,7 +125,7 @@ pub use stored_near::{
 pub use stored_vg::{
     grown_capacities, record_vg, vg_layout, vg_pipelines, StoredVgBuffers, StoredVgInputs, StoredVgPass, StoredVgStages,
     StoredVgUniforms, MIN_INSTANCES, MIN_OBJECTS, STORED_VG_SNIPPETS, STORED_VG_SOURCE, VG_W_INSTANCES, VG_W_LISTED,
-    VG_W_OBJECTS, VG_W_OVERFLOW, WORK_WORDS,
+    PROXY_MAX_ERROR_PIXELS, VG_W_OBJECTS, VG_W_OVERFLOW, WORK_WORDS,
 };
 pub mod settings;
 mod uniforms;

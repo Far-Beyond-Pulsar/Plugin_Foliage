@@ -24,6 +24,8 @@ pub struct StoredPointsResolvePass {
     layout: wgpu::BindGroupLayout,
     pipeline: helio_core::shader::deferred::DeferredRender,
     uniforms: wgpu::Buffer,
+    /// Whether far plants are drawn as points is read here each frame (`foliage.far_point_size`).
+    live: helio_pass_foliage_place::StoredLive,
 }
 
 fn entry(binding: u32, ty: wgpu::BufferBindingType) -> wgpu::BindGroupLayoutEntry {
@@ -98,13 +100,26 @@ impl StoredPointsResolvePass {
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
+            live: helio_pass_foliage_place::StoredLive::default(),
         }
+    }
+
+    /// Reads the live settings from `live`: with no far points the pass leaves the frame, as
+    /// `StoredPointsPass` does.
+    pub fn with_live(mut self, live: helio_pass_foliage_place::StoredLive) -> Self {
+        self.live = live;
+        self
     }
 }
 
 impl RenderPass for StoredPointsResolvePass {
     fn name(&self) -> &'static str {
         "StoredFoliagePointsResolve"
+    }
+
+    /// A member while far plants are drawn as points.
+    fn is_member(&mut self, _scene: &mut helio_core::SceneContent<'_>) -> bool {
+        self.live.get().point_pixels > 0.0
     }
 
     fn declare_resources(&self, builder: &mut helio_core::graph::ResourceBuilder) {

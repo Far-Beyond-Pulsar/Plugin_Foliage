@@ -21,8 +21,8 @@ use helio_mesh_api::{
     GpuInstanceData, ImpostorReadyRow, ImpostorSwitch, OwnedGeometryRow,
 };
 use helio_pass_foliage_place::{
-    cull_layout, cull_pipelines, expand_layout, expand_pipelines, record_expand, work_bytes, StoredCullUniforms,
-    StoredExpandBuffers, StoredExpandInputs, CELL_CAPACITY, MAX_ENTRIES, W_LISTED, W_NO_ATLAS, W_OVERFLOW,
+    cull_layout, cull_pipelines, expand_layout, expand_pipelines, record_expand, work_bytes, StoredCullStages,
+    StoredCullUniforms, StoredExpandBuffers, StoredExpandInputs, CELL_CAPACITY, MAX_ENTRIES, W_LISTED, W_NO_ATLAS, W_OVERFLOW,
 };
 
 /// Type 0 (a tree) has an atlas key and a resident atlas; type 1 (a rock) has a key whose atlas is
@@ -39,10 +39,6 @@ struct Outcome {
     work: Vec<u32>,
     args: Vec<u32>,
     instances: Vec<GpuInstanceData>,
-}
-
-fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
-    wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }
 }
 
 fn run(device: &wgpu::Device, queue: &wgpu::Queue, atlas_keys: &[Option<u128>; 3]) -> Outcome {
@@ -108,9 +104,8 @@ fn run_scene(
     let layer_flag_handles = upload(device, "layer flag handles", &handles([0u32, 1]));
     let type_geometry = upload(device, "type geometry", &[StoredTypeGeometry::new(0); 3]);
     let owned = upload(device, "owned geometry", &[OwnedGeometryRow::PADDING]);
-    // No Clade: one zero composed row, and the budget's words (unused at a budget of 0).
-    let composed = upload(device, "owned composed", &[0u32; 4]);
-    let clade = upload(device, "clade budget", &[0u32; helio_pass_foliage_place::CLADE_WORDS as usize]);
+    // No Clade: one zero composed row (`helio_mesh_api::OwnedComposedRow`), with no placements.
+    let composed = upload(device, "owned composed", &[helio_mesh_api::OwnedComposedRow::default()]);
     let instances = upload(device, "instances", &layer.instances);
     let instance_handles = upload(device, "instance handles", &handles([0u32, layer.instances.len() as u32]));
     let cells = upload(device, "cells", &layer.cells);
@@ -118,21 +113,13 @@ fn run_scene(
     let types = upload(device, "types", &types);
     let type_handles = upload(device, "type handles", &handles([0u32, 3]));
 
-    // The cull.
-    let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
+    // The cull: its own buffers, no depth to cull by (the first half alone).
     let buffer = |label: &str, size: u64, usage: wgpu::BufferUsages| {
         device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
     };
-    let uniforms = buffer("cull uniforms", 80, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
-    let cell_list = buffer("cell list", u64::from(CELL_CAPACITY) * 8, storage);
-    let cell_args = buffer("cell args", 16, storage);
-    let cell_dispatch = buffer("cell dispatch", 16, wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST);
-    let counters = buffer("counters", std::mem::size_of::<StoredCounters>() as u64, storage);
-    let visible = buffer(
-        "visible",
-        u64::from(VISIBLE_CAPACITY) * std::mem::size_of::<StoredVisible>() as u64,
-        storage,
-    );
+    let uniforms = buffer("cull uniforms", std::mem::size_of::<StoredCullUniforms>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+    let cull = StoredCullStages::buffers(device, VISIBLE_CAPACITY, 1, 1);
+    let (visible, counters) = (cull.visible.clone(), cull.counters.clone());
     // An impostor takes a plant whose bounding sphere is no wider than 200 pixels.
     let switch = ImpostorSwitch { pixels: 200.0, dissolve_band: 0.0 };
     queue.write_buffer(
@@ -149,55 +136,38 @@ fn run_scene(
             _pad: 0,
             origin: helio_pass_foliage_place::origin_of(origin),
             points: [0.0, 0.0, thin_pixels, 0.0],
+            clade_eye: [0.0; 4],
             view_height: 1080.0,
             switch_pixels: switch.pixels,
             dissolve_band: switch.dissolve_band,
             draw_distance: 0.0,
         }),
     );
-    queue.write_buffer(&cell_args, 0, bytemuck::cast_slice(&[0u32, 1, 1, 0]));
     let bgl = cull_layout(device);
     let stages = cull_pipelines(device, &bgl);
-    let cull_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("cull"),
-        layout: &bgl,
-        entries: &[
-            entry(0, &cameras),
-            entry(1, &uniforms),
-            entry(2, &instances),
-            entry(3, &instance_handles),
-            entry(4, &cells),
-            entry(5, &cell_handles),
-            entry(6, &types),
-            entry(7, &type_handles),
-            entry(10, &cell_list),
-            entry(11, &cell_args),
-            entry(12, &counters),
-            entry(13, &visible),
-            entry(14, &layer_flags),
-            entry(15, &layer_flag_handles),
-            entry(16, &type_geometry),
-            entry(17, &owned),
-            entry(18, &layer_rows),
-            entry(19, &composed),
-            entry(20, &clade),
+    let cull_group = cull.bind_group(
+        device,
+        &bgl,
+        &uniforms,
+        &StoredCullStages::open_depth(device),
+        &[
+            &cameras,
+            &instances,
+            &instance_handles,
+            &cells,
+            &cell_handles,
+            &types,
+            &type_handles,
+            &layer_flags,
+            &layer_flag_handles,
+            &type_geometry,
+            &owned,
+            &layer_rows,
+            &composed,
         ],
-    });
+    );
     let mut encoder = device.create_command_encoder(&Default::default());
-    encoder.clear_buffer(&counters, 0, None);
-    {
-        let mut pass = encoder.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&stages.cells);
-        pass.set_bind_group(0, &cull_group, &[]);
-        pass.dispatch_workgroups(8192u32.div_ceil(64), 1, 1);
-    }
-    encoder.copy_buffer_to_buffer(&cell_args, 0, &cell_dispatch, 0, 16);
-    {
-        let mut pass = encoder.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&stages.instances);
-        pass.set_bind_group(0, &cull_group, &[]);
-        pass.dispatch_workgroups_indirect(&cell_dispatch, 0);
-    }
+    stages.record(&mut helio_core::CommandRecorder::from_encoder(&mut encoder), &cull_group, &cull, false);
     queue.submit([encoder.finish()]);
 
     // The expansion over the cull's own list and counters.
@@ -336,7 +306,7 @@ fn a_step_of_the_frame_origin_moves_no_plant() {
     }
 }
 
-/// The setting `foliage.stored_thin_pixels`, decided in the cull: a thousand far trees about 20 px wide, thinned
+/// The setting `foliage.thin_size`, decided in the cull: a thousand far trees about 20 px wide, thinned
 /// under 64 px. Fewer are listed (a thinned plant is never listed, so the expansion never sees it), the survivors
 /// are drawn wider so the area the thousand covered is kept, and the same plants survive every frame.
 #[test]

@@ -5,11 +5,11 @@
 //!use mesh_impostor_mean
 
 // The resolve of the stored foliage's far points (`helio_pass_foliage_place::StoredPointsPass`): a full-screen
-// draw that writes, where a point owns the pixel, the surface the compute stages packed (the mean look of
-// the plant's views facing the eye: colour, normal, roughness, occlusion, spread, transmission) and its depth
+// draw that writes, where a point owns the pixel, the surface the compute stages packed (the texel of the
+// plant's thumb there: colour, normal, occlusion; its view's roughness, spread, transmission) and its depth
 // into the G-buffer, so the lighting shadows and lights it like anything else. The hardware depth test keeps
-// what the geometry drew nearer. Like a web far field's resolve (`far_gbuf.wgsl` fs_gbuf) in its mean mode
-// (the view's mean texel in place of an atlas texel).
+// what the geometry drew nearer. Like a web far field's resolve (`far_gbuf.wgsl` fs_gbuf), with the thumb's
+// texel in place of an atlas texel.
 
 struct ResolveUniforms {
     screen: vec2<u32>,
@@ -61,7 +61,7 @@ fn fs_points(@builtin(position) pos: vec4<f32>) -> GBufferDepthOutput {
     surface.ao = look.y;
     surface = surface_with_transmission(surface, albedo * (look.w * IMPOSTOR_TRANSMISSION_SCALE));
     surface = surface_as_crown(surface);
-    // The mean normal shortened to the views' mean spread: Lambert on it is the crown's mean diffuse.
+    // The texel's normal shortened to its view's mean spread: Lambert on it is the crown's mean diffuse.
     surface = surface_with_crown_spread(surface, look.z);
     return gbuffer_depth_output(surface, GBUFFER_TAG_PLAIN, motion, depth);
 }

@@ -208,7 +208,6 @@ fn the_stored_foliage_rows_match_the_rust() {
     assert_eq!(size("ExpandUniforms"), std::mem::size_of::<helio_pass_foliage_place::StoredExpandUniforms>());
     assert_eq!(constant("CLASS_NEAR"), helio_foliage_api::CLASS_NEAR);
     assert_eq!(constant("CLASS_FAR"), helio_foliage_api::CLASS_FAR);
-    assert_eq!(constant("CLASS_CLASSIC"), helio_foliage_api::CLASS_CLASSIC);
     assert_eq!(constant("C_VISIBLE"), 0);
     assert_eq!(constant("C_FAR") as usize * 4, std::mem::offset_of!(StoredCounters, far));
     assert_eq!(constant("C_OVERFLOW") as usize * 4, std::mem::offset_of!(StoredCounters, overflow));

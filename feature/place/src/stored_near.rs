@@ -2,7 +2,7 @@
 //! instances the meshes' classic G-buffer drawer draws ([`helio_mesh_api::ClassicSources`]).
 //!
 //! A stored plant has no entity, so the object batch never holds it. This pass reads the plants
-//! [`crate::StoredCullPass`] listed with the near class (a plant is listed near only where the meshes
+//! [`crate::StoredCullPass`] listed with the near class, through its near list (a plant is listed near only where the meshes
 //! hold its type's sections, `OWNED_GEOMETRY`, and its layer did not ask for virtual geometry), and
 //! writes what the drawer reads of an instance source: one [`helio_mesh_api::GpuInstanceData`] row a
 //! plant and section, the `visible` list, and one indirect draw a row of the meshes' section table.
@@ -14,9 +14,9 @@
 //! draw's index being the row. Hand-over to the impostor is the shared dissolve: the rows carry the
 //! impostor's bounding sphere and `INSTANCE_FLAG_IMPOSTOR_READY` where the type's atlas is resident.
 //!
-//! Cost follows the plants the cull listed near, never the file: three dispatches over the list and
-//! one lane over the table. Nothing is drawn, and the drawer is not in the graph, while no layer has a
-//! type with sections.
+//! Cost follows the plants the cull listed near, never the file nor the visible list: three dispatches
+//! over the cull's near list ([`STORED_NEAR_LIST`], one lane a near plant) and one lane over the table.
+//! Nothing is drawn, and the drawer is not in the graph, while no layer has a type with sections.
 
 use std::sync::{Arc, Mutex};
 
@@ -25,7 +25,7 @@ use crate::stored_pass::StoredListRevision;
 use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
 use helio_foliage_api::{
     STORED_CELLS_BUFFER, STORED_COUNTERS, STORED_INSTANCES_BUFFER, STORED_LAYER_FLAGS, STORED_LAYER_FLAG_HANDLES,
-    STORED_TYPES_BUFFER, STORED_TYPES_HANDLES, STORED_TYPE_ATLAS, STORED_TYPE_GEOMETRY_BUFFER, STORED_VISIBLE,
+    STORED_NEAR_LIST, STORED_TYPES_BUFFER, STORED_TYPES_HANDLES, STORED_TYPE_ATLAS, STORED_TYPE_GEOMETRY_BUFFER, STORED_VISIBLE,
 };
 use helio_mesh_api::{
     ClassicInstanceSource, ClassicSourceBuffers, DrawSegment, GpuInstanceData, OwnedGeometryLink, OwnedSection,
@@ -158,6 +158,7 @@ pub fn near_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     }];
     entries.extend((1..=13).map(|binding| storage_entry(binding, true)));
     entries.extend((14..=18).map(|binding| storage_entry(binding, false)));
+    entries.push(storage_entry(19, true));
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Stored Foliage Near BGL"),
         entries: &entries,
@@ -273,6 +274,8 @@ pub struct StoredNearInputs<'a> {
     pub layer_flag_handles: &'a wgpu::Buffer,
     pub type_atlas: &'a wgpu::Buffer,
     pub ready: &'a wgpu::Buffer,
+    /// The cull's near list ([`STORED_NEAR_LIST`]).
+    pub near_list: &'a wgpu::Buffer,
 }
 
 impl StoredNearBuffers {
@@ -309,6 +312,7 @@ impl StoredNearBuffers {
                 entry(16, &self.draws),
                 entry(17, &self.instances),
                 entry(18, &self.visible),
+                entry(19, inputs.near_list),
             ],
         })
     }
@@ -560,7 +564,7 @@ impl RenderPass for StoredNearPass {
     }
 
     fn reads(&self) -> &'static [&'static str] {
-        &[STORED_VISIBLE, STORED_COUNTERS]
+        &[STORED_VISIBLE, STORED_COUNTERS, STORED_NEAR_LIST]
     }
 
     fn render_pass_descriptor<'a>(
@@ -628,12 +632,14 @@ impl RenderPass for StoredNearPass {
         if !self.active {
             return Ok(());
         }
-        let (Some(visible), Some(counters)) =
-            (ctx.registry.buffer_binding(STORED_VISIBLE), ctx.registry.buffer_binding(STORED_COUNTERS))
-        else {
+        let (Some(visible), Some(counters), Some(near_list)) = (
+            ctx.registry.buffer_binding(STORED_VISIBLE),
+            ctx.registry.buffer_binding(STORED_COUNTERS),
+            ctx.registry.buffer_binding(STORED_NEAR_LIST),
+        ) else {
             return Ok(());
         };
-        let (visible, counters) = (visible.clone(), counters.clone());
+        let (visible, counters, near_list) = (visible.clone(), counters.clone(), near_list.clone());
         let pool = |name: &'static str| ctx.scene_buffers.get(key(name)).map(|handle| handle.buffer.clone());
         let pools = [
             STORED_INSTANCES_BUFFER,
@@ -668,9 +674,13 @@ impl RenderPass for StoredNearPass {
             layer_flag_handles,
             type_atlas,
             ready,
+            near_list,
         ];
         // The pools can be replaced when they grow: rebuilt only then.
-        let stale = self.bind_group.as_ref().is_none_or(|(buffers, _)| buffers.iter().zip(&held).any(|(a, b)| a != b));
+        let stale = self
+            .bind_group
+            .as_ref()
+            .is_none_or(|(buffers, _)| buffers.len() != held.len() || buffers.iter().zip(&held).any(|(a, b)| a != b));
         if stale {
             self.written = None;
             let group = self.buffers.bind_group(
@@ -690,6 +700,7 @@ impl RenderPass for StoredNearPass {
                     layer_flag_handles: &held[10],
                     type_atlas: &held[11],
                     ready: &held[12],
+                    near_list: &held[13],
                 },
             );
             self.bind_group = Some((held, group));

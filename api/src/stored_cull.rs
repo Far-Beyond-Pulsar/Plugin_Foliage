@@ -15,6 +15,39 @@ pub const STORED_VISIBLE: &str = "foliage_stored_visible";
 /// dispatch count (`x`), followed by `y = 1`, `z = 1` ([`StoredCounters::dispatch`]).
 pub const STORED_COUNTERS: &str = "foliage_stored_counters";
 
+/// The near plants of the visible list, listed again on their own: a registry buffer of `u32`
+/// words the cull writes beside [`STORED_VISIBLE`], so a stage that draws near plants only (the
+/// virtual-geometry compose, the classic near stage) runs one lane a near plant and never scans
+/// the whole list. [`STORED_NEAR_LIST_HEADER_WORDS`] header words, then up to
+/// [`STORED_NEAR_LIST_CAPACITY`] entries, each the index in the visible list of a plant listed
+/// with [`CLASS_NEAR`] set (the entry's class, depth bin and type are read there). The entries
+/// are in no order; a frame the cull does not run keeps the list as it keeps the visible one.
+///
+/// Header words: [`STORED_NEAR_LIST_COUNT_WORD`] the entries written (never over the capacity),
+/// [`STORED_NEAR_LIST_OVERFLOW_WORD`] the near plants that did not fit (they stay in the visible
+/// list and are drawn by no reader of this one), the rest zero. The far plants need no list of
+/// their own: they are the visible list's entries with [`CLASS_FAR`], counted in
+/// [`StoredCounters::far`], and the points are its tail ([`StoredCounters::points`]).
+///
+/// While no cull writes the list its key is absent: a reader then scans the visible list by
+/// class, as before.
+pub const STORED_NEAR_LIST: &str = "foliage_stored_near_list";
+/// Words before the first entry of [`STORED_NEAR_LIST`].
+pub const STORED_NEAR_LIST_HEADER_WORDS: u32 = 4;
+/// The header word holding the entries written.
+pub const STORED_NEAR_LIST_COUNT_WORD: u32 = 0;
+/// The header word counting near plants that found no room.
+pub const STORED_NEAR_LIST_OVERFLOW_WORD: u32 = 1;
+/// Entries [`STORED_NEAR_LIST`] holds (4 MiB with the header). A near plant is one drawn with its
+/// geometry, so wider on screen than the size a far tier takes over at; a view holds far fewer of
+/// those than it holds pixels, and a frame with more counts the rest as overflow.
+pub const STORED_NEAR_LIST_CAPACITY: u32 = 1 << 20;
+/// Bytes of [`STORED_NEAR_LIST`]: the header and every entry.
+pub const STORED_NEAR_LIST_BYTES: u64 = (STORED_NEAR_LIST_HEADER_WORDS as u64 + STORED_NEAR_LIST_CAPACITY as u64) * 4;
+
+const _: () = assert!(STORED_NEAR_LIST_COUNT_WORD < STORED_NEAR_LIST_HEADER_WORDS && STORED_NEAR_LIST_OVERFLOW_WORD < STORED_NEAR_LIST_HEADER_WORDS);
+const _: () = assert!(STORED_NEAR_LIST_CAPACITY <= VISIBLE_CAPACITY);
+
 /// The component's per-type table ([`StoredTypeGpu`]): its pool, and `::handles` for the
 /// layer's range in it. The instances and cells pools are the component's own.
 pub const STORED_TYPES: helio_core::BufferContract<StoredTypeGpu> =
@@ -114,11 +147,6 @@ pub fn size_octave(pixels: f32) -> u32 {
 pub const CLASS_NEAR: u32 = 1;
 /// A bit of [`StoredVisible::class`]: the plant draws as an impostor (far enough, or within the band).
 pub const CLASS_FAR: u32 = 2;
-/// A bit of [`StoredVisible::class`], with [`CLASS_NEAR`]: the plant's layer draws near plants with
-/// virtual geometry, but this one draws with the classic drawer. The cull sets it on a plant drawn
-/// as its placements (a Clade) past the frame's Clade budget, so the nearest plants keep the
-/// placements and the farthest go back to the classic drawer (`stored_cull.wgsl`, `CLADE_*`).
-pub const CLASS_CLASSIC: u32 = 4;
 
 impl StoredVisible {
     pub fn kind(&self) -> u32 {
@@ -288,4 +316,28 @@ pub mod debug_views {
     pub const NEAR_PLANT_COUNT: u32 = 160;
     /// Rows written per plant (one per material section).
     pub const SECTION_ROWS: u32 = 161;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The near list's words in the snippet are the Rust ones (the snippet is validated with its
+    /// readers by the features' shader tests; here its constants are read as text).
+    #[test]
+    fn the_snippet_names_the_near_list_words_as_the_rust_does() {
+        let source = include_str!("shaders/stored_visible.wgsl");
+        let constant = |name: &str| -> u32 {
+            let declared = format!("const {name}: u32 = ");
+            let at = source.find(&declared).unwrap_or_else(|| panic!("no {name}")) + declared.len();
+            let digits: String = source[at..].chars().take_while(char::is_ascii_digit).collect();
+            assert!(source[at + digits.len()..].starts_with("u;"), "{name} is a u32 literal");
+            digits.parse().unwrap_or_else(|_| panic!("{name} has no value"))
+        };
+        assert_eq!(constant("STORED_NEAR_LIST_HEADER_WORDS"), STORED_NEAR_LIST_HEADER_WORDS);
+        assert_eq!(constant("STORED_NEAR_LIST_COUNT_WORD"), STORED_NEAR_LIST_COUNT_WORD);
+        assert_eq!(constant("STORED_NEAR_LIST_OVERFLOW_WORD"), STORED_NEAR_LIST_OVERFLOW_WORD);
+        assert_eq!(constant("STORED_NEAR_LIST_CAPACITY"), STORED_NEAR_LIST_CAPACITY);
+        assert_eq!(STORED_NEAR_LIST_BYTES, 4 * 1024 * 1024 + 16);
+    }
 }

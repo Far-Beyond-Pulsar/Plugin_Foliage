@@ -1,34 +1,50 @@
 //! The stored foliage cull: which plants of the level's stored layers are on screen.
 //!
-//! Two dispatches on the main encoder: the first tests a
-//! layer's cells and lists the survivors, the second tests the plants of each surviving cell and
-//! lists those, near or far by the impostor switch rule. Cost follows the cells in view and the
-//! plants of those cells, never the file's plant count. The lists and counters are published
-//! under [`STORED_VISIBLE`] and [`STORED_COUNTERS`] for the passes that draw them.
+//! The first half ([`StoredCullPass`]) runs before the G-buffer phase, on the main encoder: one lane
+//! sizes the cell stage by the layers' real cell counts, the cell stage tests a layer's cells and lists
+//! the survivors, the plant stage tests the plants of each surviving cell and lists those, near or far
+//! by the impostor switch rule. Cost follows the cells in view and the plants of those cells, never the
+//! file's plant count, and the CPU visits no cell and no plant. The lists and counters are published
+//! under [`STORED_VISIBLE`], [`STORED_COUNTERS`] and [`STORED_NEAR_LIST`] (the near plants on their own,
+//! so a pass that draws near plants runs one lane a near plant) for the passes that draw them.
 //! While nothing the list is made from changes (the camera, the pools, the settings) the list is
 //! kept and nothing is dispatched (`foliage.stored_reuse_lists`, [`StoredListRevision`]).
-//! A third, one lane, keeps the Clade budget: the next frame draws the farthest Clade plants past
-//! it with the classic drawer ([`CLADE_WORDS`]). `shaders/stored_cull.wgsl` has the rest.
+//! Two more stages keep the Clade budget, within the frame: the plants a layer draws as Clades never cost
+//! more clusters, each at its coarsest, than the virtual-geometry run's bins hold; the nearest are kept and
+//! the rest listed far, as their impostors ([`crate::clade_clusters`]). A layer that asked for virtual
+//! geometry draws a near plant as its Clade or lists it far; it never draws the plant's mesh.
+//!
+//! Occlusion is two passes (`foliage.stored_cull_occlusion`). The first half tests cells and far plants
+//! against the frame's depth pyramid, which holds the last frame's depth, and sets aside what it hides.
+//! The second half ([`StoredCullPass::late_pass`], a drawer of the G-buffer phase after the meshes and
+//! the near plants) tests what was set aside against a pyramid of this frame's depth
+//! ([`StoredCullPass::LATE_HIZ`]) and lists what that does not hide, in the same list, ahead of the
+//! passes that draw far plants. A plant is left out only when both depths hide it, so a plant the
+//! camera's motion or a moved occluder reveals is drawn in the frame it shows. The first half sets
+//! nothing aside without a second half to list it. `shaders/stored_cull.wgsl` has the rest.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use bytemuck::{Pod, Zeroable};
 use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
 use helio_foliage_api::{
-    StoredCounters, StoredVisible, MAX_CELLS_PER_LAYER, MAX_LAYERS, STORED_CELLS_BUFFER, STORED_COUNTERS,
-    STORED_INSTANCES_BUFFER, STORED_INSTANCES_HANDLES, STORED_CELLS_HANDLES, STORED_LAYER_FLAGS, STORED_LAYER_FLAG_HANDLES, STORED_LAYER_ROWS, STORED_TYPES_BUFFER,
-    STORED_TYPES_HANDLES, STORED_TYPE_GEOMETRY_BUFFER, STORED_VISIBLE, VISIBLE_CAPACITY,
+    StoredCounters, StoredVisible, MAX_LAYERS, STORED_CELLS_BUFFER, STORED_CELLS_HANDLES, STORED_COUNTERS,
+    STORED_INSTANCES_BUFFER, STORED_INSTANCES_HANDLES, STORED_LAYER_FLAGS, STORED_LAYER_FLAG_HANDLES, STORED_LAYER_ROWS,
+    STORED_NEAR_LIST, STORED_NEAR_LIST_BYTES, STORED_NEAR_LIST_HEADER_WORDS, STORED_TYPES_BUFFER, STORED_TYPES_HANDLES,
+    STORED_TYPE_GEOMETRY_BUFFER, STORED_VISIBLE, VISIBLE_CAPACITY,
 };
-use helio_mesh_api::ImpostorSwitch;
+use helio_mesh_api::{ImpostorSwitch, VgRunOffers};
 use wgpu::util::DeviceExt;
 
-const WORKGROUP: u32 = 64;
+use crate::clade_budget::{clade_clusters, held_eye, CLADE_CANDIDATES, CLADE_CUT, CLADE_FORM_SNIPPET, CLADE_WORDS};
+use crate::stored_live::{StoredLive, StoredLiveValues};
+
 /// Surviving cells a frame holds (two layers at `MAX_CELLS_PER_LAYER`); a 15 km forest has about 13 500 cells.
 pub const CELL_CAPACITY: u32 = 65536;
 
 /// The snippets `stored_cull.wgsl` is compiled with.
-pub const STORED_CULL_SNIPPETS: [helio_core::shader::ShaderSnippet; 8] = [
+pub const STORED_CULL_SNIPPETS: [helio_core::shader::ShaderSnippet; 9] = [
     helio_foliage_api::STORED_SNIPPET,
     helio_foliage_api::STORED_VISIBLE_SNIPPET,
     helio_foliage_api::VISIBILITY_SNIPPET,
@@ -37,13 +53,14 @@ pub const STORED_CULL_SNIPPETS: [helio_core::shader::ShaderSnippet; 8] = [
     helio_mesh_api::OWNED_GEOMETRY_SNIPPET,
     helio_foliage_api::STORED_GEOMETRY_SNIPPET,
     helio_mesh_api::OWNED_COMPOSED_SNIPPET,
+    CLADE_FORM_SNIPPET,
 ];
 
 /// The half width of the band over which plants change hands between the points and the impostors, as a
 /// fraction of the handover size (the reference's +-25%).
 pub const POINT_BAND: f32 = 0.25;
 
-/// Mirrors `StoredCullUniforms` (80 bytes).
+/// Mirrors `StoredCullUniforms` (96 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct StoredCullUniforms {
@@ -51,6 +68,8 @@ pub struct StoredCullUniforms {
     pub screen_width: u32,
     pub screen_height: u32,
     pub hiz_mip_count: u32,
+    /// 1: the pyramid bound with these uniforms holds depth the stages may cull by (the first half:
+    /// the last frame's, in this frame's origin; the second half: this frame's).
     pub hiz_valid: u32,
     pub visible_capacity: u32,
     pub cell_capacity: u32,
@@ -60,23 +79,17 @@ pub struct StoredCullUniforms {
     pub dissolve_band: f32,
     pub draw_distance: f32,
     /// The frame's world origin, xyz (`ctx.world_origin`); w: 1 while the virtual-geometry run's
-    /// pipelines are still compiling (every plant it would draw goes to the classic drawer).
+    /// pipelines are still compiling (every plant it would draw is listed far, never drawn as its mesh).
     pub origin: [f32; 4],
     /// x: handover pixels of the far points (0: none), y: the band's half width, z: thinning by size
-    /// pixels (0: off), w: the Clade budget in placements (0: no limit).
+    /// pixels (0: off), w: the Clade budget in clusters ([`clade_clusters`]; 0: no Clade is drawn).
     pub points: [f32; 4],
+    /// xyz: the point the Clades' distances are measured from ([`held_eye`]), frame space, w: the error in
+    /// pixels under which a Clade may draw as its proxy ([`crate::PROXY_MAX_ERROR_PIXELS`]).
+    pub clade_eye: [f32; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<StoredCullUniforms>() == 80);
-
-/// Words of the Clade budget buffer (`clade` of `stored_cull.wgsl`): placements by depth bin
-/// (`STORED_DEPTH_BINS`), then the last bin kept, the placements asked for and kept.
-pub const CLADE_WORDS: u32 = 68;
-/// Word of the budget buffer holding the last depth bin drawn as placements.
-pub const CLADE_LAST_BIN: u32 = 64;
-/// Words holding the placements asked for and kept, the last frame.
-pub const CLADE_ASKED: u32 = 65;
-pub const CLADE_KEPT: u32 = 66;
+const _: () = assert!(std::mem::size_of::<StoredCullUniforms>() == 96);
 
 /// Moves each time the cull writes its list: what reads the list and keeps its own result
 /// ([`crate::StoredExpandPass`]) redoes it then. Clones share it.
@@ -93,8 +106,8 @@ impl StoredListRevision {
     }
 }
 
-/// Dispatches of the same inputs before the list is kept: the Clade budget a list is cut by is the
-/// one before's counts, so the second is the first that is right.
+/// Dispatches of the same inputs before the list is kept: a Clade cut that moves out lets its plants in
+/// from the next list on, so the second is the first that is right.
 const SETTLE: u32 = 2;
 
 /// Whether the content of the named pools changed: a signature of their allocations and contents.
@@ -115,6 +128,7 @@ struct ListKey {
     /// The camera itself, without the elements the jitter moves (the projection's translation).
     camera: [f32; 34],
     pools: u64,
+    /// The uniforms without `hiz_valid`: a list that is kept is never cut by depth.
     uniforms: [u8; std::mem::size_of::<StoredCullUniforms>()],
 }
 
@@ -133,64 +147,12 @@ fn steady_camera(camera: &helio_core::GpuCameraUniforms) -> [f32; 34] {
 /// The bytes of the uniforms that decide the list.
 fn key_bytes(uniforms: StoredCullUniforms) -> [u8; std::mem::size_of::<StoredCullUniforms>()] {
     let mut bytes = [0; std::mem::size_of::<StoredCullUniforms>()];
-    bytes.copy_from_slice(bytemuck::bytes_of(&uniforms));
+    bytes.copy_from_slice(bytemuck::bytes_of(&StoredCullUniforms { hiz_valid: 0, ..uniforms }));
     bytes
-}
-
-/// The stored foliage cull pass.
-pub struct StoredCullPass {
-    cell_pipeline: wgpu::ComputePipeline,
-    instance_pipeline: wgpu::ComputePipeline,
-    clade_pipeline: wgpu::ComputePipeline,
-    bgl: wgpu::BindGroupLayout,
-    uniforms: wgpu::Buffer,
-    cell_list: wgpu::Buffer,
-    cell_args: wgpu::Buffer,
-    /// `cell_args`' dispatch words, copied between the stages: a buffer the second stage writes as
-    /// storage cannot also be its indirect arguments in the same dispatch.
-    cell_dispatch: wgpu::Buffer,
-    counters: wgpu::Buffer,
-    visible: wgpu::Buffer,
-    /// Entries `visible` holds.
-    visible_capacity: u32,
-    /// The Clade budget's words ([`CLADE_WORDS`]), kept across frames.
-    clade: wgpu::Buffer,
-    placeholder_pool: wgpu::Buffer,
-    /// The bind group, with the buffers it binds.
-    bind_group: Option<(Vec<wgpu::Buffer>, wgpu::BindGroup)>,
-    /// Keep the list while nothing it is made from changes (`foliage.stored_reuse_lists`).
-    pub reuse: bool,
-    revision: StoredListRevision,
-    /// This frame's inputs, and the last dispatched ones with how many times in a row.
-    frame_key: Option<ListKey>,
-    listed_key: Option<ListKey>,
-    settled: u32,
-    /// When plants are listed near or far.
-    pub switch: ImpostorSwitch,
-    /// Metres past which no plant is listed; 0: no limit.
-    pub draw_distance: f32,
-    /// Thin far plants narrower than this many pixels in the cull, 0: off (`foliage.stored_thin_pixels`).
-    pub thin_pixels: f32,
-    /// The handover size in pixels under which a far plant is drawn as a point, 0: none
-    /// (`foliage.far_point_pixels`).
-    pub point_pixels: f32,
-    /// Placements of Clade plants drawn a frame, nearest plants first; the farthest past it draw
-    /// with the classic drawer (`foliage.clade_max_placements`, 0: no limit).
-    pub clade_budget: u32,
-    /// The stored plants' virtual-geometry run: until its pipelines landed
-    /// (`VgRunGate::pipelines_ready`), every plant it would draw goes to the
-    /// classic drawer instead, as one past the Clade budget does.
-    pub vg_gate: Option<helio_mesh_api::VgRunGate>,
-    pub layer_count: u32,
-    active: bool,
 }
 
 fn key(name: &'static str) -> helio_core::BufferKey {
     helio_core::BufferKey::of(name)
-}
-
-fn entry(binding: u32, resource: wgpu::BindingResource<'_>) -> wgpu::BindGroupEntry<'_> {
-    wgpu::BindGroupEntry { binding, resource }
 }
 
 fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
@@ -206,48 +168,69 @@ fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-/// The two stages' compute pipelines.
+/// The stages' compute pipelines: the first half's, then the second half's.
 pub struct StoredCullStages {
+    pub cell_args: wgpu::ComputePipeline,
     pub cells: wgpu::ComputePipeline,
     pub instances: wgpu::ComputePipeline,
     pub clade: wgpu::ComputePipeline,
+    pub settle: wgpu::ComputePipeline,
+    pub late_args: wgpu::ComputePipeline,
+    pub late_cells: wgpu::ComputePipeline,
+    pub late_instances: wgpu::ComputePipeline,
+    pub late_plants: wgpu::ComputePipeline,
 }
 
 /// The bind group layout of `stored_cull.wgsl`.
 pub fn cull_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("Stored Foliage Cull BGL"),
-            entries: &[
-                storage_entry(0, true),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
+        label: Some("Stored Foliage Cull BGL"),
+        entries: &[
+            storage_entry(0, true),
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
                 },
-                storage_entry(2, true),
-                storage_entry(3, true),
-                storage_entry(4, true),
-                storage_entry(5, true),
-                storage_entry(6, true),
-                storage_entry(7, true),
-                storage_entry(10, false),
-                storage_entry(11, false),
-                storage_entry(12, false),
-                storage_entry(13, false),
-                storage_entry(14, true),
-                storage_entry(15, true),
-                storage_entry(16, true),
-                storage_entry(17, true),
-                storage_entry(18, true),
-                storage_entry(19, true),
-                storage_entry(20, false),
-            ],
-        })
+                count: None,
+            },
+            storage_entry(2, true),
+            storage_entry(3, true),
+            storage_entry(4, true),
+            storage_entry(5, true),
+            storage_entry(6, true),
+            storage_entry(7, true),
+            // The depth pyramid: loaded, never sampled.
+            wgpu::BindGroupLayoutEntry {
+                binding: 8,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            storage_entry(10, false),
+            storage_entry(11, false),
+            storage_entry(12, false),
+            storage_entry(13, false),
+            storage_entry(14, true),
+            storage_entry(15, true),
+            storage_entry(16, true),
+            storage_entry(17, true),
+            storage_entry(18, true),
+            storage_entry(19, true),
+            storage_entry(20, false),
+            storage_entry(21, false),
+            storage_entry(22, false),
+            storage_entry(23, false),
+            storage_entry(24, false),
+        ],
+    })
 }
 
 /// The stages' pipelines over `bgl`.
@@ -274,23 +257,392 @@ pub fn cull_pipelines(device: &wgpu::Device, bgl: &wgpu::BindGroupLayout) -> Sto
         })
     };
     StoredCullStages {
+        cell_args: pipeline("Stored Foliage Cell Dispatch", "cs_cell_args"),
         cells: pipeline("Stored Foliage Cells", "cs_cells"),
         instances: pipeline("Stored Foliage Instances", "cs_instances"),
         clade: pipeline("Stored Foliage Clade Budget", "cs_clade"),
+        settle: pipeline("Stored Foliage Clades", "cs_settle"),
+        late_args: pipeline("Stored Foliage Late Dispatch", "cs_late_args"),
+        late_cells: pipeline("Stored Foliage Late Cells", "cs_late_cells"),
+        late_instances: pipeline("Stored Foliage Late Instances", "cs_late_instances"),
+        late_plants: pipeline("Stored Foliage Late Plants", "cs_late_plants"),
     }
 }
 
+/// The lists of what the first half sets aside: `cells` cells (8 bytes each) and `plants` plants
+/// ([`StoredVisible`] each), at least one entry each.
+fn late_lists(device: &wgpu::Device, cells: u32, plants: u32) -> (wgpu::Buffer, wgpu::Buffer) {
+    let buffer = |label: &str, size: u64| {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        })
+    };
+    (
+        buffer("Stored Foliage Late Cells", u64::from(cells.max(1)) * 8),
+        buffer("Stored Foliage Late Plants", u64::from(plants.max(1)) * std::mem::size_of::<StoredVisible>() as u64),
+    )
+}
+
+/// What the cull's stages write: the lists it publishes and its own work.
+#[derive(Clone)]
+pub struct StoredCullBuffers {
+    /// Surviving cells: (layer, cell) each, [`CELL_CAPACITY`] of them.
+    pub cell_list: wgpu::Buffer,
+    /// The plant stage's dispatch (x, 1, 1), then the cells asked for.
+    pub cell_args: wgpu::Buffer,
+    /// `cell_args`' dispatch words, copied between the stages: a buffer a stage writes as storage
+    /// cannot also be its indirect arguments in the same dispatch.
+    pub cell_dispatch: wgpu::Buffer,
+    /// [`StoredCounters`].
+    pub counters: wgpu::Buffer,
+    /// The visible list ([`STORED_VISIBLE`]).
+    pub visible: wgpu::Buffer,
+    /// Entries `visible` holds.
+    pub visible_capacity: u32,
+    /// The Clade budget's words ([`CLADE_WORDS`]), then its candidates ([`CLADE_CANDIDATES`]). Its cut
+    /// ([`CLADE_CUT`]) is kept across frames.
+    pub clade: wgpu::Buffer,
+    /// The near list ([`STORED_NEAR_LIST`]).
+    pub near_list: wgpu::Buffer,
+    /// The stages' words ([`StoredCullStages::WORK_WORDS`], `W_*`).
+    pub work: wgpu::Buffer,
+    /// `work`, copied for the stages it dispatches.
+    pub stage_dispatch: wgpu::Buffer,
+    /// Cells and plants the first half's depth test set aside for the second.
+    pub late_cells: wgpu::Buffer,
+    pub late_plants: wgpu::Buffer,
+}
+
+impl StoredCullBuffers {
+    fn new(device: &wgpu::Device, visible_entries: u32, late_cells: u32, late_plants: u32) -> Self {
+        let buffer = |label: &str, size: u64, usage: wgpu::BufferUsages| {
+            device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
+        };
+        let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
+        let indirect = wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST;
+        let visible_entries = visible_entries.clamp(1, VISIBLE_CAPACITY);
+        let work_bytes = u64::from(StoredCullStages::WORK_WORDS) * 4;
+        let late = late_lists(device, late_cells, late_plants);
+        Self {
+            cell_list: buffer("Stored Foliage Cell List", u64::from(CELL_CAPACITY) * 8, storage),
+            cell_args: buffer("Stored Foliage Cell Args", 16, storage),
+            cell_dispatch: buffer("Stored Foliage Cell Dispatch", 16, indirect),
+            counters: buffer("Stored Foliage Counters", std::mem::size_of::<StoredCounters>() as u64, storage),
+            visible: buffer(
+                "Stored Foliage Visible",
+                u64::from(visible_entries) * std::mem::size_of::<StoredVisible>() as u64,
+                storage,
+            ),
+            visible_capacity: visible_entries,
+            clade: buffer("Stored Foliage Clade Budget", u64::from(CLADE_WORDS + CLADE_CANDIDATES) * 4, storage),
+            near_list: buffer("Stored Foliage Near List", STORED_NEAR_LIST_BYTES, storage),
+            work: buffer("Stored Foliage Cull Work", work_bytes, storage),
+            stage_dispatch: buffer("Stored Foliage Stage Dispatch", work_bytes, indirect),
+            late_cells: late.0,
+            late_plants: late.1,
+        }
+    }
+
+    /// The stages' bind group over `uniforms`, the depth pyramid `hiz` and the pools they read, in the
+    /// order [`StoredCullStages::POOLS`] names.
+    pub fn bind_group(
+        &self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        uniforms: &wgpu::Buffer,
+        hiz: &wgpu::TextureView,
+        pools: &[&wgpu::Buffer; StoredCullStages::POOLS.len()],
+    ) -> wgpu::BindGroup {
+        fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
+            wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }
+        }
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Stored Foliage Cull BG"),
+            layout,
+            entries: &[
+                entry(0, pools[0]),
+                entry(1, uniforms),
+                entry(2, pools[1]),
+                entry(3, pools[2]),
+                entry(4, pools[3]),
+                entry(5, pools[4]),
+                entry(6, pools[5]),
+                entry(7, pools[6]),
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(hiz) },
+                entry(10, &self.cell_list),
+                entry(11, &self.cell_args),
+                entry(12, &self.counters),
+                entry(13, &self.visible),
+                entry(14, pools[7]),
+                entry(15, pools[8]),
+                entry(16, pools[9]),
+                entry(17, pools[10]),
+                entry(18, pools[11]),
+                entry(19, pools[12]),
+                entry(20, &self.clade),
+                entry(21, &self.near_list),
+                entry(22, &self.work),
+                entry(23, &self.late_cells),
+                entry(24, &self.late_plants),
+            ],
+        })
+    }
+}
+
+/// One compute pass of a stage: `Ok(n)` workgroups, or the dispatch at an offset of a buffer.
+fn stage(
+    encoder: &mut helio_core::CommandRecorder<'_>,
+    group: &wgpu::BindGroup,
+    label: &str,
+    pipeline: &wgpu::ComputePipeline,
+    groups: Result<u32, (&wgpu::Buffer, u64)>,
+) {
+    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(label), timestamp_writes: None });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, group, &[]);
+    match groups {
+        Ok(x) => pass.dispatch_workgroups(x, 1, 1),
+        Err((buffer, offset)) => pass.dispatch_workgroups_indirect(buffer, offset),
+    }
+}
+
+impl StoredCullStages {
+    /// Words of the stages' work buffer (`work` of the shader).
+    pub const WORK_WORDS: u32 = 20;
+    /// Word of the cell stage's dispatch (x, y, z).
+    pub const W_CELLS_DISPATCH: u32 = 0;
+    /// Word counting the cells the last frame's depth hid.
+    pub const W_HIDDEN_CELLS: u32 = 3;
+    /// Word of the dispatch of the second half's cell stage.
+    pub const W_LATE_CELLS_DISPATCH: u32 = 4;
+    /// Word holding the cells set aside for the second half.
+    pub const W_LATE_CELLS: u32 = 7;
+    /// Word of the dispatch of the second half's plant stage.
+    pub const W_LATE_PLANTS_DISPATCH: u32 = 8;
+    /// Word holding the plants set aside for the second half.
+    pub const W_LATE_PLANTS: u32 = 11;
+    /// Word counting the plants the last frame's depth hid.
+    pub const W_HIDDEN_PLANTS: u32 = 12;
+    /// Words counting the cells and plants set aside that this frame's depth did not hide.
+    pub const W_RECOVERED_CELLS: u32 = 13;
+    pub const W_RECOVERED_PLANTS: u32 = 14;
+    /// Word counting the near plants listed.
+    pub const W_NEAR_ASKED: u32 = 15;
+    /// Word of the dispatch of the stage that settles the Clades listed near.
+    pub const W_SETTLE_DISPATCH: u32 = 16;
+
+    /// Cells the second half holds: every cell a frame can list.
+    pub const LATE_CELL_CAPACITY: u32 = CELL_CAPACITY;
+    /// Plants the second half holds (16 bytes each, 16 MiB). A plant past it is listed by the first
+    /// half, untested, so the capacity bounds what depth can save and never what is drawn.
+    pub const LATE_PLANT_CAPACITY: u32 = 1 << 20;
+
+    /// The pools the stages read, in the order [`StoredCullBuffers::bind_group`] takes them (the
+    /// cameras first, which are not a pool).
+    pub const POOLS: [&'static str; 13] = [
+        "cameras",
+        STORED_INSTANCES_BUFFER,
+        STORED_INSTANCES_HANDLES,
+        STORED_CELLS_BUFFER,
+        STORED_CELLS_HANDLES,
+        STORED_TYPES_BUFFER,
+        STORED_TYPES_HANDLES,
+        STORED_LAYER_FLAGS,
+        STORED_LAYER_FLAG_HANDLES,
+        STORED_TYPE_GEOMETRY_BUFFER,
+        helio_mesh_api::OWNED_GEOMETRY.name(),
+        STORED_LAYER_ROWS.name(),
+        helio_mesh_api::OWNED_COMPOSED.name(),
+    ];
+
+    /// The buffers of a cull over a visible list of `visible_entries` entries (at most
+    /// [`VISIBLE_CAPACITY`]) whose second half holds `late_cells` cells and `late_plants` plants
+    /// (one entry each without a second half).
+    pub fn buffers(device: &wgpu::Device, visible_entries: u32, late_cells: u32, late_plants: u32) -> StoredCullBuffers {
+        StoredCullBuffers::new(device, visible_entries, late_cells, late_plants)
+    }
+
+    /// A depth pyramid that hides nothing (one texel of the farthest depth), for a group whose uniforms
+    /// have `hiz_valid` 0 or whose frame has no pyramid.
+    pub fn open_depth(device: &wgpu::Device) -> wgpu::TextureView {
+        device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("Stored Foliage Open Depth"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R32Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default())
+    }
+
+    /// Records the first half over a bound group: the counters, the work words and the near list's
+    /// header cleared, the cell stage sized by the layers' cells, then the cells and their plants.
+    /// `clade`: the Clade budget's stages too. They list the Clades for the near drawers, so without them
+    /// no plant of a layer that draws Clades reaches one.
+    pub fn record(
+        &self,
+        encoder: &mut helio_core::CommandRecorder<'_>,
+        group: &wgpu::BindGroup,
+        buffers: &StoredCullBuffers,
+        clade: bool,
+    ) {
+        let work_bytes = u64::from(Self::WORK_WORDS) * 4;
+        encoder.clear_buffer(&buffers.counters, 0, None);
+        encoder.clear_buffer(&buffers.work, 0, None);
+        encoder.clear_buffer(&buffers.near_list, 0, Some(u64::from(STORED_NEAR_LIST_HEADER_WORDS) * 4));
+        // This frame's counts; the cut, after them, is the last frame's.
+        encoder.clear_buffer(&buffers.clade, 0, Some(u64::from(CLADE_CUT) * 4));
+        stage(encoder, group, "Stored Foliage Cell Dispatch", &self.cell_args, Ok(1));
+        encoder.copy_buffer_to_buffer(&buffers.work, 0, &buffers.stage_dispatch, 0, work_bytes);
+        stage(
+            encoder,
+            group,
+            "Stored Foliage Cells",
+            &self.cells,
+            Err((&buffers.stage_dispatch, u64::from(Self::W_CELLS_DISPATCH) * 4)),
+        );
+        encoder.copy_buffer_to_buffer(&buffers.cell_args, 0, &buffers.cell_dispatch, 0, 16);
+        stage(encoder, group, "Stored Foliage Instances", &self.instances, Err((&buffers.cell_dispatch, 0)));
+        if clade {
+            stage(encoder, group, "Stored Foliage Clade Budget", &self.clade, Ok(1));
+            encoder.copy_buffer_to_buffer(&buffers.work, 0, &buffers.stage_dispatch, 0, work_bytes);
+            stage(
+                encoder,
+                group,
+                "Stored Foliage Clades",
+                &self.settle,
+                Err((&buffers.stage_dispatch, u64::from(Self::W_SETTLE_DISPATCH) * 4)),
+            );
+        }
+    }
+
+    /// Records the second half over a group that binds this frame's depth pyramid (and uniforms with
+    /// `hiz_valid` 1), after [`Self::record`] in the same frame: what the first half set aside is
+    /// listed unless this depth hides it too.
+    pub fn record_late(
+        &self,
+        encoder: &mut helio_core::CommandRecorder<'_>,
+        group: &wgpu::BindGroup,
+        buffers: &StoredCullBuffers,
+    ) {
+        let work_bytes = u64::from(Self::WORK_WORDS) * 4;
+        stage(encoder, group, "Stored Foliage Late Dispatch", &self.late_args, Ok(1));
+        encoder.copy_buffer_to_buffer(&buffers.work, 0, &buffers.stage_dispatch, 0, work_bytes);
+        stage(
+            encoder,
+            group,
+            "Stored Foliage Late Cells",
+            &self.late_cells,
+            Err((&buffers.stage_dispatch, u64::from(Self::W_LATE_CELLS_DISPATCH) * 4)),
+        );
+        encoder.copy_buffer_to_buffer(&buffers.cell_args, 0, &buffers.cell_dispatch, 0, 16);
+        stage(encoder, group, "Stored Foliage Late Instances", &self.late_instances, Err((&buffers.cell_dispatch, 0)));
+        stage(
+            encoder,
+            group,
+            "Stored Foliage Late Plants",
+            &self.late_plants,
+            Err((&buffers.stage_dispatch, u64::from(Self::W_LATE_PLANTS_DISPATCH) * 4)),
+        );
+    }
+}
+
+/// The pipelines and their layout, shared by the two halves.
+struct CullParts {
+    stages: StoredCullStages,
+    bgl: wgpu::BindGroupLayout,
+}
+
+/// What the first half leaves for the second on a frame it set plants aside: the pools it bound and
+/// the uniforms it culled with.
+struct LatePending {
+    pools: Vec<wgpu::Buffer>,
+    uniforms: StoredCullUniforms,
+}
+
+/// The two halves' link.
+#[derive(Default)]
+struct LateLink(Mutex<Option<LatePending>>);
+
+impl LateLink {
+    fn set(&self, pending: Option<LatePending>) {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = pending;
+    }
+
+    fn take(&self) -> Option<LatePending> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).take()
+    }
+}
+
+/// The stored foliage cull pass (the first half; [`Self::late_pass`] is the second).
+pub struct StoredCullPass {
+    parts: Arc<CullParts>,
+    uniforms: wgpu::Buffer,
+    buffers: StoredCullBuffers,
+    placeholder_pool: wgpu::Buffer,
+    /// Bound while the frame has no depth pyramid to cull by.
+    open_depth: wgpu::TextureView,
+    /// The bind group, with the pools and the pyramid it binds.
+    bind_group: Option<(Vec<wgpu::Buffer>, wgpu::TextureView, wgpu::BindGroup)>,
+    /// Keep the list while nothing it is made from changes (`foliage.stored_reuse_lists`).
+    pub reuse: bool,
+    revision: StoredListRevision,
+    /// This frame's inputs, and the last dispatched ones with how many times in a row.
+    frame_key: Option<ListKey>,
+    listed_key: Option<ListKey>,
+    settled: u32,
+    /// The second half, once one was taken: without it nothing is culled by depth.
+    late: Option<Arc<LateLink>>,
+    /// This frame's uniforms, and whether its first half culls by depth.
+    frame_uniforms: StoredCullUniforms,
+    /// The origin of the last frame culled: the frame's pyramid holds depth drawn in it.
+    depth_origin: Option<[u32; 3]>,
+    /// When plants are listed near or far.
+    pub switch: ImpostorSwitch,
+    /// Metres past which no plant is listed; 0: no limit.
+    pub draw_distance: f32,
+    /// The settings read every frame: thinning by size, the far points' size, the Clade budget's limit.
+    live: StoredLive,
+    /// Those the last frame was made with: while they differ from what they are now, a frame is asked for
+    /// (a viewport at rest draws none by itself).
+    drawn: StoredLiveValues,
+    /// The stored plants' virtual-geometry run: until its pipelines landed
+    /// (`VgRunGate::pipelines_ready`), every plant it would draw is listed far
+    /// (its impostor), as one past the Clade budget is.
+    pub vg_gate: Option<helio_mesh_api::VgRunGate>,
+    /// Where the run says what a bin of it holds (`VgRunOffers::cluster_capacity`): the Clade budget is a
+    /// share of it. `None`: no run, so no plant is drawn as a Clade.
+    vg_run: Option<VgRunOffers>,
+    /// The point the Clades' distances are measured from, in world space ([`held_eye`]).
+    clade_eye: Option<glam::DVec3>,
+    pub layer_count: u32,
+    active: bool,
+}
+
 impl StoredCullPass {
+    /// The graph texture the second half's pyramid of this frame's depth is built into
+    /// (`HiZBuildPass::mid_frame`, placed just before [`Self::late_pass`]).
+    pub const LATE_HIZ: &'static str = "foliage_stored_cull_hiz";
+
     /// Holds a visible list of `entries` entries, at most [`VISIBLE_CAPACITY`]
     /// (`foliage.stored_list_capacity_k`). The passes that read the list bound it by its length too.
+    /// Before [`Self::late_pass`], which shares the list.
     pub fn with_list_capacity(mut self, device: &wgpu::Device, entries: u32) -> Self {
         let entries = entries.clamp(1, VISIBLE_CAPACITY);
-        if entries != self.visible_capacity {
-            self.visible_capacity = entries;
-            self.visible = device.create_buffer(&wgpu::BufferDescriptor {
+        if entries != self.buffers.visible_capacity {
+            debug_assert!(self.late.is_none(), "the list is sized before the second half is taken");
+            self.buffers.visible_capacity = entries;
+            self.buffers.visible = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Stored Foliage Visible"),
                 size: u64::from(entries) * std::mem::size_of::<StoredVisible>() as u64,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             });
             self.bind_group = None;
@@ -298,15 +650,12 @@ impl StoredCullPass {
         self
     }
 
-    /// Plants under `pixels` of width are drawn as far points (`StoredPointsPass`); 0: none.
-    pub fn with_point_pixels(mut self, pixels: f32) -> Self {
-        self.point_pixels = pixels.max(0.0);
-        self
-    }
-
-    /// Clade plants draw at most `placements` placements a frame, nearest first; 0: no limit.
-    pub fn with_clade_budget(mut self, placements: u32) -> Self {
-        self.clade_budget = placements;
+    /// Reads the live settings from `live`: thinning far plants by size (`foliage.thin_size`,
+    /// a stable rank; `stored_expand` widens the survivors), the size under which a far plant is a point
+    /// (`foliage.far_point_size`, `StoredPointsPass`) and the Clade budget's limit
+    /// (`foliage.clade_max_clusters`).
+    pub fn with_live(mut self, live: StoredLive) -> Self {
+        self.live = live;
         self
     }
 
@@ -322,73 +671,80 @@ impl StoredCullPass {
         self
     }
 
-    /// The virtual-geometry run that draws this cull's near plants: plants go
-    /// to the classic drawer while its pipelines are still compiling.
-    pub fn with_vg_gate(mut self, gate: helio_mesh_api::VgRunGate) -> Self {
+    /// The virtual-geometry run that draws this cull's near plants: its plants are
+    /// listed far while its pipelines are still compiling, and past what `offers` says a bin of it
+    /// holds (the offers the gate is offered through; the run answers there once it is built).
+    pub fn with_vg_run(mut self, gate: helio_mesh_api::VgRunGate, offers: VgRunOffers) -> Self {
         self.vg_gate = Some(gate);
+        self.vg_run = Some(offers);
         self
     }
 
-    /// Thin far plants narrower than `pixels` in the cull, by a stable rank (`stored_expand` widens the survivors).
-    pub fn with_thin_pixels(mut self, pixels: f32) -> Self {
-        self.thin_pixels = pixels.max(0.0);
-        self
+    /// The second half, and with it the depth cull (`foliage.stored_cull_occlusion`): from here on the
+    /// first half sets aside the cells and far plants the last frame's depth hides, and the pass
+    /// returned lists those this frame's depth does not hide. It belongs in the G-buffer phase after
+    /// the drawers whose depth it should cull by, right after a `HiZBuildPass::mid_frame` into
+    /// [`Self::LATE_HIZ`], and before every pass that reads the far plants of the list (the near
+    /// plants' passes may run before it: no near plant is set aside). Taken once, after the list is
+    /// sized.
+    pub fn late_pass(&mut self, device: &wgpu::Device) -> StoredCullLatePass {
+        // The lists of what is set aside exist only with a second half.
+        let (late_cells, late_plants) =
+            late_lists(device, StoredCullStages::LATE_CELL_CAPACITY, StoredCullStages::LATE_PLANT_CAPACITY);
+        self.buffers.late_cells = late_cells;
+        self.buffers.late_plants = late_plants;
+        self.bind_group = None;
+        let link = Arc::new(LateLink::default());
+        self.late = Some(Arc::clone(&link));
+        StoredCullLatePass {
+            parts: Arc::clone(&self.parts),
+            buffers: self.buffers.clone(),
+            uniforms: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Stored Foliage Late Cull Uniforms"),
+                contents: bytemuck::bytes_of(&StoredCullUniforms::zeroed()),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            }),
+            open_depth: self.open_depth.clone(),
+            bind_group: None,
+            link,
+        }
     }
 
     pub fn new(device: &wgpu::Device, switch: ImpostorSwitch, draw_distance: f32) -> Self {
         let bgl = cull_layout(device);
         let stages = cull_pipelines(device, &bgl);
-        let buffer = |label: &str, size: u64, usage: wgpu::BufferUsages| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size,
-                usage,
-                mapped_at_creation: false,
-            })
-        };
-        let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
         Self {
-            cell_pipeline: stages.cells,
-            instance_pipeline: stages.instances,
-            clade_pipeline: stages.clade,
-            bgl,
+            parts: Arc::new(CullParts { stages, bgl }),
             uniforms: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Stored Foliage Cull Uniforms"),
                 contents: bytemuck::bytes_of(&StoredCullUniforms::zeroed()),
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             }),
-            cell_list: buffer("Stored Foliage Cell List", CELL_CAPACITY as u64 * 8, storage),
-            cell_args: buffer("Stored Foliage Cell Args", 16, storage | wgpu::BufferUsages::COPY_SRC),
-            cell_dispatch: buffer(
-                "Stored Foliage Cell Dispatch",
-                16,
-                wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
-            ),
-            counters: buffer(
-                "Stored Foliage Counters",
-                std::mem::size_of::<StoredCounters>() as u64,
-                storage | wgpu::BufferUsages::COPY_SRC,
-            ),
-            visible: buffer(
-                "Stored Foliage Visible",
-                VISIBLE_CAPACITY as u64 * std::mem::size_of::<StoredVisible>() as u64,
-                storage,
-            ),
-            clade: buffer("Stored Foliage Clade Budget", u64::from(CLADE_WORDS) * 4, storage | wgpu::BufferUsages::COPY_SRC),
-            placeholder_pool: buffer("Stored Foliage Placeholder Pool", 64, storage),
-            visible_capacity: VISIBLE_CAPACITY,
+            // Without a second half nothing is set aside: one entry each.
+            buffers: StoredCullBuffers::new(device, VISIBLE_CAPACITY, 1, 1),
+            placeholder_pool: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Stored Foliage Placeholder Pool"),
+                size: 64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            open_depth: StoredCullStages::open_depth(device),
             bind_group: None,
             reuse: false,
             revision: StoredListRevision::default(),
             frame_key: None,
             listed_key: None,
             settled: 0,
+            late: None,
+            frame_uniforms: StoredCullUniforms::zeroed(),
+            depth_origin: None,
             switch,
             draw_distance,
-            thin_pixels: 0.0,
-            point_pixels: 0.0,
-            clade_budget: 0,
+            drawn: StoredLive::default().get(),
+            live: StoredLive::default(),
             vg_gate: None,
+            vg_run: None,
+            clade_eye: None,
             layer_count: 0,
             active: false,
         }
@@ -418,13 +774,23 @@ impl RenderPass for StoredCullPass {
         LIST
     }
 
+    fn reads(&self) -> &'static [&'static str] {
+        // The frame's pyramid (the last frame's depth), only where the first half culls by it.
+        if self.late.is_some() {
+            &[helio_frame_api::depth::HIZ]
+        } else {
+            &[]
+        }
+    }
+
     fn writes(&self) -> &'static [&'static str] {
-        &[STORED_VISIBLE, STORED_COUNTERS]
+        &[STORED_VISIBLE, STORED_COUNTERS, STORED_NEAR_LIST]
     }
 
     fn publish<'a>(&self, frame: &mut helio_core::ResourceRegistry<'a>) {
-        frame.write_buffer_binding(STORED_VISIBLE, &self.visible, "StoredFoliageCull");
-        frame.write_buffer_binding(STORED_COUNTERS, &self.counters, "StoredFoliageCull");
+        frame.write_buffer_binding(STORED_VISIBLE, &self.buffers.visible, "StoredFoliageCull");
+        frame.write_buffer_binding(STORED_COUNTERS, &self.buffers.counters, "StoredFoliageCull");
+        frame.write_buffer_binding(STORED_NEAR_LIST, &self.buffers.near_list, "StoredFoliageCull");
     }
 
     fn render_pass_descriptor<'a>(
@@ -436,7 +802,23 @@ impl RenderPass for StoredCullPass {
         None
     }
 
+    /// A live setting changed since the last frame was made: a host that draws on demand draws another.
+    fn needs_frame(&self) -> bool {
+        self.live.get() != self.drawn
+    }
+
+    /// After a change the list is right from the second frame on.
+    fn settling_frames(&self) -> u32 {
+        SETTLE
+    }
+
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
+        let live = self.live.get();
+        self.drawn = live;
+        // Nothing waits for the second half until this frame's first half has run.
+        if let Some(link) = self.late.as_ref() {
+            link.set(None);
+        }
         // The layers to visit are listed by their owner (`foliage_stored_layer_rows`: the count, then
         // the rows, a layer's row being its entity's index into the pools' handle tables, which the
         // number of entities in the level bounds, not the number of layers). The workgroup rows
@@ -453,17 +835,21 @@ impl RenderPass for StoredCullPass {
             && ctx.scene_buffers.get(key(STORED_TYPES_BUFFER)).is_some();
         if !self.active {
             self.listed_key = None;
+            self.depth_origin = None;
             return Ok(());
         }
+        let eye = ctx.camera_data.position_near;
+        let clade_eye = held_eye(self.clade_eye, ctx.world_origin + glam::DVec3::new(eye[0].into(), eye[1].into(), eye[2].into()));
+        self.clade_eye = Some(clade_eye);
+        let capacity = self.vg_run.as_ref().map_or(0, VgRunOffers::cluster_capacity);
         let max_dim = ctx.width.max(ctx.height).max(1);
-        let uniforms = StoredCullUniforms {
+        let mut uniforms = StoredCullUniforms {
             layer_count: self.layer_count,
             screen_width: ctx.width,
             screen_height: ctx.height,
             hiz_mip_count: (u32::BITS - max_dim.leading_zeros()).max(1),
-            // The cull reads no depth; the field is the visibility snippet's.
             hiz_valid: 0,
-            visible_capacity: self.visible_capacity,
+            visible_capacity: self.buffers.visible_capacity,
             cell_capacity: CELL_CAPACITY,
             _pad: 0,
             view_height: ctx.height as f32,
@@ -478,26 +864,44 @@ impl RenderPass for StoredCullPass {
                 origin
             },
             points: [
-                // Points need the meshes' mean look of each atlas: without it nothing would draw them.
-                if ctx.scene_buffers.get(key(helio_mesh_api::IMPOSTOR_MEAN.name())).is_some() {
-                    self.point_pixels
+                // Points need the thumbs of each atlas: without them nothing would draw them.
+                if ctx.scene_buffers.get(key(helio_mesh_api::IMPOSTOR_THUMBS.name())).is_some() {
+                    live.point_pixels
                 } else {
                     0.0
                 },
                 POINT_BAND,
-                self.thin_pixels,
-                self.clade_budget as f32,
+                live.thin_pixels,
+                clade_clusters(live.clade_max_clusters, capacity) as f32,
             ],
+            clade_eye: {
+                let at = (clade_eye - ctx.world_origin).as_vec3();
+                [at.x, at.y, at.z, crate::stored_vg::PROXY_MAX_ERROR_PIXELS]
+            },
         };
-        ctx.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
         self.frame_key = self.reuse.then(|| ListKey {
             camera_generation: ctx.camera_generation,
             camera: steady_camera(ctx.camera_data),
             pools: pools_signature(ctx.scene_buffers, self.scene_buffers()),
             uniforms: key_bytes(uniforms),
         });
-        // The second stage's dispatch: x is raised by the first stage, y and z stay 1.
-        ctx.write_buffer(&self.cell_args, 0, bytemuck::cast_slice(&[0u32, 1, 1, 0]));
+        // The first half culls by the frame's pyramid where there is a second half to list what it
+        // sets aside, the pyramid holds a frame's depth (not on the first frame, nor after a resize),
+        // and that depth was drawn in this frame's origin (the plants are tested where they stand now,
+        // through the last frame's view). Not on a list that will be kept: a kept list is read on
+        // frames that test nothing, so it holds every plant in the view.
+        let origin = [uniforms.origin[0], uniforms.origin[1], uniforms.origin[2]].map(f32::to_bits);
+        let keeping = self.frame_key.is_some() && self.frame_key == self.listed_key;
+        let depth_holds = ctx.frame_num > 0
+            && !ctx.resize
+            && self.depth_origin == Some(origin)
+            && ctx.registry.contains(helio_frame_api::depth::HIZ);
+        self.depth_origin = Some(origin);
+        if self.late.is_some() && depth_holds && !keeping {
+            uniforms.hiz_valid = 1;
+        }
+        self.frame_uniforms = uniforms;
+        ctx.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
         Ok(())
     }
 
@@ -511,53 +915,31 @@ impl RenderPass for StoredCullPass {
                 .map(|handle| handle.buffer.clone())
                 .unwrap_or_else(|| self.placeholder_pool.clone())
         };
-        let buffers = vec![
-            ctx.camera.clone(),
-            pool(STORED_INSTANCES_BUFFER),
-            pool(STORED_INSTANCES_HANDLES),
-            pool(STORED_CELLS_BUFFER),
-            pool(STORED_CELLS_HANDLES),
-            pool(STORED_TYPES_BUFFER),
-            pool(STORED_TYPES_HANDLES),
-            pool(STORED_LAYER_FLAGS),
-            pool(STORED_LAYER_FLAG_HANDLES),
-            pool(STORED_TYPE_GEOMETRY_BUFFER),
-            pool(helio_mesh_api::OWNED_GEOMETRY.name()),
-            pool(STORED_LAYER_ROWS.name()),
-            pool(helio_mesh_api::OWNED_COMPOSED.name()),
-        ];
-        // The pools can be replaced when they grow: rebuilt only then.
-        let stale = self.bind_group.as_ref().is_none_or(|(held, _)| {
-            held.len() != buffers.len() || held.iter().zip(&buffers).any(|(a, b)| a != b)
+        // In the order of `StoredCullStages::POOLS`.
+        let mut buffers = vec![ctx.camera.clone()];
+        buffers.extend(StoredCullStages::POOLS[1..].iter().map(|name| pool(*name)));
+        let hiz = if self.frame_uniforms.hiz_valid != 0 {
+            ctx.resource_pool.get_view_2d(helio_frame_api::depth::HIZ).unwrap_or(&self.open_depth).clone()
+        } else {
+            self.open_depth.clone()
+        };
+        // The pools can be replaced when they grow, and the pyramid with the graph: rebuilt only then.
+        let stale = self.bind_group.as_ref().is_none_or(|(held, depth, _)| {
+            *depth != hiz || held.len() != buffers.len() || held.iter().zip(&buffers).any(|(a, b)| a != b)
         });
         if stale {
-            let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Stored Foliage Cull BG"),
-                layout: &self.bgl,
-                entries: &[
-                    entry(0, buffers[0].as_entire_binding()),
-                    entry(1, self.uniforms.as_entire_binding()),
-                    entry(2, buffers[1].as_entire_binding()),
-                    entry(3, buffers[2].as_entire_binding()),
-                    entry(4, buffers[3].as_entire_binding()),
-                    entry(5, buffers[4].as_entire_binding()),
-                    entry(6, buffers[5].as_entire_binding()),
-                    entry(7, buffers[6].as_entire_binding()),
-                    entry(10, self.cell_list.as_entire_binding()),
-                    entry(11, self.cell_args.as_entire_binding()),
-                    entry(12, self.counters.as_entire_binding()),
-                    entry(13, self.visible.as_entire_binding()),
-                    entry(14, buffers[7].as_entire_binding()),
-                    entry(15, buffers[8].as_entire_binding()),
-                    entry(16, buffers[9].as_entire_binding()),
-                    entry(17, buffers[10].as_entire_binding()),
-                    entry(18, buffers[11].as_entire_binding()),
-                    entry(19, buffers[12].as_entire_binding()),
-                    entry(20, self.clade.as_entire_binding()),
-                ],
+            // A pool replaced: the list is made again. A pyramid swapped alone leaves it as it is.
+            let pools_moved = self.bind_group.as_ref().is_none_or(|(held, _, _)| {
+                held.len() != buffers.len() || held.iter().zip(&buffers).any(|(a, b)| a != b)
             });
-            self.bind_group = Some((buffers, group));
-            self.listed_key = None;
+            let pools: Vec<&wgpu::Buffer> = buffers.iter().collect();
+            let pools: &[&wgpu::Buffer; StoredCullStages::POOLS.len()] =
+                pools.as_slice().try_into().expect("one buffer a pool");
+            let group = self.buffers.bind_group(ctx.device, &self.parts.bgl, &self.uniforms, &hiz, pools);
+            self.bind_group = Some((buffers, hiz, group));
+            if pools_moved {
+                self.listed_key = None;
+            }
         }
         // The list of the same inputs is still in the buffers: keep it.
         if self.frame_key.is_some() && self.frame_key == self.listed_key {
@@ -570,39 +952,84 @@ impl RenderPass for StoredCullPass {
         self.settled += 1;
         self.listed_key = self.frame_key.clone();
         self.revision.advance();
-        let (_, group) = self.bind_group.as_ref().expect("built above");
+        let (pools, _, group) = self.bind_group.as_ref().expect("built above");
 
         // The graphics encoder: what reads the list is recorded there too.
         let mut encoder = ctx.graphics_cmds();
-        encoder.clear_buffer(&self.counters, 0, None);
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("Stored Foliage Cells"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.cell_pipeline);
-            pass.set_bind_group(0, group, &[]);
-            pass.dispatch_workgroups(MAX_CELLS_PER_LAYER.div_ceil(WORKGROUP), self.layer_count, 1);
+        // The gate is open while some layer draws with virtual geometry: without one there is no Clade.
+        let clades = self.vg_gate.as_ref().is_some_and(helio_mesh_api::VgRunGate::is_open);
+        self.parts.stages.record(&mut encoder, group, &self.buffers, clades);
+        // What was set aside waits for the second half, with what this half culled with.
+        if self.frame_uniforms.hiz_valid != 0 {
+            if let Some(link) = self.late.as_ref() {
+                link.set(Some(LatePending { pools: pools.clone(), uniforms: self.frame_uniforms }));
+            }
         }
-        encoder.copy_buffer_to_buffer(&self.cell_args, 0, &self.cell_dispatch, 0, 16);
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("Stored Foliage Instances"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.instance_pipeline);
-            pass.set_bind_group(0, group, &[]);
-            pass.dispatch_workgroups_indirect(&self.cell_dispatch, 0);
+        Ok(())
+    }
+}
+
+/// The second half of the stored cull ([`StoredCullPass::late_pass`]): on a frame whose first half set
+/// cells and plants aside, lists those this frame's depth does not hide. Cost follows what was set
+/// aside; nothing is recorded on a frame the first half kept its list or culled by the view alone.
+pub struct StoredCullLatePass {
+    parts: Arc<CullParts>,
+    buffers: StoredCullBuffers,
+    /// The first half's uniforms with this half's depth valid.
+    uniforms: wgpu::Buffer,
+    open_depth: wgpu::TextureView,
+    bind_group: Option<(Vec<wgpu::Buffer>, wgpu::TextureView, wgpu::BindGroup)>,
+    link: Arc<LateLink>,
+}
+
+impl RenderPass for StoredCullLatePass {
+    fn name(&self) -> &'static str {
+        "StoredFoliageCullLate"
+    }
+
+    fn reads(&self) -> &'static [&'static str] {
+        &[STORED_VISIBLE, STORED_COUNTERS, StoredCullPass::LATE_HIZ]
+    }
+
+    fn render_pass_descriptor<'a>(
+        &'a self,
+        _target: &'a wgpu::TextureView,
+        _depth: &'a wgpu::TextureView,
+        _resources: &'a helio_core::ResourceRegistry<'a>,
+    ) -> Option<wgpu::RenderPassDescriptor<'a>> {
+        None
+    }
+
+    fn prepare(&mut self, _ctx: &PrepareContext) -> HelioResult<()> {
+        Ok(())
+    }
+
+    fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
+        let Some(pending) = self.link.take() else {
+            return Ok(());
+        };
+        // Without this frame's pyramid nothing is proven hidden: everything set aside is listed.
+        let hiz = ctx.resource_pool.get_view_2d(StoredCullPass::LATE_HIZ).unwrap_or(&self.open_depth).clone();
+        let stale = self.bind_group.as_ref().is_none_or(|(held, depth, _)| {
+            *depth != hiz || held.len() != pending.pools.len() || held.iter().zip(&pending.pools).any(|(a, b)| a != b)
+        });
+        if stale {
+            let pools: Vec<&wgpu::Buffer> = pending.pools.iter().collect();
+            let pools: &[&wgpu::Buffer; StoredCullStages::POOLS.len()] =
+                pools.as_slice().try_into().expect("one buffer a pool");
+            let group = self.buffers.bind_group(ctx.device, &self.parts.bgl, &self.uniforms, &hiz, pools);
+            self.bind_group = Some((pending.pools, hiz, group));
         }
-        if self.clade_budget > 0 {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("Stored Foliage Clade Budget"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.clade_pipeline);
-            pass.set_bind_group(0, group, &[]);
-            pass.dispatch_workgroups(1, 1, 1);
-        }
+        // Written here, not in `prepare`: the first half's uniforms are this frame's only once it ran.
+        // Queue writes land before the frame's commands are submitted.
+        ctx.queue.write_buffer(
+            &self.uniforms,
+            0,
+            bytemuck::bytes_of(&StoredCullUniforms { hiz_valid: 1, ..pending.uniforms }),
+        );
+        let (_, _, group) = self.bind_group.as_ref().expect("built above");
+        let mut encoder = ctx.graphics_cmds();
+        self.parts.stages.record_late(&mut encoder, group, &self.buffers);
         Ok(())
     }
 }
@@ -612,4 +1039,112 @@ impl RenderPass for StoredCullPass {
 pub fn origin_of(origin: glam::DVec3) -> [f32; 4] {
     let o = origin.as_vec3();
     [o.x, o.y, o.z, 0.0]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A `const NAME: u32 = <n>u;` of the cull's shader.
+    fn shader_constant(name: &str) -> u32 {
+        let source = include_str!("../shaders/stored_cull.wgsl");
+        let declared = format!("const {name}: u32 = ");
+        let at = source.find(&declared).unwrap_or_else(|| panic!("no {name}")) + declared.len();
+        let digits: String = source[at..].chars().take_while(char::is_ascii_digit).collect();
+        assert!(source[at + digits.len()..].starts_with("u;"), "{name} is a u32 literal");
+        digits.parse().unwrap_or_else(|_| panic!("{name} has no value"))
+    }
+
+    /// The loops of the cull whose trip count the data decides are bounded by the constants the Rust
+    /// side sizes its buffers and dispatches by (`.agents/SHADER_LOOP_AUDIT.md`).
+    #[test]
+    fn the_shader_s_loop_bounds_are_the_rust_s() {
+        assert_eq!(shader_constant("STORED_MAX_LAYERS"), MAX_LAYERS);
+        assert_eq!(shader_constant("STORED_MAX_CELLS_PER_LAYER"), helio_foliage_api::MAX_CELLS_PER_LAYER);
+        assert_eq!(shader_constant("WG_SIZE"), 64);
+        // A layer's types are searched for the widest only up to a bound, past which the cell is not
+        // bounded by a box at all.
+        assert!(shader_constant("STORED_SPREAD_TYPES") <= 1024);
+    }
+
+    #[test]
+    fn the_shader_s_work_words_are_the_rust_s() {
+        for (name, word) in [
+            ("W_CELLS_DISPATCH", StoredCullStages::W_CELLS_DISPATCH),
+            ("W_HIDDEN_CELLS", StoredCullStages::W_HIDDEN_CELLS),
+            ("W_LATE_CELLS_DISPATCH", StoredCullStages::W_LATE_CELLS_DISPATCH),
+            ("W_LATE_CELLS", StoredCullStages::W_LATE_CELLS),
+            ("W_LATE_PLANTS_DISPATCH", StoredCullStages::W_LATE_PLANTS_DISPATCH),
+            ("W_LATE_PLANTS", StoredCullStages::W_LATE_PLANTS),
+            ("W_HIDDEN_PLANTS", StoredCullStages::W_HIDDEN_PLANTS),
+            ("W_RECOVERED_CELLS", StoredCullStages::W_RECOVERED_CELLS),
+            ("W_RECOVERED_PLANTS", StoredCullStages::W_RECOVERED_PLANTS),
+            ("W_NEAR_ASKED", StoredCullStages::W_NEAR_ASKED),
+            ("W_SETTLE_DISPATCH", StoredCullStages::W_SETTLE_DISPATCH),
+        ] {
+            assert_eq!(shader_constant(name), word, "{name}");
+            assert!(word < StoredCullStages::WORK_WORDS, "{name}");
+        }
+        assert!(include_str!("../shaders/stored_cull.wgsl").contains("work: array<atomic<u32>, 20>"));
+        assert_eq!(StoredCullStages::WORK_WORDS, 20);
+        // Each dispatch is three words that no counter shares.
+        for dispatch in [
+            StoredCullStages::W_CELLS_DISPATCH,
+            StoredCullStages::W_LATE_CELLS_DISPATCH,
+            StoredCullStages::W_LATE_PLANTS_DISPATCH,
+            StoredCullStages::W_SETTLE_DISPATCH,
+        ] {
+            assert!(dispatch + 3 <= StoredCullStages::WORK_WORDS);
+            for counter in [
+                StoredCullStages::W_HIDDEN_CELLS,
+                StoredCullStages::W_LATE_CELLS,
+                StoredCullStages::W_LATE_PLANTS,
+                StoredCullStages::W_HIDDEN_PLANTS,
+                StoredCullStages::W_RECOVERED_CELLS,
+                StoredCullStages::W_RECOVERED_PLANTS,
+                StoredCullStages::W_NEAR_ASKED,
+            ] {
+                assert!(!(dispatch..dispatch + 3).contains(&counter));
+            }
+        }
+    }
+
+    /// The budget buffer is laid out as the shader reads it, and what is cleared each frame ends at the cut.
+    #[test]
+    fn the_shader_s_clade_words_are_the_rust_s() {
+        use crate::clade_budget as budget;
+        for (name, word) in [
+            ("CLADE_BINS", budget::CLADE_BINS),
+            ("CLADE_LISTED", budget::CLADE_LISTED),
+            ("CLADE_ASKED", budget::CLADE_ASKED),
+            ("CLADE_KEPT", budget::CLADE_KEPT),
+            ("CLADE_CUT", budget::CLADE_CUT),
+            ("CLADE_CANDIDATES", CLADE_WORDS),
+            ("CLADE_CANDIDATE_BIN_SHIFT", budget::CLADE_CANDIDATE_BIN_SHIFT),
+        ] {
+            assert_eq!(shader_constant(name), word, "{name}");
+        }
+        assert!([budget::CLADE_LISTED, budget::CLADE_ASKED, budget::CLADE_KEPT].iter().all(|word| *word < CLADE_CUT));
+    }
+
+    /// The mark of a far point in the late list is a bit no listed entry uses: above the class bits,
+    /// below the depth bin.
+    #[test]
+    fn the_late_point_mark_is_a_free_bit_of_an_entry() {
+        let source = include_str!("../shaders/stored_cull.wgsl");
+        assert!(source.contains("const STORED_LATE_POINT: u32 = 0x80000u;"));
+        let mark = 0x80000u32;
+        let classes = (helio_foliage_api::CLASS_NEAR | helio_foliage_api::CLASS_FAR) << 16;
+        assert_eq!(mark & classes, 0);
+        assert_eq!(mark & 0xffff, 0);
+        assert!(mark < 1 << helio_foliage_api::DEPTH_BIN_SHIFT);
+    }
+
+    /// A list that will be kept is the same list whether or not this frame culled by depth.
+    #[test]
+    fn the_list_key_ignores_the_depth_flag() {
+        let uniforms = StoredCullUniforms { layer_count: 3, hiz_valid: 1, ..StoredCullUniforms::zeroed() };
+        assert_eq!(key_bytes(uniforms), key_bytes(StoredCullUniforms { hiz_valid: 0, ..uniforms }));
+        assert_ne!(key_bytes(uniforms), key_bytes(StoredCullUniforms { layer_count: 4, ..uniforms }));
+    }
 }

@@ -21,6 +21,8 @@ pulsar_scenedb_derive = { workspace = true }
 pulsar_world_registry = { workspace = true }
 pulsar_scene_model = { workspace = true }
 engine_state = { workspace = true }
+# Settings that contradict each other, for the Problems panel (`settings_findings`).
+pulsar_findings = { workspace = true }
 helio_component = { workspace = true }
 # The level rules' ordering and the project's resolved settings. The game's
 # slim feature set (as pulsar_game): linking the plugin must not pull the

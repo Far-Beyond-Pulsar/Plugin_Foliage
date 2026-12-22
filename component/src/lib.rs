@@ -23,6 +23,7 @@
 
 pub mod canopy;
 pub mod foliage;
+mod settings_findings;
 pub mod stored;
 pub mod stored_host;
 pub mod stored_level;
@@ -270,12 +271,21 @@ pub fn render_features() -> helio_feature_api::FeatureSet {
     helio_feature_api::FeatureSet::new().with(helio_pass_foliage_gbuffer::FoliageFeature)
 }
 
-/// The features' settings from the project's foliage settings.
+/// The features' settings from the project's foliage settings: those the graph is built with, and where its
+/// passes read the live ones every frame (`helio_pass_foliage_place::StoredLive`).
 pub fn configure_renderer(config: helio::RendererConfig) -> helio::RendererConfig {
+    use helio_pass_foliage_place::{StoredLive, StoredLiveValues};
+    let mut config = config.with_feature(project_foliage_settings());
+    config.features.insert_scaled(|scale| {
+        StoredLive::from_source(move || StoredLiveValues::from(&project_foliage_settings()).at_scale(scale))
+    });
+    config
+}
+
+/// The project's foliage settings now (resolved again only after a project setting changed).
+pub(crate) fn project_foliage_settings() -> helio_pass_foliage_place::FoliageSettings {
     use engine_backend::subsystems::render::helio_renderer::project_settings;
-    config.with_feature(helio_pass_foliage_place::FoliageSettings::from_settings(
-        &project_settings::resolved(&helio_pass_foliage_place::FOLIAGE),
-    ))
+    helio_pass_foliage_place::FoliageSettings::from_settings(&project_settings::resolved(&helio_pass_foliage_place::FOLIAGE))
 }
 
 #[cfg(test)]

@@ -9,7 +9,9 @@
 // Stored foliage near the camera as real geometry for the meshes' classic G-buffer drawer
 // (`helio_mesh_api::ClassicSources`). Reads the plants the cull listed with CLASS_NEAR
 // (`stored_cull.wgsl`: a plant is near only where the meshes hold its type's sections and its layer
-// did not ask for virtual geometry) and writes what the drawer reads of an instance source: a
+// did not ask for virtual geometry) through the cull's near list (`helio_foliage_api::STORED_NEAR_LIST`:
+// the index in the visible list of each near plant), so every stage runs one lane a near plant and none
+// scans the visible list, and writes what the drawer reads of an instance source: a
 // `GpuInstanceData` row a plant and section, the `visible` list, and one indexed indirect draw a
 // section of the meshes' section table (`OWNED_GEOMETRY_SECTIONS`, the draw's index is the section's
 // row, so the draws of one type's sections are the table's rows).
@@ -17,10 +19,10 @@
 // The structure is the reference's near drawer (a counting sort of the near plants into one draw per
 // variant and part, `refsrc/.../near.rs`): count, lay out, fill.
 //
-//   cs_args    one lane    the list's length -> the dispatch of the next stages
-//   cs_count   a lane a plant -> instances a section (`table[row].count`)
+//   cs_args    one lane    the near list's length -> the dispatch of the next stages
+//   cs_count   a lane a near plant -> instances a section (`table[row].count`)
 //   cs_layout  one lane    -> each section's first row and room, its draw (instance count zero)
-//   cs_list    a lane a plant -> the rows, `visible`, the draws' instance counts
+//   cs_list    a lane a near plant -> the rows, `visible`, the draws' instance counts
 //
 // Rows past the capacity are dropped and counted (`work[W_OVERFLOW]`). A plant keeps the
 // impostor's bounding sphere (`stored_sphere`) and, where its type's atlas is resident,
@@ -66,6 +68,8 @@ struct NearUniforms {
 @group(0) @binding(16) var<storage, read_write> draws: array<atomic<u32>>;
 @group(0) @binding(17) var<storage, read_write> out_instances: array<GpuInstanceData>;
 @group(0) @binding(18) var<storage, read_write> out_visible: array<u32>;
+// The cull's near list: a header, then the index in `visible` of each plant listed with CLASS_NEAR.
+@group(0) @binding(19) var<storage, read> near_list: array<u32>;
 
 const LANES: u32 = 64u;
 const GROUPS_X: u32 = 65535u;
@@ -76,8 +80,32 @@ const W_ROWS_ASKED: u32 = 4u;
 const W_OVERFLOW: u32 = 5u;
 const W_PLANTS: u32 = 6u;
 
+// Entries of the visible list a near entry may name.
 fn plants_listed() -> u32 {
     return min(counters[C_VISIBLE], min(near.visible_capacity, arrayLength(&visible)));
+}
+
+// Near plants the cull listed: the near list's count, never past what the list holds.
+fn near_listed() -> u32 {
+    let words = arrayLength(&near_list);
+    let room = min(STORED_NEAR_LIST_CAPACITY, words - min(words, STORED_NEAR_LIST_HEADER_WORDS));
+    if words <= STORED_NEAR_LIST_COUNT_WORD {
+        return 0u;
+    }
+    return min(near_list[STORED_NEAR_LIST_COUNT_WORD], room);
+}
+
+// The listed plant near entry `entry` names. An entry that names nothing is a plant of no class, which
+// no stage draws.
+fn near_plant(entry: u32) -> StoredVisible {
+    if entry >= near_listed() {
+        return StoredVisible(0u, 0u, 0u, 0u);
+    }
+    let at = near_list[stored_near_list_word(entry)];
+    if at >= plants_listed() {
+        return StoredVisible(0u, 0u, 0u, 0u);
+    }
+    return visible[at];
 }
 
 fn find_ready(key: vec4<u32>) -> u32 {
@@ -148,9 +176,9 @@ fn near_geometry(v: StoredVisible) -> u32 {
     if ((v.kind_class >> 16u) & CLASS_NEAR) == 0u || v.layer >= arrayLength(&type_handles) {
         return OWNED_NONE;
     }
-    // Virtual geometry draws it, unless the cull gave a Clade past its budget back to this drawer.
-    let classic = ((v.kind_class >> 16u) & CLASS_CLASSIC) != 0u;
-    if !classic && stored_near_draws_vg(v.layer, v.kind_class & 0xffffu) {
+    // A layer that asked for virtual geometry draws its near plants as their Clade and as nothing else:
+    // none of its plants is drawn here, whatever the cull listed.
+    if stored_layer_draws_vg(v.layer) {
         return OWNED_NONE;
     }
     return stored_classic_geometry(v.layer, v.kind_class & 0xffffu);
@@ -158,7 +186,7 @@ fn near_geometry(v: StoredVisible) -> u32 {
 
 @compute @workgroup_size(1)
 fn cs_args() {
-    let groups = (plants_listed() + LANES - 1u) / LANES;
+    let groups = (near_listed() + LANES - 1u) / LANES;
     atomicStore(&work[W_NEXT_DISPATCH], min(groups, GROUPS_X));
     atomicStore(&work[W_NEXT_DISPATCH + 1u], max((groups + GROUPS_X - 1u) / GROUPS_X, 1u));
     atomicStore(&work[W_NEXT_DISPATCH + 2u], 1u);
@@ -170,17 +198,15 @@ fn entry_index(workgroup: vec3<u32>, lane: u32) -> u32 {
 
 @compute @workgroup_size(64)
 fn cs_count(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
-    let entry = entry_index(workgroup, lane);
-    if entry >= plants_listed() {
-        return;
-    }
-    let found = near_geometry(visible[entry]);
+    let plant = near_plant(entry_index(workgroup, lane));
+    let found = near_geometry(plant);
     if found == OWNED_NONE {
         return;
     }
     let geometry = owned_geometry[found];
-    let at = placed(visible[entry]);
-    for (var s = 0u; s < geometry.section_count; s++) {
+    let at = placed(plant);
+    // No more rounds than the draws there are: a row past them draws nothing.
+    for (var s = 0u; s < min(geometry.section_count, near.draw_count); s++) {
         let row = geometry.section_first + s;
         if row < near.draw_count && row < arrayLength(&section_rows) && section_rows[row].index_count != 0u
             && section_visible(at.model, at.scale, section_rows[row].bounds) {
@@ -220,11 +246,7 @@ fn cs_layout() {
 
 @compute @workgroup_size(64)
 fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
-    let entry = entry_index(workgroup, lane);
-    if entry >= plants_listed() {
-        return;
-    }
-    let v = visible[entry];
+    let v = near_plant(entry_index(workgroup, lane));
     let found = near_geometry(v);
     if found == OWNED_NONE {
         return;
@@ -246,7 +268,7 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
         flags = flags | INSTANCE_FLAG_IMPOSTOR_READY;
     }
     var written = 0u;
-    for (var s = 0u; s < geometry.section_count; s++) {
+    for (var s = 0u; s < min(geometry.section_count, near.draw_count); s++) {
         let row = geometry.section_first + s;
         if row >= near.draw_count || row >= arrayLength(&section_rows) {
             continue;

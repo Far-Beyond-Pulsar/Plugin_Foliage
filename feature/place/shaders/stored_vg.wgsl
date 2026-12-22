@@ -1,31 +1,53 @@
+//!use helio_prelude
 //!use helio_foliage_stored
 //!use helio_foliage_stored_visible
 //!use helio_foliage_stored_geometry
+//!use helio_foliage_visibility
 //!use mesh_owned_geometry
 //!use mesh_impostor_ready
 //!use mesh_object_row
 //!use helio_vg_format
 //!use mesh_owned_composed
+//!use mesh_crown_sky
+//!use helio_foliage_clade
 
 // Stored foliage near the camera as virtual-geometry instances
 // (`helio_mesh_api::VgRun::FOLIAGE`). Reads the plants the cull listed with
 // CLASS_NEAR (`stored_cull.wgsl`: only layers that asked for virtual geometry
 // and types whose asset is resident are listed near) and writes, for the
-// meshes' virtual-geometry run, one `VgInstance` a plant and one object row a
-// material section: the type's section template (material, draw parameters,
-// flags) with the plant's placement, normal matrix and bounding sphere. A lane
-// a listed plant, never a loop over the file; the cost follows the plants in
-// view.
+// meshes' virtual-geometry run, `VgInstance` rows and one object row a
+// material section: the section's template (material, draw parameters, flags)
+// with the placement, normal matrix and the plant's bounding sphere.
 //
-//   cs_args  one lane   the list's length -> the dispatch of the next stage
-//   cs_list  a lane a listed plant -> instance, object rows
-//   cs_compose_args  one lane   the composed plants queued -> the next dispatch
-//   cs_compose       a workgroup a composed plant, lanes over its placements
-//                    -> one composed instance and object rows a placement
+// A plant is one of three things:
+//   an ordinary type   one instance of its asset;
+//   a composed type (`helio_mesh_api::OWNED_COMPOSED`), small on screen
+//                      one instance of its proxy (the whole plant as a few
+//                      clusters), where the proxy's error is under
+//                      `cull.limits.y` pixels (`clade_draws_proxy`);
+//   a composed type, otherwise
+//                      one `VG_INST_COMPOSED` instance a placement that passes
+//                      the frustum, the last frame's depth pyramid and the
+//                      size floor (`placement_hidden`).
+//
+//   cs_args          one lane   the plants to read -> the dispatch of cs_list
+//   cs_list          a lane a near plant -> instance and object rows, or a job
+//   cs_compose_args  one lane   the jobs queued -> the dispatch of cs_compose
+//   cs_compose       a workgroup a job, its lanes over the plant's placements
+//   cs_finish        one lane   the rows written -> the run's count word, and
+//                    the dispatch of cs_trim
+//   cs_trim          a lane a row the last frame wrote and this one did not
+//
+// The rows are packed: every row under the count (`run_count`, the run's
+// `VgRun::instance_count`) is written this frame, and every row past it is
+// zero (a disabled instance), so a reader that walks the whole buffer and one
+// that stops at the count draw the same. Nothing is cleared whole: `cs_trim`
+// zeroes only the rows between this frame's count and the last one's.
 //
 // Rows past the capacities are dropped and counted (`work[W_OVERFLOW]`); the
-// totals asked for are in `work[W_INSTANCES]` and `work[W_OBJECTS]`, which the
-// host reads back a frame or two later to grow the buffers.
+// totals asked for are in `work[W_INSTANCES]`, `work[W_OBJECTS]` and
+// `work[W_JOBS]`, which the host reads back a frame or two later to grow the
+// buffers.
 
 struct VgExpandUniforms {
     // Entries the visible list holds.
@@ -34,12 +56,28 @@ struct VgExpandUniforms {
     instance_capacity: u32,
     // Rows of `out_objects`.
     object_capacity: u32,
-    _pad: u32,
+    // 1: `near_list` is the cull's (`helio_foliage_api::STORED_NEAR_LIST`) and
+    // a lane reads one of its entries; 0: a lane reads the visible list.
+    near_list: u32,
+    // What `helio_foliage_visibility` reads: whether `hiz_tex` is the last
+    // frame's depth pyramid, the view's height and the pyramid's mips.
+    hiz_valid: u32,
+    screen_height: u32,
+    hiz_mip_count: u32,
+    // Rows of `jobs`.
+    job_capacity: u32,
     // The frame's world origin: rows are frame-relative like every other drawer's.
     origin: vec4<f32>,
+    // x: the view's height in pixels (0: no size is known, and nothing is
+    //    decided by one: no proxy, no placement dropped for its size);
+    // y: the projected error, in pixels, under which a proxy may draw;
+    // z: the width, in pixels, under which a placement is not written (0: none);
+    // w: how far, in pixels, a placement's parts may reach past its sphere
+    //    (the part rules' enlargement), allowed for in the frustum and depth tests.
+    limits: vec4<f32>,
 }
 
-@group(0) @binding(0) var<uniform> expand: VgExpandUniforms;
+@group(0) @binding(0) var<uniform> cull: VgExpandUniforms;
 @group(0) @binding(1) var<storage, read> visible: array<StoredVisible>;
 @group(0) @binding(2) var<storage, read> counters: array<u32>;
 @group(0) @binding(3) var<storage, read> instances: array<StoredInstance>;
@@ -52,7 +90,7 @@ struct VgExpandUniforms {
 @group(0) @binding(9) var<storage, read> section_rows: array<StaticObjectRow>;
 @group(0) @binding(10) var<storage, read> layer_flags: array<u32>;
 @group(0) @binding(11) var<storage, read> layer_flag_handles: array<vec2<u32>>;
-// The stage's words (the W_* below): the next dispatch, then counters.
+// The stage's words (the W_* below): dispatches, then counters.
 @group(0) @binding(12) var<storage, read_write> work: array<atomic<u32>>;
 @group(0) @binding(13) var<storage, read_write> out_instances: array<VgInstance>;
 @group(0) @binding(14) var<storage, read_write> out_objects: array<StaticObjectRow>;
@@ -60,12 +98,26 @@ struct VgExpandUniforms {
 // their placements (`OWNED_PLACEMENTS`); a stand-in row of zeros while none is published.
 @group(0) @binding(15) var<storage, read> owned_composed: array<OwnedComposed>;
 @group(0) @binding(16) var<storage, read> owned_placements: array<OwnedPlacement>;
-// The composed plants listed this frame, for `cs_compose`.
-@group(0) @binding(17) var<storage, read_write> jobs: array<ComposeJob>;
+// The composed plants listed this frame, for `cs_compose`: (the listed entry, the owned geometry row).
+@group(0) @binding(17) var<storage, read_write> jobs: array<vec2<u32>>;
+@group(0) @binding(18) var<storage, read> cameras: array<Camera, 2>;
+// The last frame's depth pyramid (`helio_frame_api::depth::HIZ`); a stand-in while `cull.hiz_valid` is 0.
+@group(0) @binding(19) var hiz_tex: texture_2d<f32>;
+// The cull's near list (`helio_foliage_api::STORED_NEAR_LIST`); a stand-in header while `cull.near_list` is 0.
+@group(0) @binding(20) var<storage, read> near_list: array<u32>;
+// The run's instance count (`helio_vg_format::VgRun::instance_count`, the RUN_* words below).
+@group(0) @binding(21) var<storage, read_write> run_count: array<u32>;
+// Named by the visibility snippet; the depth test here loads texels, so it is not bound.
+@group(0) @binding(22) var hiz_samp: sampler;
+
+var<workgroup> wg_planes: array<vec4<f32>, 5>;
 
 const LANES: u32 = 64u;
 // Workgroups a dispatch has along x (`maxComputeWorkgroupsPerDimension`'s floor).
 const GROUPS_X: u32 = 65535u;
+// Placements of one plant `cs_compose` walks at most (`MAX_PLACEMENTS_PER_PLANT` of the pass): the bound
+// of its loop, `MAX_PLACEMENTS / LANES` rounds. The placements past it are counted in `work[W_CUT]`.
+const MAX_PLACEMENTS: u32 = 65536u;
 
 // `work`'s words.
 const W_NEXT_DISPATCH: u32 = 0u;
@@ -76,10 +128,59 @@ const W_LISTED: u32 = 7u;
 // Composed plants queued, then the compose stage's dispatch (three words).
 const W_JOBS: u32 = 8u;
 const W_COMPOSE_DISPATCH: u32 = 9u;
+// The trim stage's dispatch (three words).
+const W_TRIM_DISPATCH: u32 = 12u;
+// Placements not written: outside the view, hidden by the last frame's depth, or under the size floor.
+const W_CULLED: u32 = 15u;
+// Plants drawn as their proxy.
+const W_PROXIES: u32 = 16u;
+// Placements past `MAX_PLACEMENTS` of their plant.
+const W_CUT: u32 = 17u;
+
+// `run_count`'s words: the rows written this frame (`VG_INSTANCE_COUNT_WORD`, what the run's cull seeds
+// from), the row the next frame trims from (this frame's count), and the row this frame trims to (the
+// last frame's count).
+const RUN_NEXT_TRIM: u32 = 1u;
+const RUN_TRIM_END: u32 = 2u;
 
 // Plants the list holds, whatever the cull counted past its capacity.
 fn plants_listed() -> u32 {
-    return min(counters[C_VISIBLE], min(expand.visible_capacity, arrayLength(&visible)));
+    return min(counters[C_VISIBLE], min(cull.visible_capacity, arrayLength(&visible)));
+}
+
+// Entries the near list holds.
+fn near_listed() -> u32 {
+    let words = arrayLength(&near_list);
+    let room = words - min(words, STORED_NEAR_LIST_HEADER_WORDS);
+    return min(near_list[STORED_NEAR_LIST_COUNT_WORD], min(STORED_NEAR_LIST_CAPACITY, room));
+}
+
+// Lanes `cs_list` runs: a near plant each with the near list, else a listed plant each.
+fn plants_to_read() -> u32 {
+    if cull.near_list != 0u {
+        return near_listed();
+    }
+    return plants_listed();
+}
+
+// Rows of `out_instances` a frame can write.
+fn instance_room() -> u32 {
+    return min(cull.instance_capacity, arrayLength(&out_instances));
+}
+
+fn object_room() -> u32 {
+    return min(cull.object_capacity, arrayLength(&out_objects));
+}
+
+fn jobs_queued() -> u32 {
+    return min(atomicLoad(&work[W_JOBS]), min(cull.job_capacity, arrayLength(&jobs)));
+}
+
+// A dispatch of `groups` workgroups as (x, y, 1): rows of `GROUPS_X`.
+fn store_dispatch(word: u32, groups: u32) {
+    atomicStore(&work[word], min(groups, GROUPS_X));
+    atomicStore(&work[word + 1u], max((groups + GROUPS_X - 1u) / GROUPS_X, 1u));
+    atomicStore(&work[word + 2u], 1u);
 }
 
 // A matrix as the object row holds it: an array of columns.
@@ -92,17 +193,47 @@ fn columns_of(m: mat4x4<f32>) -> array<array<f32, 4>, 4> {
     );
 }
 
+// Pixels a metre covers at `away` from the eye (`clade_pixels_per_metre`, for this frame's view).
+fn pixels_per_metre(away: f32) -> f32 {
+    return clade_pixels_per_metre(cameras[0], cull.limits.x, away);
+}
+
+// Whether a placement of a plant placed by `plant` (uniform scale `scale`) draws nothing this frame: its
+// sphere, grown by what the part rules may enlarge its parts by, is outside the view or behind the depth
+// the last frame drew, or it is narrower than the size floor. A sphere that is not known (radius 0) is
+// never hidden. Called after `publish_frustum_planes` and a barrier.
+fn placement_hidden(placement: OwnedPlacement, plant: mat4x4<f32>, scale: f32) -> bool {
+    if !(placement.sphere.w > 0.0) {
+        return false;
+    }
+    let centre = (plant * vec4<f32>(placement.sphere.xyz, 1.0)).xyz;
+    let radius = placement.sphere.w * scale;
+    let per_metre = pixels_per_metre(distance(centre, cameras[0].position_near.xyz) - radius);
+    if 2.0 * radius * per_metre < cull.limits.z {
+        return true;
+    }
+    let reach = radius + cull.limits.w / per_metre;
+    if !sphere_visible(centre, reach) {
+        return true;
+    }
+    return hiz_box_occluded(cameras[0].prev_view_proj, centre - vec3<f32>(reach), centre + vec3<f32>(reach));
+}
+
 @compute @workgroup_size(1)
 fn cs_args() {
-    let groups = (plants_listed() + LANES - 1u) / LANES;
-    atomicStore(&work[W_NEXT_DISPATCH], min(groups, GROUPS_X));
-    atomicStore(&work[W_NEXT_DISPATCH + 1u], max((groups + GROUPS_X - 1u) / GROUPS_X, 1u));
-    atomicStore(&work[W_NEXT_DISPATCH + 2u], 1u);
+    store_dispatch(W_NEXT_DISPATCH, (plants_to_read() + LANES - 1u) / LANES);
 }
 
 @compute @workgroup_size(64)
 fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
-    let entry = (workgroup.y * GROUPS_X + workgroup.x) * LANES + lane;
+    let index = (workgroup.y * GROUPS_X + workgroup.x) * LANES + lane;
+    if index >= plants_to_read() {
+        return;
+    }
+    var entry = index;
+    if cull.near_list != 0u {
+        entry = near_list[stored_near_list_word(index)];
+    }
     if entry >= plants_listed() {
         return;
     }
@@ -112,165 +243,276 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
     if (class_bits & CLASS_NEAR) == 0u {
         return;
     }
-    // A layer that did not ask for virtual geometry draws its near plants with the classic drawer,
-    // and so does a Clade past the frame's Clade budget (`CLASS_CLASSIC`, `stored_cull.wgsl`).
-    if !stored_layer_draws_vg(v.layer) || (class_bits & CLASS_CLASSIC) != 0u {
+    // A layer that did not ask for virtual geometry draws its near plants with the classic drawer.
+    if !stored_layer_draws_vg(v.layer) {
         return;
     }
     let found = stored_ready_geometry(v.layer, v.kind_class & 0xffffu);
     if found == OWNED_NONE {
         return;
     }
-    // A plant drawn as its placements (a Clade): reserved here, written by `cs_compose`.
+    let geometry = owned_geometry[found];
+    let record = instances[v.instance];
+    let cell = cells[v.cell];
+    let info = types[type_handles[v.layer].x + stored_kind(record)];
+    let position = stored_position(record, cell, cell.edge) - cull.origin.xyz;
+    let scale = stored_scale(record);
+    let sphere = stored_sphere(position, scale, info.radius, info.height);
+
+    // What the plant's one instance draws: its asset and sections, or its proxy's.
+    var asset_slot = geometry.asset_slot;
+    var section_first = geometry.section_first;
+    var section_count = geometry.section_count;
+    // The sky its crown hides (`crown_sky_words`); an ordinary type has none.
+    var sky = vec2<u32>(0u);
     if found < arrayLength(&owned_composed) && owned_composed[found].placement_count > 0u {
-        if !queue_composed(entry, found, owned_composed[found]) {
-            atomicAdd(&work[W_OVERFLOW], 1u);
+        let composed = owned_composed[found];
+        if !clade_draws_proxy(composed, cameras[0], cull.limits.x, sphere, scale, cull.limits.y) {
+            // Drawn as its placements: queued here, written by `cs_compose`.
+            let job = atomicAdd(&work[W_JOBS], 1u);
+            if job < min(cull.job_capacity, arrayLength(&jobs)) {
+                jobs[job] = vec2<u32>(entry, found);
+            } else {
+                atomicAdd(&work[W_OVERFLOW], 1u);
+            }
+            return;
         }
+        asset_slot = composed.proxy_asset_slot;
+        section_first = composed.proxy_section_first;
+        section_count = composed.proxy_section_count;
+        let plane = composed.proxy_sky;
+        sky = crown_sky_words(vec4<f32>(plane[0], plane[1], plane[2], plane[3]));
+        atomicAdd(&work[W_PROXIES], 1u);
+    }
+    let sections = min(section_count, VG_INST_SECTION_MASK);
+    if section_first + sections > arrayLength(&section_rows) {
+        // Nothing reserved: the rows stay packed.
+        atomicAdd(&work[W_OVERFLOW], 1u);
         return;
     }
-    let geometry = owned_geometry[found];
-    let sections = min(geometry.section_count, VG_INST_SECTION_MASK);
     let slot = atomicAdd(&work[W_INSTANCES], 1u);
     let first = atomicAdd(&work[W_OBJECTS], sections);
-    if slot >= expand.instance_capacity || first + sections > expand.object_capacity
-        || first + sections > arrayLength(&out_objects) || slot >= arrayLength(&out_instances)
-        || geometry.section_first + sections > arrayLength(&section_rows) {
+    if slot >= instance_room() {
+        atomicAdd(&work[W_OVERFLOW], 1u);
+        return;
+    }
+    if first + sections > object_room() {
+        // The row is under the count: written, as a disabled instance.
+        out_instances[slot] = VgInstance(0u, 0u, 0.0, 0u);
         atomicAdd(&work[W_OVERFLOW], 1u);
         return;
     }
 
-    let record = instances[v.instance];
-    let cell = cells[v.cell];
-    let info = types[type_handles[v.layer].x + stored_kind(record)];
-    let position = stored_position(record, cell, cell.edge) - expand.origin.xyz;
     let model = stored_model(record, position);
-    let scale = stored_scale(record);
     let inverse = 1.0 / max(scale * scale, 1e-12);
-    let sphere = stored_sphere(position, scale, info.radius, info.height);
     for (var s = 0u; s < sections; s++) {
-        var object = section_rows[geometry.section_first + s];
+        var object = object_row_tinted(section_rows[section_first + s], stored_variant(record));
         object.transform = columns_of(model);
         // No motion of its own: a plant stands still.
         object.prev_transform = object.transform;
         object.normal_mat = array<array<f32, 4>, 3>(
-            array<f32, 4>(model[0].x * inverse, model[0].y * inverse, model[0].z * inverse, 0.0),
-            array<f32, 4>(model[1].x * inverse, model[1].y * inverse, model[1].z * inverse, 0.0),
+            array<f32, 4>(model[0].x * inverse, model[0].y * inverse, model[0].z * inverse, bitcast<f32>(sky.x)),
+            array<f32, 4>(model[1].x * inverse, model[1].y * inverse, model[1].z * inverse, bitcast<f32>(sky.y)),
             array<f32, 4>(model[2].x * inverse, model[2].y * inverse, model[2].z * inverse, 0.0),
         );
         object.bounds = array<f32, 4>(sphere.x, sphere.y, sphere.z, sphere.w);
         out_objects[first + s] = object;
     }
+    // No normal-cone cull: a plant is thin leaves seen from both sides, so a cone test would hide a
+    // cluster by the angle it faces the camera (a flash that follows the view direction).
     // Plants inside the switch's dissolve band are also the impostor's: the
     // geometry keeps its share of each pixel (`VG_INST_IMPOSTOR`, tested
     // against the object row's bounds, the sphere the impostor dithers by).
-    var flags = VG_INST_ENABLED | VG_INST_CONE_CULL | (sections << VG_INST_SECTION_SHIFT);
+    var flags = VG_INST_ENABLED | (sections << VG_INST_SECTION_SHIFT);
     if (class_bits & CLASS_FAR) != 0u {
         flags = flags | VG_INST_IMPOSTOR;
     }
-    out_instances[slot] = VgInstance(geometry.asset_slot, flags, geometry.lod_error_scale, first);
+    out_instances[slot] = VgInstance(asset_slot, flags, geometry.lod_error_scale, first);
     atomicAdd(&work[W_LISTED], 1u);
 }
 
 // ── Composed plants (`helio_mesh_api::OWNED_COMPOSED`) ─────────────────────
-// A type whose mesh has a resident cooked plant is drawn as its placements:
-// `cs_list` reserves the plant's instances and object rows in one step and
-// queues a job; `cs_compose` (a workgroup a job, its lanes over the
-// placements) writes per placement one `VG_INST_COMPOSED` instance and one
-// object row a section: the section's template placed by the plant's model
-// times the placement, `first_index` the prototype's first part row and
-// `index_count` the placement's first rank (`helio_vg_format::composed`). The
+// A type whose mesh has a resident cooked plant is drawn as its placements
+// (unless its proxy draws, `cs_list`): `cs_list` queues a job a plant, and
+// `cs_compose` (a workgroup a job, its lanes over the placements) writes, per
+// placement that passes `placement_hidden`, one `VG_INST_COMPOSED` instance
+// and one object row a section: the section's template placed by the plant's
+// model times the placement, `first_index` the prototype's first part row and
+// `index_count` the placement's first rank (`helio_vg_format::composed`), and
+// the sky the crown hides from it (`crown_sky_words`) beside the normal matrix. The
 // rows' bounds are the plant's sphere, so a composed plant dissolves into its
 // impostor as one plant does.
+//
+// Rows are reserved for the placements that pass only, a round of 64 with one
+// atomic of the shared counters each (lane 0), not one a placement.
 
-struct ComposeJob {
-    // The listed entry (`visible`).
-    entry: u32,
-    // The plant's first instance and object row.
-    first_instance: u32,
-    first_object: u32,
-    // The owned geometry row.
-    geometry: u32,
-}
-
-// Listed plants of a composed type: reserve and queue. Returns false when
-// they do not fit (counted as an overflow).
-fn queue_composed(entry: u32, found: u32, composed: OwnedComposed) -> bool {
-    let slot = atomicAdd(&work[W_INSTANCES], composed.placement_count);
-    let first = atomicAdd(&work[W_OBJECTS], composed.object_rows);
-    if slot + composed.placement_count > expand.instance_capacity
-        || slot + composed.placement_count > arrayLength(&out_instances)
-        || first + composed.object_rows > expand.object_capacity
-        || first + composed.object_rows > arrayLength(&out_objects) {
-        return false;
-    }
-    let job = atomicAdd(&work[W_JOBS], 1u);
-    if job >= arrayLength(&jobs) {
-        return false;
-    }
-    jobs[job] = ComposeJob(entry, slot, first, found);
-    return true;
-}
+// Placements of the workgroup's plant (0: no job).
+var<workgroup> wg_count: u32;
+// This round's rows: instances and object rows asked for, and where they start.
+var<workgroup> wg_instances: atomic<u32>;
+var<workgroup> wg_objects: atomic<u32>;
+var<workgroup> wg_instance_base: u32;
+var<workgroup> wg_object_base: u32;
+// Placements the workgroup did not write (`W_CULLED`) and rows it found no room for.
+var<workgroup> wg_culled: atomic<u32>;
+var<workgroup> wg_dropped: atomic<u32>;
 
 @compute @workgroup_size(1)
 fn cs_compose_args() {
-    let jobs_listed = min(atomicLoad(&work[W_JOBS]), arrayLength(&jobs));
-    atomicStore(&work[W_COMPOSE_DISPATCH], min(jobs_listed, GROUPS_X));
-    atomicStore(&work[W_COMPOSE_DISPATCH + 1u], max((jobs_listed + GROUPS_X - 1u) / GROUPS_X, 1u));
-    atomicStore(&work[W_COMPOSE_DISPATCH + 2u], 1u);
+    store_dispatch(W_COMPOSE_DISPATCH, jobs_queued());
 }
 
 @compute @workgroup_size(64)
 fn cs_compose(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
     let index = workgroup.y * GROUPS_X + workgroup.x;
-    if index >= min(atomicLoad(&work[W_JOBS]), arrayLength(&jobs)) {
+    if lane == 0u {
+        publish_frustum_planes();
+        var placements = 0u;
+        if index < jobs_queued() && jobs[index].y < arrayLength(&owned_composed) {
+            placements = owned_composed[jobs[index].y].placement_count;
+        }
+        wg_count = placements;
+        atomicStore(&wg_culled, 0u);
+        atomicStore(&wg_dropped, 0u);
+    }
+    // A barrier too: the planes and the counts above are published.
+    let listed = workgroupUniformLoad(&wg_count);
+    if listed == 0u {
         return;
     }
+    let count = min(listed, MAX_PLACEMENTS);
     let job = jobs[index];
-    let v = visible[job.entry];
+    let v = visible[job.x];
     let class_bits = v.kind_class >> 16u;
-    let composed = owned_composed[job.geometry];
-    let geometry = owned_geometry[job.geometry];
+    let composed = owned_composed[job.y];
+    let geometry = owned_geometry[job.y];
     let record = instances[v.instance];
     let cell = cells[v.cell];
     let info = types[type_handles[v.layer].x + stored_kind(record)];
-    let position = stored_position(record, cell, cell.edge) - expand.origin.xyz;
+    let position = stored_position(record, cell, cell.edge) - cull.origin.xyz;
     let plant = stored_model(record, position);
-    let sphere = stored_sphere(position, stored_scale(record), info.radius, info.height);
-    var flags = VG_INST_ENABLED | VG_INST_CONE_CULL | VG_INST_COMPOSED;
+    let scale = stored_scale(record);
+    let sphere = stored_sphere(position, scale, info.radius, info.height);
+    var flags = VG_INST_ENABLED | VG_INST_COMPOSED;
     if (class_bits & CLASS_FAR) != 0u {
         flags = flags | VG_INST_IMPOSTOR;
     }
-    for (var p = lane; p < composed.placement_count; p += LANES) {
-        let placement = owned_placements[composed.placement_first + p];
-        let slot = job.first_instance + p;
-        let sections = min(placement.section_count, VG_INST_SECTION_MASK);
-        if placement.asset_slot == OWNED_NOT_READY || sections == 0u
-            || placement.section_first + sections > arrayLength(&section_rows) {
-            // A disabled row (the instances were cleared).
-            continue;
+    // At most `MAX_PLACEMENTS / LANES` rounds.
+    for (var start = 0u; start < count; start += LANES) {
+        let p = start + lane;
+        var placement: OwnedPlacement;
+        var sections = 0u;
+        var keep = false;
+        if p < count && composed.placement_first + p < arrayLength(&owned_placements) {
+            placement = owned_placements[composed.placement_first + p];
+            sections = min(placement.section_count, VG_INST_SECTION_MASK);
+            // A placement whose prototype is not resident, or that names no section, has nothing to draw.
+            keep = placement.asset_slot != OWNED_NOT_READY && sections != 0u
+                && placement.section_first + sections <= arrayLength(&section_rows);
+            if keep && placement_hidden(placement, plant, scale) {
+                keep = false;
+                atomicAdd(&wg_culled, 1u);
+            }
         }
-        let model = plant * owned_placement_matrix(placement);
-        // The normal matrix: the inverse transpose of the model's 3x3.
-        let m3 = mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz);
-        let n3 = transpose(inverse3(m3));
-        let first = job.first_object + placement.object_offset;
-        for (var s = 0u; s < sections; s++) {
-            var object = section_rows[placement.section_first + s];
-            object.transform = columns_of(model);
-            object.prev_transform = object.transform;
-            object.normal_mat = array<array<f32, 4>, 3>(
-                array<f32, 4>(n3[0].x, n3[0].y, n3[0].z, 0.0),
-                array<f32, 4>(n3[1].x, n3[1].y, n3[1].z, 0.0),
-                array<f32, 4>(n3[2].x, n3[2].y, n3[2].z, 0.0),
-            );
-            object.bounds = array<f32, 4>(sphere.x, sphere.y, sphere.z, sphere.w);
-            object.first_index = placement.parts_base;
-            object.index_count = placement.rank_base;
-            out_objects[first + s] = object;
+        if lane == 0u {
+            atomicStore(&wg_instances, 0u);
+            atomicStore(&wg_objects, 0u);
         }
-        out_instances[slot] = VgInstance(placement.asset_slot, flags | (sections << VG_INST_SECTION_SHIFT),
-            geometry.lod_error_scale, first);
+        workgroupBarrier();
+        var rank = 0u;
+        var object_rank = 0u;
+        if keep {
+            rank = atomicAdd(&wg_instances, 1u);
+            object_rank = atomicAdd(&wg_objects, sections);
+        }
+        workgroupBarrier();
+        if lane == 0u {
+            let asked = atomicLoad(&wg_instances);
+            var instance_base = 0u;
+            var object_base = 0u;
+            if asked != 0u {
+                instance_base = atomicAdd(&work[W_INSTANCES], asked);
+                object_base = atomicAdd(&work[W_OBJECTS], atomicLoad(&wg_objects));
+            }
+            wg_instance_base = instance_base;
+            wg_object_base = object_base;
+        }
+        workgroupBarrier();
+        if keep {
+            let slot = wg_instance_base + rank;
+            let first = wg_object_base + object_rank;
+            if slot >= instance_room() {
+                atomicAdd(&wg_dropped, 1u);
+            } else if first + sections > object_room() {
+                // The row is under the count: written, as a disabled instance.
+                out_instances[slot] = VgInstance(0u, 0u, 0.0, 0u);
+                atomicAdd(&wg_dropped, 1u);
+            } else {
+                let place = owned_placement_matrix(placement);
+                let model = plant * place;
+                let sky = crown_sky_words(crown_sky_plane(placement.sky, placement.sphere, place));
+                // The normal matrix: the inverse transpose of the model's 3x3.
+                let m3 = mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz);
+                let n3 = transpose(inverse3(m3));
+                for (var s = 0u; s < sections; s++) {
+                    var object = object_row_tinted(section_rows[placement.section_first + s], stored_variant(record));
+                    object.transform = columns_of(model);
+                    object.prev_transform = object.transform;
+                    object.normal_mat = array<array<f32, 4>, 3>(
+                        array<f32, 4>(n3[0].x, n3[0].y, n3[0].z, bitcast<f32>(sky.x)),
+                        array<f32, 4>(n3[1].x, n3[1].y, n3[1].z, bitcast<f32>(sky.y)),
+                        array<f32, 4>(n3[2].x, n3[2].y, n3[2].z, 0.0),
+                    );
+                    object.bounds = array<f32, 4>(sphere.x, sphere.y, sphere.z, sphere.w);
+                    object.first_index = placement.parts_base;
+                    object.index_count = placement.rank_base;
+                    out_objects[first + s] = object;
+                }
+                out_instances[slot] = VgInstance(placement.asset_slot, flags | (sections << VG_INST_SECTION_SHIFT),
+                    geometry.lod_error_scale, first);
+            }
+        }
     }
+    workgroupBarrier();
+    if lane == 0u {
+        let culled = atomicLoad(&wg_culled);
+        let dropped = atomicLoad(&wg_dropped);
+        if culled != 0u {
+            atomicAdd(&work[W_CULLED], culled);
+        }
+        if dropped != 0u {
+            atomicAdd(&work[W_OVERFLOW], dropped);
+        }
+        if listed > count {
+            atomicAdd(&work[W_CUT], listed - count);
+        }
+    }
+}
+
+// ── The count and the trim ─────────────────────────────────────────────────
+// `cs_finish` publishes the rows written (the run's cull seeds from the count)
+// and sizes `cs_trim`, which zeroes the rows the last frame wrote past it: a
+// frame that writes fewer rows leaves none of the last frame's, at the cost of
+// the difference and never of the buffer.
+
+@compute @workgroup_size(1)
+fn cs_finish() {
+    let room = instance_room();
+    let written = min(atomicLoad(&work[W_INSTANCES]), room);
+    let end = min(max(run_count[RUN_NEXT_TRIM], written), room);
+    run_count[VG_INSTANCE_COUNT_WORD] = written;
+    run_count[RUN_NEXT_TRIM] = written;
+    run_count[RUN_TRIM_END] = end;
+    store_dispatch(W_TRIM_DISPATCH, (end - written + LANES - 1u) / LANES);
+}
+
+@compute @workgroup_size(64)
+fn cs_trim(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let row = run_count[VG_INSTANCE_COUNT_WORD] + (workgroup.y * GROUPS_X + workgroup.x) * LANES + lane;
+    if row >= min(run_count[RUN_TRIM_END], arrayLength(&out_instances)) {
+        return;
+    }
+    out_instances[row] = VgInstance(0u, 0u, 0.0, 0u);
 }
 
 fn inverse3(m: mat3x3<f32>) -> mat3x3<f32> {

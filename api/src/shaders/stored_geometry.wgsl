@@ -55,10 +55,3 @@ fn stored_classic_geometry(layer: u32, kind: u32) -> u32 {
     }
     return found;
 }
-
-// Whether a near plant of the type draws with virtual geometry: its layer asked
-// for it and the type's asset is resident. A near plant of a layer that asked
-// but whose type has no resident asset draws with the classic drawer.
-fn stored_near_draws_vg(layer: u32, kind: u32) -> bool {
-    return stored_layer_draws_vg(layer) && stored_ready_geometry(layer, kind) != OWNED_NONE;
-}

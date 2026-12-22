@@ -30,10 +30,9 @@ struct StoredTypeAtlas {
     key: vec4<u32>,
 }
 
-// `helio_foliage_api::CLASS_NEAR`, `CLASS_FAR` and `CLASS_CLASSIC`.
+// `helio_foliage_api::CLASS_NEAR` and `CLASS_FAR`.
 const CLASS_NEAR: u32 = 1u;
 const CLASS_FAR: u32 = 2u;
-const CLASS_CLASSIC: u32 = 4u;
 
 // `kind_class`'s depth bin and size octave (`helio_foliage_api::DEPTH_BIN_SHIFT`,
 // `SIZE_SHIFT`, `DEPTH_BINS`, `DEPTH_BIN_FIRST_METRES`, `DEPTH_BIN_LOG2`, `depth_bin_of_distance`,
@@ -115,6 +114,23 @@ const C_TESTED: u32 = 4u;
 const C_NEAR: u32 = 5u;
 const C_FAR: u32 = 6u;
 const C_POINTS: u32 = 7u;
+
+// The near list (`helio_foliage_api::STORED_NEAR_LIST`): `u32` words, a header of
+// `STORED_NEAR_LIST_HEADER_WORDS`, then entries, each the index in the visible list of a plant
+// listed with `CLASS_NEAR`. The cull binds it `array<atomic<u32>>` (it counts into the header),
+// a reader `array<u32>`; entry `i` is word `stored_near_list_word(i)`, for `i` under the count
+// word, which a reader clamps to `STORED_NEAR_LIST_CAPACITY` and to the buffer's length.
+const STORED_NEAR_LIST_HEADER_WORDS: u32 = 4u;
+// The header word holding the entries written.
+const STORED_NEAR_LIST_COUNT_WORD: u32 = 0u;
+// The header word counting near plants that found no room.
+const STORED_NEAR_LIST_OVERFLOW_WORD: u32 = 1u;
+const STORED_NEAR_LIST_CAPACITY: u32 = 1048576u;
+
+// The word of the near list holding entry `entry`.
+fn stored_near_list_word(entry: u32) -> u32 {
+    return STORED_NEAR_LIST_HEADER_WORDS + entry;
+}
 
 // `helio_foliage_api::StoredTypeGeometry` (16 bytes): the key of a type's
 // geometry in the meshes' `owned_geometry` rows, low word first; zero: none.

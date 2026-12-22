@@ -5,7 +5,7 @@
 
 use helio_foliage_api::{
     PlacedInstance, StoredFoliage, StoredType, StoredTypeAtlas, StoredTypeGeometry, StoredTypeGpu, StoredVisible, CLASS_FAR,
-    CLASS_NEAR, LAYER_VIRTUAL_GEOMETRY, VISIBLE_CAPACITY,
+    CLASS_NEAR, LAYER_VIRTUAL_GEOMETRY, STORED_NEAR_LIST_COUNT_WORD, STORED_NEAR_LIST_HEADER_WORDS, VISIBLE_CAPACITY,
 };
 use helio_mesh_api::{
     owned_geometry_key, GpuInstanceData, ImpostorReadyRow, OwnedGeometryRow, StaticObjectRow, INSTANCE_FLAG_IMPOSTOR_READY,
@@ -134,6 +134,36 @@ fn run_in(
         StoredVisible { instance: 3, cell: 0, layer: 0, kind_class: 1 | class(false, true) },
     ];
     let counters = [listed.len() as u32, 0, 1, 1, 4, 3, 2, 0];
+    // The cull's near list: the header (three entries), then the index in the list of each plant with the near
+    // class, in no order.
+    let near_list = near_list_of(&[3, 0, 1]);
+    run_listed(device, queue, rows, layer_flags, shift, planes, vg_slots, &layer, &listed, &counters, &near_list)
+}
+
+/// The words of a near list holding `entries` (`helio_foliage_api::STORED_NEAR_LIST`).
+fn near_list_of(entries: &[u32]) -> Vec<u32> {
+    let mut words = vec![0u32; STORED_NEAR_LIST_HEADER_WORDS as usize];
+    words[STORED_NEAR_LIST_COUNT_WORD as usize] = entries.len() as u32;
+    words.extend_from_slice(entries);
+    words
+}
+
+/// The near stages over `layer`'s plants, the visible list `listed` with its `counters`, and the near list
+/// `near_list`.
+#[allow(clippy::too_many_arguments)]
+fn run_listed(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    rows: u32,
+    layer_flags: u32,
+    shift: [f64; 3],
+    planes: [[f32; 4]; 5],
+    vg_slots: [u32; 2],
+    layer: &StoredFoliage,
+    listed: &[StoredVisible],
+    counters: &[u32; 8],
+    near_list: &[u32],
+) -> Outcome {
     let types = [
         StoredTypeGpu { radius: 2.0, height: 6.0, asset_slot: u32::MAX, flags: 0 },
         StoredTypeGpu { radius: 1.0, height: 3.0, asset_slot: u32::MAX, flags: 0 },
@@ -154,8 +184,9 @@ fn run_in(
     let type_atlas = [StoredTypeAtlas { key: ATLAS_A }, StoredTypeAtlas { key: [0; 4] }];
     let ready = [ImpostorReadyRow { key: ATLAS_A, slot: 0, _pad: [0; 3] }, ImpostorReadyRow::PADDING];
 
-    let visible = upload(device, "visible", &listed);
-    let counters = upload(device, "counters", &counters);
+    let visible = upload(device, "visible", listed);
+    let near_list = upload(device, "near list", near_list);
+    let counters = upload(device, "counters", counters);
     let instances = upload(device, "instances", &layer.instances);
     let cells = upload(device, "cells", &layer.cells);
     let types = upload(device, "types", &types);
@@ -193,6 +224,7 @@ fn run_in(
             layer_flag_handles: &layer_flag_handles,
             type_atlas: &type_atlas,
             ready: &ready,
+            near_list: &near_list,
         },
     );
     let mut encoder = device.create_command_encoder(&Default::default());
@@ -295,7 +327,7 @@ fn a_section_the_view_does_not_reach_costs_no_row_and_no_draw() {
 }
 
 #[test]
-fn a_layer_that_asked_for_virtual_geometry_draws_here_only_the_types_without_a_resident_asset() {
+fn a_layer_that_asked_for_virtual_geometry_draws_no_plant_here_resident_or_not() {
     let Some((device, queue)) = software_device() else {
         eprintln!("skipped: no software adapter");
         return;
@@ -304,12 +336,15 @@ fn a_layer_that_asked_for_virtual_geometry_draws_here_only_the_types_without_a_r
     let out = run_in(&device, &queue, 64, LAYER_VIRTUAL_GEOMETRY, [0.0; 3], OPEN_PLANES, [5, 6]);
     assert_eq!(out.work[NEAR_W_PLANTS as usize], 0);
     assert!((0..4).all(|row| out.instance_count(row) == 0));
-    // Neither resident: the near plants draw here, as in a layer that did not ask
-    // (`stored_near_draws_vg`), rather than as impostors at close range.
+    // Neither resident (their Clades being derived, cooked or streamed, or refused): still none. There is no
+    // fallback to the full mesh, so this drawer draws nothing of such a layer even for a list that names its
+    // plants near (the cull lists them far, `stored_cull.wgsl`). A layer that did not ask draws them here.
     let asked = run(&device, &queue, 64, LAYER_VIRTUAL_GEOMETRY, [0.0; 3]);
+    assert_eq!(asked.work[NEAR_W_PLANTS as usize], 0);
+    assert_eq!(asked.work[NEAR_W_ROWS_ASKED as usize], 0, "and asks for no row");
+    assert!((0..4).all(|row| asked.instance_count(row) == 0));
     let classic = run(&device, &queue, 64, 0, [0.0; 3]);
-    assert_eq!(asked.work[NEAR_W_PLANTS as usize], classic.work[NEAR_W_PLANTS as usize]);
-    assert!((0..4).all(|row| asked.instance_count(row) == classic.instance_count(row)));
+    assert!(classic.work[NEAR_W_PLANTS as usize] > 0, "the same plants, a layer drawn classically");
 }
 
 #[test]
@@ -331,4 +366,91 @@ fn a_step_of_the_world_origin_leaves_the_rows_frame_relative() {
             }
         }
     }
+}
+
+#[test]
+fn only_the_plants_the_near_list_names_are_read() {
+    let Some((device, queue)) = software_device() else {
+        eprintln!("skipped: no software adapter");
+        return;
+    };
+    // A visible list of the four plants, all near, and a thousand far entries after them that the near
+    // stages must never visit: the near list names two of the four, one index past the list, and one far
+    // entry. Only the two named near plants draw; the entry past the list and the far one draw nothing.
+    let layer = StoredFoliage::build(
+        128.0,
+        vec![
+            StoredType { mesh: "a.mesh".into(), materials: String::new(), radius: 2.0, height: 6.0 },
+            StoredType { mesh: "b.mesh".into(), materials: String::new(), radius: 1.0, height: 3.0 },
+        ],
+        [(0u16, 10.0), (0, 20.0), (0, 30.0), (1, 40.0)].map(|(kind, at)| PlacedInstance {
+            kind,
+            position: [at, 0.0, at],
+            yaw_degrees: 0.0,
+            tilt_degrees: [0.0; 2],
+            scale: 1.0,
+            variant: 0,
+        }),
+    );
+    let near = CLASS_NEAR << 16;
+    let mut listed = vec![
+        StoredVisible { instance: 0, cell: 0, layer: 0, kind_class: near },
+        StoredVisible { instance: 1, cell: 0, layer: 0, kind_class: near },
+        StoredVisible { instance: 2, cell: 0, layer: 0, kind_class: near },
+        StoredVisible { instance: 3, cell: 0, layer: 0, kind_class: 1 | near },
+    ];
+    listed.extend((0..1000).map(|_| StoredVisible { instance: 2, cell: 0, layer: 0, kind_class: CLASS_FAR << 16 }));
+    let counters = [listed.len() as u32, 0, 1, 1, 1004, 4, 1000, 0];
+    let out = run_listed(
+        &device,
+        &queue,
+        64,
+        0,
+        [0.0; 3],
+        OPEN_PLANES,
+        [OWNED_GEOMETRY_NOT_READY; 2],
+        &layer,
+        &listed,
+        &counters,
+        &near_list_of(&[3, 1, 5000, 500]),
+    );
+    assert_eq!(out.work[NEAR_W_PLANTS as usize], 2);
+    assert_near(&out.xs(1), &[20.0]);
+    assert_near(&out.xs(3), &[40.0]);
+    // The dispatch the first stage wrote covers the near list (four entries: one workgroup), not the
+    // thousand-entry visible list (sixteen).
+    assert_eq!(&out.work[..3], &[1, 1, 1]);
+}
+
+#[test]
+fn an_empty_near_list_draws_nothing_whatever_the_visible_list_holds() {
+    let Some((device, queue)) = software_device() else {
+        eprintln!("skipped: no software adapter");
+        return;
+    };
+    let layer = StoredFoliage::build(
+        128.0,
+        vec![
+            StoredType { mesh: "a.mesh".into(), materials: String::new(), radius: 2.0, height: 6.0 },
+            StoredType { mesh: "b.mesh".into(), materials: String::new(), radius: 1.0, height: 3.0 },
+        ],
+        [PlacedInstance { kind: 0, position: [10.0, 0.0, 10.0], yaw_degrees: 0.0, tilt_degrees: [0.0; 2], scale: 1.0, variant: 0 }],
+    );
+    let listed = [StoredVisible { instance: 0, cell: 0, layer: 0, kind_class: CLASS_NEAR << 16 }];
+    let out = run_listed(
+        &device,
+        &queue,
+        64,
+        0,
+        [0.0; 3],
+        OPEN_PLANES,
+        [OWNED_GEOMETRY_NOT_READY; 2],
+        &layer,
+        &listed,
+        &[1, 0, 1, 1, 1, 1, 0, 0],
+        &near_list_of(&[]),
+    );
+    assert_eq!(out.work[NEAR_W_PLANTS as usize], 0);
+    assert!((0..4).all(|row| out.instance_count(row) == 0));
+    assert_eq!(out.work[0], 0, "no workgroup is dispatched");
 }

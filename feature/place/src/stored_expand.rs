@@ -142,7 +142,7 @@ pub struct StoredExpandUniforms {
     /// [`THIN_FLAG`] and [`BALANCE_BY_WIDTH_FLAG`] bits.
     pub thin: u32,
     pub tail_word: u32,
-    /// Thin by size under this many pixels of width (`FoliageSettings::stored_thin_pixels`); 0: off.
+    /// Thin by size under this many pixels of width (`FoliageSettings::thin_size`); 0: off.
     pub thin_pixels: f32,
     /// Bits 0..7: the bands drawn as boxes (0: all of them); bits 8..15: the first depth bin drawn as the
     /// far rectangle ([`far_split`]).
@@ -516,8 +516,8 @@ pub struct StoredExpandPass {
     written_key: Option<(u64, u64, StoredExpandUniforms)>,
     /// Thin the smallest plants when the rows are not enough (`FoliageSettings::thin_distant_impostors`).
     thin: bool,
-    /// Thin by size under this many pixels of width; 0: off (`stored_thin_pixels`).
-    thin_pixels: f32,
+    /// Where the width under which the cull thins by size is read each frame (`foliage.thin_size`).
+    live: crate::StoredLive,
     /// The most rows the memory budget allows (`rows_in`).
     row_limit: u32,
     /// Depth bands drawn (`impostor_depth_bands`).
@@ -636,7 +636,7 @@ impl StoredExpandPass {
             active: false,
             stats: None,
             thin: false,
-            thin_pixels: 0.0,
+            live: crate::StoredLive::default(),
             row_limit: DEFAULT_INSTANCE_CAPACITY,
             bands: DEFAULT_DEPTH_BANDS,
             balance_by_width: false,
@@ -650,10 +650,11 @@ impl StoredExpandPass {
         }
     }
 
-    /// Thin plants narrower than `pixels` on screen before the rows run out, the kept ones enlarged
-    /// to keep the coverage (`FoliageSettings::stored_thin_pixels`; 0: off).
-    pub fn with_thin_pixels(mut self, pixels: f32) -> Self {
-        self.thin_pixels = pixels.max(0.0);
+    /// Reads from `live` the width under which the cull thinned the plants
+    /// (`FoliageSettings::thin_size`): the kept ones are enlarged to keep the coverage. The cull's
+    /// own [`crate::StoredLive`], so both use one value.
+    pub fn with_live(mut self, live: crate::StoredLive) -> Self {
+        self.live = live;
         self
     }
 
@@ -841,7 +842,7 @@ impl RenderPass for StoredExpandPass {
                 .map_or(0, |sources| far_split(self.bands, sources.far_quad_distance()));
             let flags = if self.balance_by_width { BALANCE_BY_WIDTH_FLAG } else { 0 };
             let mut uniforms = StoredExpandUniforms {
-                thin_pixels: self.thin_pixels,
+                thin_pixels: self.live.get().thin_pixels,
                 far_split: self.far_split,
                 ..self.buffers.uniforms_banded(
                     self.visible_capacity,
