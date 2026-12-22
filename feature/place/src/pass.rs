@@ -12,6 +12,7 @@ use glam::DVec3;
 use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
 use wgpu::util::DeviceExt;
 
+use crate::lazy_buffer::{foliage_present, LazyBuffer};
 use crate::residency::TileRing;
 use crate::uniforms::{FoliageCullUniforms, PlaceUniforms};
 use crate::{
@@ -127,7 +128,9 @@ pub struct FoliagePlacePass {
     /// as a simplicity one: with a bump allocator a tile's `blade_offset` would depend on
     /// the order tiles happened to be placed in, and the arena would fragment under ring
     /// churn.
-    pub blade_arena: Arc<wgpu::Buffer>,
+    ///
+    /// Made, like the other [`LazyBuffer`]s here, the first frame the level has foliage.
+    pub blade_arena: LazyBuffer,
 
     /// `GpuFoliageTile[]` — every band's ring slots. Written by the CPU for coordinates
     /// and residency state, by `cs_place` for `blade_count` and the vertical bounds.
@@ -135,7 +138,7 @@ pub struct FoliagePlacePass {
 
     /// `u32` record references in four contiguous regions, one per LOD, addressed with
     /// [`crate::lod_region_offset`].
-    pub visible_blades: Arc<wgpu::Buffer>,
+    pub visible_blades: LazyBuffer,
 
     /// Exactly four `wgpu::util::DrawIndirectArgs` at byte offsets 0/16/32/48, in LOD
     /// order; `first_instance` is 0 for all four.
@@ -167,8 +170,8 @@ pub struct FoliagePlacePass {
     /// [`Self::visible_blades`]' and a region of [`crate::FOLIAGE_OCCURRENCES_PER_LOD`]
     /// per LOD, with each one's chain alongside; and their four draws.
     pub chain_views: Arc<wgpu::Buffer>,
-    pub occurrence_blades: Arc<wgpu::Buffer>,
-    pub occurrence_chains: Arc<wgpu::Buffer>,
+    pub occurrence_blades: LazyBuffer,
+    pub occurrence_chains: LazyBuffer,
     pub occurrence_indirect: Arc<wgpu::Buffer>,
     /// The occurrences' per-LOD counts and overflow, each chain's tile visibility
     /// (`chain * slots_per_set + slot`), and each eye set's eye (frame space) for
@@ -286,6 +289,9 @@ pub struct FoliagePlacePass {
     warned_type_overflow: bool,
     /// Whether any type row has a density; see [`crate::foliage_type_liveness`].
     type_liveness: helio_core::SceneBufferLiveness,
+    /// The same question of the authored source column, which only foliage writes: what says
+    /// the large buffers are needed ([`foliage_present`]).
+    source_liveness: helio_core::SceneBufferLiveness,
     commands_recorded: u64,
 
     /// Non-blocking readback of [`Self::counters`], for diagnosing an empty field: every
@@ -319,11 +325,12 @@ impl FoliagePlacePass {
         )
     }
 
-    /// Create the pass and allocate every buffer it will ever use, for the bands reaching
-    /// `range` ([`plan_bands`]).
+    /// Create the pass for the bands reaching `range` ([`plan_bands`]).
     ///
-    /// Nothing here grows: the band table fixes the slots, the slabs and so the arena, so
-    /// there is no reallocation path and no bind-group versioning for our own buffers.
+    /// Nothing here grows: the band table fixes the slots, the slabs and so the arena. The
+    /// large buffers are made once, the first frame the level has foliage
+    /// ([`LazyBuffer`]), and nothing binds them before that, so there is no reallocation
+    /// path and no bind-group versioning for our own buffers.
     pub fn new_with(
         device: &wgpu::Device,
         quality: FoliageQuality,
@@ -393,14 +400,17 @@ impl FoliagePlacePass {
             }))
         };
         let copy = wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
-        let blade_arena = storage("Foliage Blade Arena", records * BLADE_BYTES, copy);
+        let lazy = |label: &'static str, size: u64, usage: wgpu::BufferUsages| {
+            LazyBuffer::new(label, size.max(4), wgpu::BufferUsages::STORAGE | usage)
+        };
+        let blade_arena = lazy("Foliage Blade Arena", records * BLADE_BYTES, copy);
         let tile_table = storage("Foliage Tile Table", total_slots as u64 * TILE_BYTES, copy);
         let tile_frames = storage(
             "Foliage Tile Frames",
             total_slots as u64 * FRAME_BYTES,
             copy,
         );
-        let visible_blades = storage(
+        let visible_blades = lazy(
             "Foliage Visible Blades",
             FOLIAGE_LOD_VERTEX_COUNTS.len() as u64 * FOLIAGE_VISIBLE_PER_LOD_CAPACITY as u64 * 4,
             wgpu::BufferUsages::COPY_DST,
@@ -453,12 +463,12 @@ impl FoliagePlacePass {
         let occurrence_region_bytes = FOLIAGE_LOD_VERTEX_COUNTS.len() as u64
             * u64::from(crate::FOLIAGE_OCCURRENCES_PER_LOD)
             * 4;
-        let occurrence_blades = storage(
+        let occurrence_blades = lazy(
             "Foliage Occurrence Blades",
             occurrence_region_bytes,
             wgpu::BufferUsages::empty(),
         );
-        let occurrence_chains = storage(
+        let occurrence_chains = lazy(
             "Foliage Occurrence Chains",
             occurrence_region_bytes,
             wgpu::BufferUsages::empty(),
@@ -948,6 +958,7 @@ impl FoliagePlacePass {
             tile_dispatch_groups: slots_per_set.div_ceil(WORKGROUP_SIZE).max(1),
             warned_type_overflow: false,
             type_liveness: crate::foliage_type_liveness(),
+            source_liveness: crate::foliage_type_liveness(),
             commands_recorded: 0,
             counters_readback: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Foliage Counters Readback"),
@@ -1034,6 +1045,23 @@ impl FoliagePlacePass {
     #[inline]
     pub fn counters(&self) -> &Arc<wgpu::Buffer> {
         &self.counters
+    }
+
+    /// Whether the large buffers exist: the level has had foliage.
+    #[inline]
+    pub fn buffers_allocated(&self) -> bool {
+        self.blade_arena.get().is_some()
+    }
+
+    fn allocate_buffers(&self, device: &wgpu::Device) {
+        for buffer in [
+            &self.blade_arena,
+            &self.visible_blades,
+            &self.occurrence_blades,
+            &self.occurrence_chains,
+        ] {
+            buffer.allocate(device);
+        }
     }
 
     /// Frames on which `execute` actually recorded GPU commands (the zero-overhead
@@ -1378,6 +1406,7 @@ impl RenderPass for FoliagePlacePass {
             helio_foliage_api::FOLIAGE_TYPES.name(),
             helio_foliage_api::FOLIAGE_INTERACTORS.name(),
             helio_foliage_api::FOLIAGE_WIND.name(),
+            helio_foliage_api::FOLIAGE_SOURCES.name(),
         ];
         LIST
     }
@@ -1427,8 +1456,24 @@ impl RenderPass for FoliagePlacePass {
         };
         self.type_liveness
             .update(ctx.device, ctx.queue, Some(type_handle));
+        let source = ctx
+            .scene_buffers
+            .get(helio_foliage_api::FOLIAGE_SOURCES.key());
+        self.source_liveness.update(ctx.device, ctx.queue, source);
         if !self.type_liveness.maybe_live(type_handle) {
             return Ok(());
+        }
+        if !self.buffers_allocated() {
+            let source = source.map(|handle| {
+                (
+                    handle.content_generation,
+                    self.source_liveness.answer(handle),
+                )
+            });
+            if !foliage_present(source, self.type_liveness.answer(type_handle)) {
+                return Ok(());
+            }
+            self.allocate_buffers(ctx.device);
         }
         let mut type_count = (type_handle.buffer.size() / TYPE_BYTES) as u32;
         if type_count > MAX_FOLIAGE_TYPES {
