@@ -29,14 +29,15 @@ use helio_mesh_api::{CanopyVolumeSource, CanopyVolumes, ImpostorWant, ImpostorWa
 use pulsar_scenedb::gpu::GpuMirrorHandle;
 use pulsar_scenedb::{Entity, World};
 
-use crate::stored::{is_shown, StoredFoliageComponent, StoredLayerKey};
+use crate::stored::{StoredFoliageComponent, StoredLayerKey};
+use pulsar_scene_model::shown::is_shown;
 
 /// What the type table's pool holds of one layer, and the wants of its types.
 #[derive(Clone)]
 struct Layer {
     /// The layer's row in the component's pools (its entity's index).
     row: u32,
-    /// Neither its object nor a parent of it is hidden: it is listed for the passes that draw.
+    /// Its object is shown (`pulsar_scene_model::shown`): it is listed for the passes that draw.
     shown: bool,
     wants: Vec<ImpostorWant>,
 }
