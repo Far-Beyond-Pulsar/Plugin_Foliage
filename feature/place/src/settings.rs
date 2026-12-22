@@ -138,6 +138,11 @@ pub struct FoliageSettings {
     /// The light a painted blade lets through from behind, a multiple of its colour (the frame's two-sided
     /// transmission, bounded by energy: colour and light through together never above one). 0: opaque blades.
     pub blade_transmission: f32,
+    /// How far the plants of foliage layers lean in the level's wind, a multiple of the wind model's sway: the
+    /// whole plant, its geometry and its impostor alike, with motion vectors from the previous frame's wind. Layers
+    /// of virtual geometry stand still, as do the plants' shadows. While a wind blows the plants' rows are
+    /// rewritten every frame; 0, or no wind, costs nothing.
+    pub stored_sway: f32,
 }
 
 impl Default for FoliageSettings {
@@ -177,6 +182,7 @@ impl Default for FoliageSettings {
             near_hashed_alpha: true,
             near_ground_conform: true,
             blade_transmission: 1.0,
+            stored_sway: 1.0,
         }
     }
 }
@@ -436,6 +442,14 @@ pub static FOLIAGE: Group = Group {
             true,
             "Bend the foot of near plants to the ground under them, so grass does not float or sink on bumps. Costs a few rays a plant and needs ray tracing; without it plants stand on a flat plane",
         ))),
+        advanced(number(
+            "stored_sway",
+            "Trees Sway in Wind",
+            NEAR,
+            (0.0, 4.0, 0.1),
+            1.0,
+            "How far trees and plants of foliage layers lean in the level's wind, near and far alike. 0: they stand still. Their shadows stand still, and so do layers drawn leaf by leaf",
+        )),
         advanced(display_pixels(following(far_detail(POINT_SIZES), replaces("far_point_pixels", WasUnit::RenderPixels, live(number(
             "far_point_size",
             "Dots Below",
@@ -626,6 +640,7 @@ impl FoliageSettings {
             near_max_plants: settings.number("near_max_plants").clamp(64.0, 65_536.0) as u32,
             near_hashed_alpha: settings.text("near_leaf_alpha") == "hashed",
             near_ground_conform: settings.bool("near_ground_conform"),
+            stored_sway: (settings.number("stored_sway") as f32).clamp(0.0, 4.0),
             blade_transmission: (settings.number("blade_transmission") as f32).clamp(0.0, 8.0),
         }
     }

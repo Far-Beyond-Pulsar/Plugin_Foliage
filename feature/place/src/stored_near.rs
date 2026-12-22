@@ -34,7 +34,10 @@ use helio_mesh_api::{
 };
 
 /// The snippets `stored_near.wgsl` is compiled with.
-pub const STORED_NEAR_SNIPPETS: [helio_core::shader::ShaderSnippet; 7] = [
+pub const STORED_NEAR_SNIPPETS: [helio_core::shader::ShaderSnippet; 10] = [
+    helio_foliage_api::STORED_LAYERS_SNIPPET,
+    helio_foliage_api::WIND_SNIPPET,
+    helio_foliage_api::STORED_SWAY_SNIPPET,
     helio_foliage_api::STORED_SNIPPET,
     helio_foliage_api::STORED_VISIBLE_SNIPPET,
     helio_foliage_api::STORED_GEOMETRY_SNIPPET,
@@ -75,7 +78,7 @@ pub const NEAR_W_PLANTS: u32 = 6;
 const TABLE_WORDS_PER_DRAW: u64 = 4;
 const DRAW_BYTES: u64 = helio_mesh_api::DRAW_INDEXED_INDIRECT_STRIDE;
 
-/// Mirrors `NearUniforms` (112 bytes).
+/// Mirrors `NearUniforms` (128 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct StoredNearUniforms {
@@ -87,9 +90,11 @@ pub struct StoredNearUniforms {
     pub origin: [f32; 4],
     /// The view's left, right, bottom, top and near planes in frame space.
     pub planes: [[f32; 4]; 5],
+    /// The wind clock of the plants' lean (`StoredSway::clock`); zeros: nothing leans.
+    pub sway: [f32; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<StoredNearUniforms>() == 112);
+const _: () = assert!(std::mem::size_of::<StoredNearUniforms>() == 128);
 
 /// The planes of the view that count for a section's sphere: left, right, bottom, top and near.
 pub fn view_planes(view_proj: [f32; 16]) -> [[f32; 4]; 5] {
@@ -158,7 +163,7 @@ pub fn near_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     }];
     entries.extend((1..=13).map(|binding| storage_entry(binding, true)));
     entries.extend((14..=18).map(|binding| storage_entry(binding, false)));
-    entries.push(storage_entry(19, true));
+    entries.extend((19..=20).map(|binding| storage_entry(binding, true)));
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Stored Foliage Near BGL"),
         entries: &entries,
@@ -255,6 +260,7 @@ impl StoredNearBuffers {
             slot_count: IMPOSTOR_MAX_SLOTS,
             origin,
             planes,
+            sway: [0.0; 4],
         }
     }
 }
@@ -276,6 +282,8 @@ pub struct StoredNearInputs<'a> {
     pub ready: &'a wgpu::Buffer,
     /// The cull's near list ([`STORED_NEAR_LIST`]).
     pub near_list: &'a wgpu::Buffer,
+    /// The resolved wind the plants lean in (48 bytes; zeros: still air).
+    pub wind: &'a wgpu::Buffer,
 }
 
 impl StoredNearBuffers {
@@ -313,6 +321,7 @@ impl StoredNearBuffers {
                 entry(17, &self.instances),
                 entry(18, &self.visible),
                 entry(19, inputs.near_list),
+                entry(20, inputs.wind),
             ],
         })
     }
@@ -493,6 +502,9 @@ pub struct StoredNearPass {
     frame: ([u32; 4], u64, u64),
     /// What the rows were last made from.
     written: Option<NearKey>,
+    /// The wind the rows' plants lean in, and this frame's clock of it.
+    sway: crate::StoredSway,
+    clock: [f32; 4],
 }
 
 /// What the near rows are made from, besides the buffers bound.
@@ -502,6 +514,8 @@ struct NearKey {
     origin: [u32; 4],
     pools: u64,
     draws: u32,
+    /// The wind clock: the rows are rewritten each frame while the plants lean.
+    sway: [u32; 4],
     /// With the ground stage: the scene and the traced structure it reads.
     ground: Option<(u64, wgpu::Tlas, wgpu::Buffer)>,
 }
@@ -526,7 +540,15 @@ impl StoredNearPass {
             list: None,
             frame: ([0; 4], 0, 0),
             written: None,
+            sway: crate::StoredSway::off(device),
+            clock: [0.0; 4],
         }
+    }
+
+    /// The plants lean in `sway`'s wind, their rows rewritten each frame while it blows.
+    pub fn with_sway(mut self, sway: crate::StoredSway) -> Self {
+        self.sway = sway;
+        self
     }
 
     /// Keeps the rows while the cull's list (`revision`) and the pools hold.
@@ -609,6 +631,7 @@ impl RenderPass for StoredNearPass {
         if !self.active {
             self.written = None;
         }
+        self.clock = self.sway.clock(ctx.time, ctx.time_delta);
         if self.active {
             if let Some(ground) = self.ground.as_ref() {
                 let words: [u32; 4] = [self.draw_count.min(MAX_DRAWS), 0, 0, 0];
@@ -617,12 +640,15 @@ impl RenderPass for StoredNearPass {
             ctx.write_buffer(
                 &self.buffers.uniforms,
                 0,
-                bytemuck::bytes_of(&self.buffers.uniforms_in(
-                    helio_foliage_api::VISIBLE_CAPACITY,
-                    self.draw_count,
-                    crate::stored_pass::origin_of(ctx.world_origin),
-                    view_planes(ctx.camera_data.view_proj),
-                )),
+                bytemuck::bytes_of(&StoredNearUniforms {
+                    sway: self.clock,
+                    ..self.buffers.uniforms_in(
+                        helio_foliage_api::VISIBLE_CAPACITY,
+                        self.draw_count,
+                        crate::stored_pass::origin_of(ctx.world_origin),
+                        view_planes(ctx.camera_data.view_proj),
+                    )
+                }),
             );
         }
         Ok(())
@@ -675,6 +701,7 @@ impl RenderPass for StoredNearPass {
             type_atlas,
             ready,
             near_list,
+            self.sway.buffer(),
         ];
         // The pools can be replaced when they grow: rebuilt only then.
         let stale = self
@@ -701,6 +728,7 @@ impl RenderPass for StoredNearPass {
                     type_atlas: &held[11],
                     ready: &held[12],
                     near_list: &held[13],
+                    wind: &held[14],
                 },
             );
             self.bind_group = Some((held, group));
@@ -724,6 +752,7 @@ impl RenderPass for StoredNearPass {
             origin,
             pools,
             draws: self.draw_count,
+            sway: self.clock.map(f32::to_bits),
             ground: traced.clone().map(|(tlas, rows)| (scene, tlas, rows)),
         });
         // The rows of the same inputs are still in the buffers: keep them, lifted as they were.

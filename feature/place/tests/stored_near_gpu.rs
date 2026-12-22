@@ -198,6 +198,8 @@ fn run_listed(
     let sections = upload(device, "sections", &sections);
     let type_atlas = upload(device, "type atlas", &type_atlas);
     let ready = upload(device, "ready", &ready);
+    // Still air.
+    let wind = upload(device, "wind", &[0.0f32; 12]);
 
     let buffers = StoredNearBuffers::new(device, rows);
     queue.write_buffer(
@@ -225,6 +227,7 @@ fn run_listed(
             type_atlas: &type_atlas,
             ready: &ready,
             near_list: &near_list,
+            wind: &wind,
         },
     );
     let mut encoder = device.create_command_encoder(&Default::default());
