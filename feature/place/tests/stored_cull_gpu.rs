@@ -22,6 +22,7 @@ use helio_foliage_api::{
 };
 use helio_mesh_api::{owned_geometry_key, OwnedComposedRow, OwnedGeometryRow, OWNED_GEOMETRY_NOT_READY};
 use helio_pass_foliage_place::{cull_layout, cull_pipelines, StoredCullStages, StoredCullUniforms, CELL_CAPACITY};
+use std::sync::OnceLock;
 use wgpu::util::DeviceExt;
 
 /// Entries the test's visible list holds.
@@ -142,14 +143,7 @@ fn cull(device: &wgpu::Device, queue: &wgpu::Queue, setup: &Setup) -> Outcome {
             StoredType { mesh: "a.mesh".into(), materials: String::new(), radius: 2.0, height: 6.0 },
             StoredType { mesh: "b.mesh".into(), materials: String::new(), radius: 1.0, height: 3.0 },
         ],
-        [(0u16, 10.0), (0, 20.0), (0, 30.0), (1, 40.0)].map(|(kind, at)| PlacedInstance {
-            kind,
-            position: [f64::from(at + setup.offset), 0.0, f64::from(at + setup.offset)],
-            yaw_degrees: 0.0,
-            tilt_degrees: [0.0; 2],
-            scale: 1.0,
-            variant: 0,
-        }),
+        [(0u16, 10.0), (0, 20.0), (0, 30.0), (1, 40.0)].map(|(kind, at)| PlacedInstance::upright(kind, [f64::from(at + setup.offset), 0.0, f64::from(at + setup.offset)], 0.0, 1.0)),
     );
     let eye = glam::Vec3::new(0.0, 2.0, 0.0);
     let view = glam::Mat4::look_to_rh(eye, glam::Vec3::new(1.0, 0.0, 1.0).normalize(), glam::Vec3::Y);
@@ -228,8 +222,12 @@ fn cull(device: &wgpu::Device, queue: &wgpu::Queue, setup: &Setup) -> Outcome {
     let composed = upload(device, "owned composed", &composed);
 
     let buffers = StoredCullStages::buffers(device, LIST, StoredCullStages::LATE_CELL_CAPACITY, setup.late_plants);
-    let layout = cull_layout(device);
-    let stages = cull_pipelines(device, &layout);
+    static STAGES: OnceLock<(wgpu::BindGroupLayout, StoredCullStages)> = OnceLock::new();
+    let (layout, stages) = STAGES.get_or_init(|| {
+        let layout = cull_layout(device);
+        let stages = cull_pipelines(device, &layout);
+        (layout, stages)
+    });
     let pools = [
         &cameras_buffer,
         &instances,
@@ -246,7 +244,7 @@ fn cull(device: &wgpu::Device, queue: &wgpu::Queue, setup: &Setup) -> Outcome {
         &composed,
     ];
     let last_depth = wall(device, queue, setup.last_wall);
-    let group = buffers.bind_group(device, &layout, &first_uniforms, &last_depth, &pools);
+    let group = buffers.bind_group(device, layout, &first_uniforms, &last_depth, &pools);
     for _ in 0..setup.frames.max(1) {
         let mut encoder = device.create_command_encoder(&Default::default());
         stages.record(&mut helio_core::CommandRecorder::from_encoder(&mut encoder), &group, &buffers, true);
@@ -256,7 +254,7 @@ fn cull(device: &wgpu::Device, queue: &wgpu::Queue, setup: &Setup) -> Outcome {
     let first = counters_now();
     if let Some(depth) = setup.late {
         let depth = wall(device, queue, depth);
-        let group = buffers.bind_group(device, &layout, &late_uniforms, &depth, &pools);
+        let group = buffers.bind_group(device, layout, &late_uniforms, &depth, &pools);
         let mut encoder = device.create_command_encoder(&Default::default());
         stages.record_late(&mut helio_core::CommandRecorder::from_encoder(&mut encoder), &group, &buffers);
         queue.submit([encoder.finish()]);

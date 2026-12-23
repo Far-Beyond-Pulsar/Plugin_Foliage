@@ -77,9 +77,10 @@ pub fn next_rows(current: u32, wanted: u32, limit: u32, quiet: u32, shrink_after
 }
 
 /// The snippets `stored_expand.wgsl` is compiled with.
-pub const STORED_EXPAND_SNIPPETS: [helio_core::shader::ShaderSnippet; 6] = [
+pub const STORED_EXPAND_SNIPPETS: [helio_core::shader::ShaderSnippet; 7] = [
     helio_foliage_api::WIND_SNIPPET,
     helio_foliage_api::STORED_SWAY_SNIPPET,
+    helio_mesh_api::MESH_INSTANCE_RECORD_SNIPPET,
     helio_foliage_api::STORED_SNIPPET,
     helio_foliage_api::STORED_VISIBLE_SNIPPET,
     helio_mesh_api::DRAW_ROWS_SNIPPET,

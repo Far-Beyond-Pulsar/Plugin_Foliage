@@ -7,10 +7,9 @@
 //! plants has open trunk space under its crown, so its box starts a [`CANOPY_BASE_FRACTION`] of the
 //! way up; a cell of low plants (shrubs, ferns, rocks) is solid from the ground. Its density is the
 //! share of the footprint the plants' discs cover (`count * pi * r^2 / edge^2`, at most one), with `r`
-//! the mean radius of the layer's types: an estimate from the cell's count alone, so building the
-//! summary reads the cells and never the plants. A cell with a density under [`MIN_DENSITY`] is left
-//! out. Its crowns (`CanopyVolume::crowns`, what hides the sky from the ground) are the same discs'
-//! area per area of ground, not capped, spread over the box's grown footprint so that neighbouring
+//! the mean radius of the layer's types: an estimate from the cell's count, each plant by its share
+//! ([`canopy_share`], below). A cell with a density under [`MIN_DENSITY`] is left out. Its crowns
+//! (`CanopyVolume::crowns`, what hides the sky from the ground) are the same discs' area per area of ground, not capped, spread over the box's grown footprint so that neighbouring
 //! boxes, which overlap by the radius, add up to the plants' own area.
 //!
 //! A cell is also summarised finer, [`SUBDIVISIONS`] x [`SUBDIVISIONS`] boxes from where its plants
@@ -21,12 +20,22 @@
 //! cell boxes as before (it keeps only its nearest volumes, so far forest keeps its reach). Each fine
 //! box is grown by the plants' mean radius like a cell's, so neighbours overlap and feather.
 //!
+//! Only what a point can stand under is canopy. Grass, moss and flowers are part of the ground's own
+//! surface: the cover grid holds one bottom and top a cell and would take them for crowns up to the
+//! cell's treetops. So each plant counts by how much of a crown it has over a point beside its stem
+//! ([`canopy_share`]): nothing up to [`MIN_CANOPY_HEIGHT`], all of it from [`FULL_CANOPY_HEIGHT`] up, where
+//! plants have open trunk space, and evenly between, by its own height and scale, so that of two
+//! shrubs a little either side of a limit neither jumps.
+//!
+//! Plants that hang, on a cliff or a ledge, reach below their bases: their cell's box spans as much
+//! below them as above, and what lies under it has all of their crowns over it.
+//!
 //! The summary is built the first time the ray scene asks (a level without ray tracing pays
 //! nothing) and kept; asking walks the cells in range. The fine boxes read each plant's position once.
 
 use std::sync::{Arc, OnceLock};
 
-use helio_foliage_api::{StoredCell, StoredInstance, StoredType};
+use helio_foliage_api::{SCALE_STEPS, StoredCell, StoredForm, StoredInstance, StoredType};
 use helio_mesh_api::{CanopyVolume, CanopyVolumeSource, volume_within};
 
 /// How far up a tall cell's box starts, of the way from the plants' bases to its highest point.
@@ -35,40 +44,49 @@ pub const CANOPY_BASE_FRACTION: f32 = 0.35;
 pub const TALL_CELL: f32 = 4.0;
 /// Cells that cover less than this of their footprint are not traced.
 pub const MIN_DENSITY: f32 = 0.02;
+/// Plants up to this tall (metres) are ground cover, not canopy. It is the least depth the cover grid's
+/// readers resolve (`canopy_sky.wgsl`, `canopy_cover.wgsl`: a canopy is at least a metre deep).
+pub const MIN_CANOPY_HEIGHT: f32 = 1.0;
+/// Plants from this tall (metres) count as a whole crown. It is the height at which a cell's box leaves
+/// the ground ([`TALL_CELL`]): from here on a person stands under the leaves, below it beside them.
+pub const FULL_CANOPY_HEIGHT: f32 = TALL_CELL;
 /// A cell's fine boxes on a side (a 128 m cell: 32 m boxes).
 pub const SUBDIVISIONS: usize = 4;
 
-/// The volume of `cell` with plants of mean radius `mean_radius`, or none for a cell with no
-/// canopy to speak of.
-pub fn cell_volume(cell: &StoredCell, mean_radius: f32) -> Option<CanopyVolume> {
+/// The volume of `cell` with `count` crowns (its plants, each by its share) of mean radius
+/// `mean_radius`, or none for a cell with no canopy to speak of.
+pub fn cell_volume(cell: &StoredCell, count: f32, mean_radius: f32) -> Option<CanopyVolume> {
     if cell.edge <= 0.0 {
         return None;
     }
     let east = (f64::from(cell.coord[0]) + 0.5) * f64::from(cell.edge);
     let north = (f64::from(cell.coord[1]) + 0.5) * f64::from(cell.edge);
-    area_volume(cell, cell.count, [east, north], cell.edge, mean_radius)
+    area_volume(cell, count, [east, north], cell.edge, mean_radius)
 }
 
-/// The volume of `count` plants of mean radius `mean_radius` on the square of side `side` centred at
+/// The volume of `count` crowns of mean radius `mean_radius` on the square of side `side` centred at
 /// `centre` (east, north) inside `cell`, with the cell's heights.
 fn area_volume(
     cell: &StoredCell,
-    count: u32,
+    count: f32,
     centre: [f64; 2],
     side: f32,
     mean_radius: f32,
 ) -> Option<CanopyVolume> {
-    if count == 0 || side <= 0.0 {
+    if count <= 0.0 || side <= 0.0 {
         return None;
     }
     let area = side * side;
-    let crowns = count as f32 * std::f32::consts::PI * mean_radius * mean_radius / area;
+    let crowns = count * std::f32::consts::PI * mean_radius * mean_radius / area;
     let density = crowns.min(1.0);
     if density < MIN_DENSITY {
         return None;
     }
     let height = (cell.top_y - cell.min_y).max(0.0);
-    let base = if height >= TALL_CELL {
+    let base = if cell.form() == StoredForm::Free {
+        // Plants that hang: as much of them below their bases as above.
+        cell.min_y - (cell.top_y - cell.max_y).max(0.0)
+    } else if height >= TALL_CELL {
         cell.min_y + height * CANOPY_BASE_FRACTION
     } else {
         cell.min_y
@@ -85,29 +103,67 @@ fn area_volume(
     })
 }
 
-/// The mean radius of a layer's types (one when it has none).
+/// How much of a crown a plant `height` metres tall is over what stands beside it, 0..=1: none for
+/// ground cover ([`MIN_CANOPY_HEIGHT`]), all of one for a plant with open space under it
+/// ([`FULL_CANOPY_HEIGHT`]).
+pub fn canopy_share(height: f32) -> f32 {
+    ((height - MIN_CANOPY_HEIGHT) / (FULL_CANOPY_HEIGHT - MIN_CANOPY_HEIGHT)).clamp(0.0, 1.0)
+}
+
+/// The share of a plant of `kind` at `scale`; a type that states no height is a crown.
+fn type_share(kind: &StoredType, scale: f32) -> f32 {
+    if kind.height > 0.0 {
+        canopy_share(kind.height * scale)
+    } else {
+        1.0
+    }
+}
+
+/// The mean radius of a layer's types, each by its share at scale 1 so that grass does not narrow the
+/// trees' crowns (of all of them where none is a crown; one when it has none).
 pub fn mean_radius(types: &[StoredType]) -> f32 {
     if types.is_empty() {
         return 1.0;
     }
-    types.iter().map(|t| t.radius.max(0.0)).sum::<f32>() / types.len() as f32
+    let (area, all) = types.iter().fold((0.0, 0.0), |(sum, all), t| {
+        let share = type_share(t, 1.0);
+        (sum + t.radius.max(0.0) * share, all + share)
+    });
+    if all > 0.0 {
+        area / all
+    } else {
+        types.iter().map(|t| t.radius.max(0.0)).sum::<f32>() / types.len() as f32
+    }
 }
 
-/// `cell`'s fine boxes from its plants (`plants`, the layer's records, `cell.first` onwards).
+/// `cell`'s plants (`plants`, the layer's records), each with its share.
+fn crowns<'a>(
+    cell: &StoredCell,
+    plants: &'a [StoredInstance],
+    types: &'a [StoredType],
+) -> impl Iterator<Item = (&'a StoredInstance, f32)> {
+    cell.records(plants).map(|plant| {
+        let scale = f32::from(plant.scale) / SCALE_STEPS;
+        let kind = types.get(usize::from(plant.kind));
+        (plant, kind.map_or(1.0, |kind| type_share(kind, scale)))
+    })
+}
+
+/// `cell`'s fine boxes from its plants (`plants`, the layer's records), each
+/// plant by its share ([`canopy_share`]).
 pub fn fine_volumes(
     cell: &StoredCell,
     plants: &[StoredInstance],
+    types: &[StoredType],
     mean_radius: f32,
     out: &mut Vec<CanopyVolume>,
 ) {
     let n = SUBDIVISIONS;
-    let mut counts = [0u32; SUBDIVISIONS * SUBDIVISIONS];
-    let first = cell.first as usize;
-    let end = (first + cell.count as usize).min(plants.len());
-    for plant in plants.get(first..end).unwrap_or(&[]) {
+    let mut counts = [0f32; SUBDIVISIONS * SUBDIVISIONS];
+    for (plant, share) in crowns(cell, plants, types) {
         let ix = (usize::from(plant.x) * n / 65536).min(n - 1);
         let iz = (usize::from(plant.z) * n / 65536).min(n - 1);
-        counts[iz * n + ix] += 1;
+        counts[iz * n + ix] += share;
     }
     let side = cell.edge / n as f32;
     for iz in 0..n {
@@ -131,6 +187,7 @@ pub fn fine_volumes(
 pub struct StoredCanopy {
     cells: Arc<[StoredCell]>,
     plants: Arc<[StoredInstance]>,
+    types: Vec<StoredType>,
     radius: f32,
     volumes: OnceLock<Summary>,
 }
@@ -151,6 +208,7 @@ impl StoredCanopy {
         Self {
             cells,
             plants,
+            types: types.to_vec(),
             radius: mean_radius(types),
             volumes: OnceLock::new(),
         }
@@ -164,11 +222,27 @@ impl StoredCanopy {
                 fine: Vec::new(),
                 ranges: Vec::with_capacity(self.cells.len()),
             };
+            // A layer of trees alone (whole crowns down to the smallest scale worth planting) needs no look
+            // at its plants for a cell's count.
+            let tall = self.types.iter().all(|t| type_share(t, 0.25) >= 1.0);
             for (i, cell) in self.cells.iter().enumerate() {
                 let start = summary.fine.len();
-                if let Some(volume) = cell_volume(cell, self.radius) {
+                let count = if tall {
+                    cell.count as f32
+                } else {
+                    crowns(cell, &self.plants, &self.types)
+                        .map(|(_, share)| share)
+                        .sum()
+                };
+                if let Some(volume) = cell_volume(cell, count, self.radius) {
                     summary.coarse.push((i, volume));
-                    fine_volumes(cell, &self.plants, self.radius, &mut summary.fine);
+                    fine_volumes(
+                        cell,
+                        &self.plants,
+                        &self.types,
+                        self.radius,
+                        &mut summary.fine,
+                    );
                 }
                 summary.ranges.push(start..summary.fine.len());
             }
@@ -240,9 +314,14 @@ mod tests {
         }
     }
 
+    /// The cell's volume when all its plants are whole crowns.
+    fn volume_of(cell: StoredCell, radius: f32) -> Option<CanopyVolume> {
+        cell_volume(&cell, cell.count as f32, radius)
+    }
+
     #[test]
     fn a_tall_cell_has_open_trunk_space_and_a_low_one_is_solid_from_the_ground() {
-        let tall = cell_volume(&cell([0, 0], 2000, 100.0, 130.0), 3.0).expect("dense");
+        let tall = volume_of(cell([0, 0], 2000, 100.0, 130.0), 3.0).expect("dense");
         let (base, top) = (
             tall.center[1] as f32 - tall.half_extents[1],
             tall.center[1] as f32 + tall.half_extents[1],
@@ -252,7 +331,7 @@ mod tests {
             "base {base}"
         );
         assert!((top - 130.0).abs() < 1e-3);
-        let low = cell_volume(&cell([0, 0], 5000, 100.0, 102.0), 1.0).expect("dense");
+        let low = volume_of(cell([0, 0], 5000, 100.0, 102.0), 1.0).expect("dense");
         assert!(
             (low.center[1] as f32 - low.half_extents[1] - 100.0).abs() < 1e-3,
             "from the ground"
@@ -261,7 +340,7 @@ mod tests {
 
     #[test]
     fn the_footprint_is_the_cells_grown_by_the_mean_radius_in_world_metres() {
-        let v = cell_volume(&cell([2, -1], 1000, 0.0, 20.0), 4.0).expect("dense");
+        let v = volume_of(cell([2, -1], 1000, 0.0, 20.0), 4.0).expect("dense");
         assert_eq!(v.center[0], 2.5 * 128.0);
         assert_eq!(v.center[2], -0.5 * 128.0);
         assert_eq!(v.half_extents[0], 64.0 + 4.0);
@@ -270,11 +349,11 @@ mod tests {
 
     #[test]
     fn density_is_the_discs_share_of_the_footprint_and_never_over_one() {
-        let sparse = cell_volume(&cell([0, 0], 100, 0.0, 20.0), 2.0).expect("above the floor");
+        let sparse = volume_of(cell([0, 0], 100, 0.0, 20.0), 2.0).expect("above the floor");
         let expected = 100.0 * std::f32::consts::PI * 4.0 / (128.0 * 128.0);
         assert!((sparse.density - expected).abs() < 1e-5);
         assert_eq!(
-            cell_volume(&cell([0, 0], 1_000_000, 0.0, 20.0), 2.0)
+            volume_of(cell([0, 0], 1_000_000, 0.0, 20.0), 2.0)
                 .unwrap()
                 .density,
             1.0
@@ -283,7 +362,7 @@ mod tests {
 
     #[test]
     fn crowns_are_the_discs_area_uncapped_over_the_grown_footprint() {
-        let dense = cell_volume(&cell([0, 0], 2000, 0.0, 20.0), 4.0).expect("dense");
+        let dense = volume_of(cell([0, 0], 2000, 0.0, 20.0), 4.0).expect("dense");
         let index = 2000.0 * std::f32::consts::PI * 16.0 / (128.0 * 128.0);
         assert!(
             index > 1.0 && dense.density == 1.0,
@@ -298,16 +377,16 @@ mod tests {
 
     #[test]
     fn empty_and_barely_planted_cells_are_left_out() {
-        assert!(cell_volume(&cell([0, 0], 0, 0.0, 20.0), 2.0).is_none());
+        assert!(volume_of(cell([0, 0], 0, 0.0, 20.0), 2.0).is_none());
         assert!(
-            cell_volume(&cell([0, 0], 3, 0.0, 20.0), 2.0).is_none(),
+            volume_of(cell([0, 0], 3, 0.0, 20.0), 2.0).is_none(),
             "under the density floor"
         );
     }
 
     #[test]
     fn a_flat_cell_still_has_a_box_of_some_height() {
-        let v = cell_volume(&cell([0, 0], 3000, 50.0, 50.0), 2.0).expect("dense");
+        let v = volume_of(cell([0, 0], 3000, 50.0, 50.0), 2.0).expect("dense");
         assert!(v.half_extents[1] > 0.0);
     }
 
@@ -377,20 +456,136 @@ mod tests {
             edge: 128.0,
         };
         let mut fine = Vec::new();
-        fine_volumes(&c, &plants, 2.0, &mut fine);
+        fine_volumes(&c, &plants, &[], 2.0, &mut fine);
         assert!(!fine.is_empty());
         assert!(
             fine.iter().all(|v| v.center[0] < 64.0),
             "no box over the empty east half"
         );
         let area = |v: &CanopyVolume| v.crowns * 4.0 * v.half_extents[0] * v.half_extents[2];
-        let whole = cell_volume(&c, 2.0).unwrap();
+        let whole = volume_of(c, 2.0).unwrap();
         let total: f32 = fine.iter().map(area).sum();
         assert!(
             (total - area(&whole)).abs() / area(&whole) < 1e-3,
             "{total} vs {}",
             area(&whole)
         );
+    }
+
+    /// Grass is ground, not a canopy over it: a layer of it offers no volume, and among trees only the
+    /// trees count.
+    #[test]
+    fn ground_cover_is_no_canopy_and_does_not_thicken_the_trees_over_it() {
+        let cell = StoredCell {
+            coord: [0, 0],
+            first: 0,
+            count: 3000,
+            // The relief of a hilly cell, far taller than the grass on it.
+            min_y: 150.0,
+            max_y: 164.0,
+            top_y: 190.0,
+            edge: 128.0,
+        };
+        let plants = |kind: fn(u32) -> u16| -> Arc<[StoredInstance]> {
+            (0..3000u32)
+                .map(|i| StoredInstance {
+                    x: (i * 7919) as u16,
+                    z: (i * 104_729) as u16,
+                    kind: kind(i),
+                    scale: SCALE_STEPS as u16,
+                    ..Default::default()
+                })
+                .collect()
+        };
+        let plant = |radius, height| StoredType {
+            radius,
+            height,
+            ..Default::default()
+        };
+        let (tree, grass) = (plant(4.0, 24.0), plant(1.7, 0.5));
+        let volumes = |records, types: &[StoredType]| {
+            let canopy = StoredCanopy::new(Arc::from(vec![cell]), records, types);
+            let mut fine = Vec::new();
+            canopy.fine_volumes_near([64.0, 160.0, 64.0], 500.0, &mut fine);
+            (canopy.volumes(), fine)
+        };
+
+        let (coarse, fine) = volumes(plants(|_| 0), std::slice::from_ref(&grass));
+        assert!(
+            coarse.is_empty() && fine.is_empty(),
+            "a meadow shades nothing"
+        );
+
+        // One plant in three is a tree.
+        let (coarse, fine) = volumes(plants(|i| u16::from(i % 3 != 0)), &[tree, grass]);
+        assert_eq!(coarse, vec![cell_volume(&cell, 1000.0, 4.0).unwrap()]);
+        let area = |v: &CanopyVolume| v.crowns * 4.0 * v.half_extents[0] * v.half_extents[2];
+        let total: f32 = fine.iter().map(area).sum();
+        assert!((total / area(&coarse[0]) - 1.0).abs() < 1e-3, "{total}");
+    }
+
+    /// No plant is on or off the canopy by a hair: a shrub's share grows with its own height, scale
+    /// included, from nothing for ground cover to a whole crown for a small tree.
+    #[test]
+    fn a_shrubs_share_grows_with_its_height() {
+        let shrub = |scale: f32| StoredInstance {
+            scale: (scale * SCALE_STEPS) as u16,
+            ..Default::default()
+        };
+        let types = [StoredType {
+            radius: 1.0,
+            height: 2.0,
+            ..Default::default()
+        }];
+        let records = [0.25, 0.45, 0.55, 1.0, 1.5, 2.0, 3.0].map(shrub);
+        let c = cell([0, 0], records.len() as u32, 0.0, 6.0);
+        let shares: Vec<f32> = crowns(&c, &records, &types)
+            .map(|(_, share)| share)
+            .collect();
+        assert_eq!(shares[..2], [0.0, 0.0], "ground cover");
+        assert!(
+            shares[2] > 0.0 && shares[2] < 0.05,
+            "just over a metre: {}",
+            shares[2]
+        );
+        assert!(shares.windows(2).all(|w| w[0] <= w[1]));
+        assert!((shares[3] - 1.0 / 3.0).abs() < 1e-3);
+        assert_eq!(shares[5..], [1.0, 1.0]);
+    }
+
+    /// A cell of hanging plants (two slots each) covers from under their tips to above their bases, and
+    /// each of its plants counts once.
+    #[test]
+    fn hanging_plants_are_canopy_down_to_their_tips() {
+        let types = vec![StoredType {
+            radius: 3.0,
+            height: 10.0,
+            ..Default::default()
+        }];
+        let turn = glam::Quat::from_rotation_x(std::f32::consts::PI);
+        let hanging = (0..400).map(|i| {
+            let at = [f64::from(i % 20) * 6.0, 40.0, f64::from(i / 20) * 6.0];
+            helio_foliage_api::PlacedInstance::new(0, at, turn, glam::Vec3::ONE)
+        });
+        let file = helio_foliage_api::StoredFoliage::build(128.0, types.clone(), hanging);
+        assert_eq!((file.cells.len(), file.instances.len()), (1, 800));
+        let canopy = StoredCanopy::new(
+            Arc::from(file.cells.clone()),
+            Arc::from(file.instances),
+            &types,
+        );
+        let [volume] = canopy.volumes()[..] else {
+            panic!("one cell")
+        };
+        let bottom = volume.center[1] as f32 - volume.half_extents[1];
+        assert!(bottom <= 30.0 && bottom > 25.0, "{bottom}");
+        let whole = cell_volume(&file.cells[0], 400.0, 3.0).unwrap();
+        assert!((volume.crowns - whole.crowns).abs() < 1e-5);
+        let mut fine = Vec::new();
+        canopy.fine_volumes_near([64.0, 40.0, 64.0], 500.0, &mut fine);
+        let area = |v: &CanopyVolume| v.crowns * 4.0 * v.half_extents[0] * v.half_extents[2];
+        let total: f32 = fine.iter().map(area).sum();
+        assert!((total / area(&volume) - 1.0).abs() < 1e-3, "{total}");
     }
 
     /// The ray scene gets a cell's box, the cover grid its fine boxes.

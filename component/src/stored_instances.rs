@@ -3,7 +3,7 @@
 //! A plant has no hitbox object. The ray walks the layer's cells (`stored_pick`) and tests the
 //! plants of the cells it crosses, each against a shape derived on the spot from its packed record
 //! and its type's mesh. The handle is the plant's
-//! index in the file (`InstanceHandle`), so a selection is a set of index ranges and the layer is
+//! number in the file, cell by cell (`InstanceHandle`), so a selection is a set of index ranges and the layer is
 //! never turned into objects (`.agents/INSTANCE_PICKING_PLAN.md`, sections 3 and 5).
 //!
 //! The shape is the mesh's outline (`helio_mesh_api::MeshOutline`: how wide it is at each height),
@@ -17,7 +17,7 @@ use crate::stored_pick::{StoredPickGrid, cell_enter};
 use engine_backend::subsystems::render::helio_renderer::{
     InstanceInfo, PickHit, PickShape, SelectionVolume, SubObjectFns, VolumeHits, VolumeRelation,
 };
-use glam::{EulerRot, Quat, Vec3};
+use glam::{EulerRot, Mat3, Mat4, Vec3};
 use helio_foliage_api::{PlacedInstance, StoredType, placed_instance};
 use helio_mesh_api::{ImpostorWants, MeshOutline};
 use pulsar_scene_model::shown::is_shown;
@@ -44,10 +44,11 @@ enum PlantShape<'a> {
     Outline {
         outline: &'a MeshOutline,
         base: Vec3,
-        rotation: Quat,
-        scale: f32,
+        /// From the mesh to the layer's space, without `base`, and back.
+        matrix: Mat3,
+        home: Mat3,
     },
-    /// The type table's envelope: base to base plus its height, as wide as its type's radius
+    /// The type table's envelope: base to its height up the plant, as wide as its type's radius
     /// allows for that height.
     Envelope(PickShape),
 }
@@ -58,12 +59,11 @@ impl PlantShape<'_> {
             Self::Outline {
                 outline,
                 base,
-                rotation,
-                scale,
+                home,
+                ..
             } => {
                 // Into the mesh's space; the direction is scaled with it, so the parameter stands.
-                let into = rotation.conjugate();
-                outline.ray(into * (origin - *base) / *scale, into * direction / *scale)
+                outline.ray(*home * (origin - *base), *home * direction)
             }
             Self::Envelope(shape) => shape.ray(origin, direction).flatten(),
         }
@@ -75,8 +75,8 @@ impl PlantShape<'_> {
             Self::Outline {
                 outline,
                 base,
-                rotation,
-                scale,
+                matrix,
+                ..
             } => {
                 let (min, max) = outline.bounds();
                 let corners = (0..8).map(|i| {
@@ -87,7 +87,7 @@ impl PlantShape<'_> {
                         pick(2, min.y, max.y),
                         pick(4, min.z, max.z),
                     );
-                    *base + *rotation * (corner * *scale)
+                    *base + *matrix * corner
                 });
                 corners.fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(low, high), p| {
                     (low.min(p), high.max(p))
@@ -96,17 +96,6 @@ impl PlantShape<'_> {
             Self::Envelope(shape) => shape.bounds(),
         }
     }
-}
-
-/// The rotation a plant is drawn with (`stored_model` in `stored_instance.wgsl`: Rx * Ry * Rz).
-fn rotation_of(placed: &PlacedInstance) -> Quat {
-    let [x, z] = placed.tilt_degrees;
-    Quat::from_euler(
-        EulerRot::XYZ,
-        x.to_radians(),
-        placed.yaw_degrees.to_radians(),
-        z.to_radians(),
-    )
 }
 
 fn plant_shape<'a>(
@@ -120,26 +109,27 @@ fn plant_shape<'a>(
         placed.position[1] as f32,
         placed.position[2] as f32,
     );
+    let matrix = placed.matrix();
     if let Some(Some(outline)) = outlines.get(placed.kind as usize) {
         // A plant of no size is drawn as a point: nothing to hit.
-        return (placed.scale > 0.0).then(|| PlantShape::Outline {
+        return (matrix.determinant() != 0.0).then(|| PlantShape::Outline {
             outline,
             base,
-            rotation: rotation_of(placed),
-            scale: placed.scale,
+            matrix,
+            home: matrix.inverse(),
         });
     }
-    let height = kind.height * placed.scale;
-    let radius = kind.radius.min(kind.height * 0.5) * placed.scale;
+    let height = kind.height;
+    let radius = kind.radius.min(kind.height * 0.5);
     // A capsule's caps add `radius` at both ends: its axis runs between them.
     let (low, high) = (
         radius.min(height * 0.5),
         (height - radius).max(height * 0.5),
     );
     Some(PlantShape::Envelope(PickShape::Capsule {
-        a: base + Vec3::Y * low,
-        b: base + Vec3::Y * high,
-        radius,
+        a: base + matrix * (Vec3::Y * low),
+        b: base + matrix * (Vec3::Y * high),
+        radius: radius * placed.stretch(),
     }))
 }
 
@@ -221,6 +211,24 @@ fn pick_layer(
     }
     let grid: &StoredPickGrid = layer.pick_grid();
     let mut nearest = f32::INFINITY;
+    let mut test = |i: u32, nearest: &mut f32| {
+        let cell = &layer.cells[i as usize];
+        for k in 0..cell.count {
+            let Some(placed) = placed_instance(cell, &layer.instances, k) else {
+                break;
+            };
+            let Some(shape) = plant_shape(&placed, &layer.types, outlines) else {
+                continue;
+            };
+            if let Some(t) = shape.ray(origin, direction) {
+                *nearest = nearest.min(t);
+                out.push(PickHit {
+                    handle: handle_of(n, grid.first_plant(i) + k),
+                    distance: t,
+                });
+            }
+        }
+    };
     grid.walk(origin, direction, f32::MAX, |i, t_in, t_out| {
         // Cells come nearest first; a plant reaches into the next cell by less than one cell edge.
         if t_in > nearest + layer.cell_edge {
@@ -231,22 +239,14 @@ fn pick_layer(
         if cell_enter(cell, origin, direction, t_in, t_out).is_none() {
             return ControlFlow::Continue(());
         }
-        for k in 0..cell.count {
-            let index = cell.first + k;
-            let placed = placed_instance(cell, &layer.instances[index as usize], layer.cell_edge);
-            let Some(shape) = plant_shape(&placed, &layer.types, outlines) else {
-                continue;
-            };
-            if let Some(t) = shape.ray(origin, direction) {
-                nearest = nearest.min(t);
-                out.push(PickHit {
-                    handle: handle_of(n, index),
-                    distance: t,
-                });
-            }
-        }
+        test(i, &mut nearest);
         ControlFlow::Continue(())
     });
+    for (i, enter) in grid.leaning_cells(origin, direction) {
+        if enter <= nearest + layer.cell_edge {
+            test(i, &mut nearest);
+        }
+    }
 }
 
 /// The plants whose middle (halfway up from the base) is inside the volume.
@@ -276,7 +276,7 @@ fn middle_of(placed: &PlacedInstance, types: &[StoredType]) -> Vec3 {
         placed.position[1] as f32,
         placed.position[2] as f32,
     );
-    base + Vec3::Y * (0.5 * height * placed.scale)
+    base + placed.matrix() * (Vec3::Y * (0.5 * height))
 }
 
 /// A cell wholly inside the volume is taken as one range without reading its plants; only the
@@ -292,25 +292,25 @@ fn select_in<'a>(
         if truncated || layer.cells.is_empty() {
             continue;
         }
-        layer.pick_grid().query_volume(volume, &mut |i| {
+        let grid = layer.pick_grid();
+        grid.query_volume(volume, &mut |i| {
             let cell = &layer.cells[i as usize];
-            let edge = layer.cell_edge;
-            let (x, z) = (cell.coord[0] as f32 * edge, cell.coord[1] as f32 * edge);
+            let first = grid.first_plant(i);
             // Every plant's middle is in this box.
-            match volume.relation(
-                Vec3::new(x, cell.min_y, z),
-                Vec3::new(x + edge, cell.top_y, z + edge),
-            ) {
+            let (low, high) = grid.cell_box(i, cell);
+            match volume.relation(low, high) {
                 VolumeRelation::Outside => {}
                 VolumeRelation::Inside => {
                     let count = (cell.count as usize).min(limit - taken);
-                    ranges.push((handle_of(n, cell.first).0, count as u64));
+                    ranges.push((handle_of(n, first).0, count as u64));
                     taken += count;
                     truncated |= count < cell.count as usize;
                 }
                 VolumeRelation::Partial => {
-                    for index in cell.first..cell.first + cell.count {
-                        let placed = placed_instance(cell, &layer.instances[index as usize], edge);
+                    for k in 0..cell.count {
+                        let Some(placed) = placed_instance(cell, &layer.instances, k) else {
+                            break;
+                        };
                         if !volume.contains(middle_of(&placed, &layer.types)) {
                             continue;
                         }
@@ -318,7 +318,7 @@ fn select_in<'a>(
                             truncated = true;
                             break;
                         }
-                        let handle = handle_of(n, index).0;
+                        let handle = handle_of(n, first + k).0;
                         match ranges.last_mut() {
                             Some((start, len)) if *start + *len == handle => *len += 1,
                             _ => ranges.push((handle, 1)),
@@ -348,26 +348,18 @@ fn stored_resolve(world: &World, object: Entity, handle: InstanceHandle) -> Opti
 fn resolve_in(layers: &[Layer<'_>], handle: InstanceHandle) -> Option<InstanceInfo> {
     let (n, index) = split(handle);
     let (layer, outlines) = layers.get(n)?;
-    // Cells are in file order, so the one holding `index` is the last that starts at or before it.
-    let at = layer
-        .cells
-        .partition_point(|c| c.first <= index)
-        .checked_sub(1)?;
-    let cell = layer.cells.get(at)?;
-    if index >= cell.first + cell.count {
-        return None;
-    }
-    let record = layer.instances.get(index as usize)?;
-    let placed = placed_instance(cell, record, layer.cell_edge);
+    let (cell, place) = layer.pick_grid().cell_of(index)?;
+    let placed = placed_instance(layer.cells.get(cell as usize)?, &layer.instances, place)?;
     let shape = plant_shape(&placed, &layer.types, outlines)?;
     let kind = layer.types.get(placed.kind as usize)?;
     let name = kind.mesh.rsplit(['/', '\\']).next().unwrap_or(&kind.mesh);
-    // The drawer's Rx * Ry * Rz as a `Transform`'s angles (YXZ).
-    let (yaw, pitch, roll) = rotation_of(&placed).to_euler(EulerRot::YXZ);
+    // As a `Transform`'s angles (YXZ) and scale, a mirrored plant's x negative.
+    let (scale, turn, _) = Mat4::from_mat3(placed.matrix()).to_scale_rotation_translation();
+    let (yaw, pitch, roll) = turn.to_euler(EulerRot::YXZ);
     Some(InstanceInfo {
         position: placed.position,
         rotation: [pitch.to_degrees(), yaw.to_degrees(), roll.to_degrees()],
-        scale: [placed.scale; 3],
+        scale: scale.to_array(),
         bounds: shape.bounds(),
         label: format!("{name} #{index}"),
     })
@@ -377,7 +369,13 @@ fn resolve_in(layers: &[Layer<'_>], handle: InstanceHandle) -> Option<InstanceIn
 fn stored_count(world: &World, object: Entity) -> u64 {
     layers(world, object)
         .iter()
-        .map(|(layer, _)| layer.instances.len() as u64)
+        .map(|(layer, _)| {
+            layer
+                .cells
+                .iter()
+                .map(|cell| u64::from(cell.count))
+                .sum::<u64>()
+        })
         .sum()
 }
 
@@ -385,6 +383,8 @@ fn stored_count(world: &World, object: Entity) -> u64 {
 mod tests {
     use super::*;
     use crate::stored_pick::tests::fixture;
+    use glam::Quat;
+    use helio_foliage_api::StoredFoliage;
     use helio_mesh_api::ImpostorWant;
 
     fn layer(cells_per_side: i32, per_cell: usize) -> FoliageVolume {
@@ -399,14 +399,14 @@ mod tests {
         }
     }
 
+    fn plant(layer: &FoliageVolume, index: u32) -> PlacedInstance {
+        let (cell, place) = layer.pick_grid().cell_of(index).unwrap();
+        placed_instance(&layer.cells[cell as usize], &layer.instances, place).unwrap()
+    }
+
     /// The plant `index`'s base in the layer's space, from its record.
     fn base_of(layer: &FoliageVolume, index: u32) -> Vec3 {
-        let at = layer.cells.partition_point(|c| c.first <= index) - 1;
-        let p = placed_instance(
-            &layer.cells[at],
-            &layer.instances[index as usize],
-            layer.cell_edge,
-        );
+        let p = plant(layer, index);
         Vec3::new(
             p.position[0] as f32,
             p.position[1] as f32,
@@ -450,8 +450,7 @@ mod tests {
     #[test]
     fn a_handle_resolves_to_its_plant() {
         let layer = layer(4, 8);
-        let at = layer.cells.partition_point(|c| c.first <= 19) - 1;
-        let placed = placed_instance(&layer.cells[at], &layer.instances[19], layer.cell_edge);
+        let placed = plant(&layer, 19);
         let info = resolve_in(&[(&layer, Vec::new())], handle_of(0, 19)).expect("plant");
         assert_eq!(info.position, placed.position);
         assert_eq!(info.label, "tree #19");
@@ -517,13 +516,10 @@ mod tests {
     /// crown's long and short sides, a tilt about z leans the top to one side, and scale is uniform.
     #[test]
     fn a_plants_shape_turns_leans_and_grows_with_it() {
-        let posed = |yaw_degrees: f32, tilt_degrees: [f32; 2], scale: f32| PlacedInstance {
-            kind: 0,
-            position: [0.0; 3],
-            yaw_degrees,
-            tilt_degrees,
-            scale,
-            variant: 0,
+        let posed = |yaw: f32, tilt: [f32; 2], scale: f32| {
+            let turn = [yaw, tilt[0], tilt[1]].map(f32::to_radians);
+            let turn = Quat::from_euler(EulerRot::YXZ, turn[0], turn[1], turn[2]);
+            PlacedInstance::new(0, [0.0; 3], turn, Vec3::splat(scale))
         };
         let types = layer(1, 1).types;
         let outlines = vec![Some(tree_outline())];
@@ -546,6 +542,55 @@ mod tests {
             low.x < -5.0 && high.x > 0.1 && low.y < 0.0 && high.y > 8.6,
             "{low} {high}"
         );
+    }
+
+    /// Plants that hang over the edge of their square of ground, beside upright ones: a ray that never
+    /// crosses that square picks the one it meets, a box select takes it by its middle, and its
+    /// handle gives its pose back.
+    #[test]
+    fn hanging_plants_are_picked_where_they_hang() {
+        let mut placed: Vec<_> = (0..5)
+            .map(|i| PlacedInstance::upright(0, [20.0 * f64::from(i) + 5.0, 0.0, 60.0], 0.0, 1.0))
+            .collect();
+        // Rooted a metre inside the square at x 0, lying out over its edge, twice as long and mirrored.
+        let out = Quat::from_rotation_z(100f32.to_radians());
+        placed.push(PlacedInstance::new(
+            0,
+            [1.0, 30.0, 60.0],
+            out,
+            Vec3::new(-1.0, 2.0, 1.0),
+        ));
+        let types = layer(1, 1).types.as_ref().clone();
+        let file = StoredFoliage::build(128.0, types, placed);
+        let layer = FoliageVolume {
+            cells: Arc::from(file.cells.as_slice()),
+            instances: Arc::from(file.instances.as_slice()),
+            types: Arc::new(file.types.clone()),
+            cell_edge: file.cell_edge,
+            ..Default::default()
+        };
+        // 15 m along the plant: past the square's edge, below its root.
+        let far = Vec3::new(1.0, 30.0, 60.0) + out * Vec3::Y * 15.0;
+        assert!(far.x < -10.0 && far.y < 30.0);
+        for outlines in [Vec::new(), vec![Some(tree_outline())]] {
+            let mut hits = Vec::new();
+            pick_layer(
+                &(&layer, outlines),
+                0,
+                far - Vec3::Z * 40.0,
+                Vec3::Z,
+                &mut hits,
+            );
+            assert_eq!(
+                hits.iter().map(|h| split(h.handle)).collect::<Vec<_>>(),
+                [(0, 5)]
+            );
+        }
+        let info = resolve_in(&[(&layer, Vec::new())], handle_of(0, 5)).unwrap();
+        assert!((info.scale[1] - 2.0).abs() < 1e-3 && info.scale[0] * info.scale[2] < 0.0);
+        let west = SelectionVolume::new(vec![glam::Vec4::new(-1.0, 0.0, 0.0, 0.0)], Vec3::ZERO);
+        let taken = select_in(std::iter::once(&layer), &west, 10).set;
+        assert_eq!(taken.iter().map(|h| h.0).collect::<Vec<_>>(), [5]);
     }
 
     /// The outlines come from the wants on the layer's own entity, a type each; a want for another
@@ -603,15 +648,7 @@ mod tests {
         ];
         for volume in &volumes {
             let expected: Vec<u64> = (0..layer.instances.len() as u32)
-                .filter(|&index| {
-                    let at = layer.cells.partition_point(|c| c.first <= index) - 1;
-                    let placed = placed_instance(
-                        &layer.cells[at],
-                        &layer.instances[index as usize],
-                        layer.cell_edge,
-                    );
-                    volume.contains(middle_of(&placed, &layer.types))
-                })
+                .filter(|&index| volume.contains(middle_of(&plant(&layer, index), &layer.types)))
                 .map(|index| handle_of(0, index).0)
                 .collect();
             let hits = select_in(std::iter::once(&layer), volume, usize::MAX);

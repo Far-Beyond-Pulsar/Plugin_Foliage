@@ -111,7 +111,7 @@ unsafe impl pulsar_scenedb::Pod for StoredTypeGpu {}
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct StoredVisible {
-    /// The plant's index in the instances pool.
+    /// The plant's first slot in the instances pool.
     pub instance: u32,
     /// Its cell's index in the cells pool.
     pub cell: u32,

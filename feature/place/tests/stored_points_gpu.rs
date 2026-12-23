@@ -14,6 +14,7 @@ use helio_pass_foliage_place::{
 };
 mod common;
 use common::{read, software_device, upload};
+use std::sync::OnceLock;
 
 const ATLAS: [u32; 4] = [1, 2, 3, 4];
 const SLOT: u32 = 3;
@@ -92,14 +93,7 @@ fn run_listed(
     let layer = StoredFoliage::build(
         128.0,
         vec![StoredType { mesh: "a.mesh".into(), materials: String::new(), radius: 2.0, height: 6.0 }],
-        places.iter().map(|&(x, z)| PlacedInstance {
-            kind: 0,
-            position: [x, 0.0, z],
-            yaw_degrees: 0.0,
-            tilt_degrees: [0.0; 2],
-            scale: 1.0,
-            variant: 0,
-        }),
+        places.iter().map(|&(x, z)| PlacedInstance::upright(0, [x, 0.0, z], 0.0, 1.0)),
     );
     assert_eq!(layer.cells.len(), 1, "one cell");
     let n = places.len() as u32;
@@ -145,11 +139,15 @@ fn run_listed(
         0,
         bytemuck::bytes_of(&StoredPointsUniforms { screen: [WIDTH, HEIGHT], capacity: m, frame, origin: [0.0; 4] }),
     );
-    let layout = points_layout(device);
-    let stages = points_pipelines(device, &layout);
+    static STAGES: OnceLock<(wgpu::BindGroupLayout, StoredPointsStages)> = OnceLock::new();
+    let (layout, stages) = STAGES.get_or_init(|| {
+        let layout = points_layout(device);
+        let stages = points_pipelines(device, &layout);
+        (layout, stages)
+    });
     let group = buffers.bind_group(
         device,
-        &layout,
+        layout,
         &StoredPointsInputs {
             camera: &cameras,
             visible: &visible,
@@ -165,7 +163,7 @@ fn run_listed(
         },
     );
     let mut encoder = device.create_command_encoder(&Default::default());
-    record_points(&mut helio_core::CommandRecorder::from_encoder(&mut encoder), &stages, &group, &buffers);
+    record_points(&mut helio_core::CommandRecorder::from_encoder(&mut encoder), stages, &group, &buffers);
     queue.submit([encoder.finish()]);
     let pixels = u64::from(WIDTH * HEIGHT);
     Frame {

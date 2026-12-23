@@ -11,6 +11,7 @@
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use common::{read, software_device, upload};
 use glam::Vec3;
@@ -77,7 +78,7 @@ struct Grove {
     queue: wgpu::Queue,
     /// Each plant's middle, by its index.
     middles: Vec<Vec3>,
-    stages: StoredCullStages,
+    stages: &'static StoredCullStages,
     buffers: StoredCullBuffers,
     uniforms: wgpu::Buffer,
     cameras: wgpu::Buffer,
@@ -93,14 +94,7 @@ impl Grove {
             (0..PLANTS).map(|i| {
                 let away = 12.0 + 0.45 * f64::from(i);
                 let turn = (45.0 + (f64::from((i * 37) % 101) - 50.0)).to_radians();
-                PlacedInstance {
-                    kind: 0,
-                    position: [away * turn.sin(), 0.0, away * turn.cos()],
-                    yaw_degrees: 0.0,
-                    tilt_degrees: [0.0; 2],
-                    scale: 1.0,
-                    variant: 0,
-                }
+                PlacedInstance::upright(0, [away * turn.sin(), 0.0, away * turn.cos()], 0.0, 1.0)
             }),
         );
         let middles = layer
@@ -131,12 +125,16 @@ impl Grove {
         ];
         let [instances, instance_handles, cells, cell_handles, types, type_handles, flags, flag_handles, geometry, owned, rows, composed] =
             &pools;
-        let layout = cull_layout(&device);
-        let stages = cull_pipelines(&device, &layout);
+        static STAGES: OnceLock<(wgpu::BindGroupLayout, StoredCullStages)> = OnceLock::new();
+        let (layout, stages) = STAGES.get_or_init(|| {
+            let layout = cull_layout(&device);
+            let stages = cull_pipelines(&device, &layout);
+            (layout, stages)
+        });
         let buffers = StoredCullStages::buffers(&device, LIST, 1, 1);
         let group = buffers.bind_group(
             &device,
-            &layout,
+            layout,
             &uniforms,
             &StoredCullStages::open_depth(&device),
             &[

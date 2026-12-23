@@ -26,7 +26,8 @@ use crate::stored_shadow::StoredShadowPools;
 const WORKGROUP: u32 = 64;
 
 /// The snippets `stored_traced.wgsl` is compiled with.
-pub const STORED_TRACED_SNIPPETS: [helio_core::shader::ShaderSnippet; 6] = [
+pub const STORED_TRACED_SNIPPETS: [helio_core::shader::ShaderSnippet; 7] = [
+    helio_mesh_api::MESH_INSTANCE_RECORD_SNIPPET,
     helio_foliage_api::STORED_SNIPPET,
     helio_foliage_api::STORED_VISIBLE_SNIPPET,
     helio_mesh_api::DRAW_ROWS_SNIPPET,

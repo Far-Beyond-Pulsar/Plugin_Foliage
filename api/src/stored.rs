@@ -1,5 +1,6 @@
 //! Stored foliage: plants kept one by one (trees, bushes, rocks), packed 16
-//! bytes each, grouped in cells, and saved as one binary file beside a level.
+//! bytes each (32 for one that hangs, is stretched or mirrored: [`crate::stored_record`]),
+//! grouped in cells, and saved as one binary file beside a level.
 //!
 //! A level object per tree costs a SceneDB entity, a transform row and a
 //! component each, and a load that grows with the count. A stored layer is a
@@ -25,16 +26,25 @@
 //! parameters as a sized blob: kind id (text), blob length, blob. The one kind read
 //! today is [`MESH_KIND`], whose blob is a version 1 entry, so a version 1 file reads
 //! as mesh plants. An unknown kind refuses the file. Everything else is the same in
-//! both, and [`StoredFoliage::encode`] still writes version 1.
+//! both.
+//!
+//! Version 3 ([`STORED_VERSION_FORMS`]) is version 2 whose cells may hold plants of another
+//! [`StoredForm`](crate::StoredForm) than the old one. [`StoredFoliage::encode`] writes it
+//! only for a layer with such a cell, else version 1.
 
 use bytemuck::{Pod, Zeroable};
 
+use crate::stored_record::pack;
+use crate::{placed_instance, PlacedInstance, StoredForm, StoredInstance};
+
 /// First eight bytes of a stored foliage file.
 pub const STORED_MAGIC: [u8; 8] = *b"PULFOLI\0";
-/// The file format this crate writes.
+/// The file format of a layer whose plants all stand upright.
 pub const STORED_VERSION: u32 = 1;
 /// The newer format this crate also reads: a type table of plant kinds.
 pub const STORED_VERSION_KINDS: u32 = 2;
+/// The format of a layer with plants of other forms.
+pub const STORED_VERSION_FORMS: u32 = 3;
 /// The kind id of a mesh plant, the only kind a version 1 file holds.
 pub const MESH_KIND: &str = "mesh";
 /// Bytes before the type table.
@@ -43,40 +53,6 @@ pub const HEADER_BYTES: usize = 32;
 pub const STORED_CELL_BYTES: usize = 32;
 /// Edge of a cell in metres, unless a writer picks another.
 pub const DEFAULT_CELL_EDGE: f32 = 128.0;
-/// The largest tilt a record keeps, in degrees, either way.
-pub const MAX_TILT_DEGREES: f32 = 30.0;
-/// Scale is kept in steps of `1 / SCALE_STEPS`, up to `65535 / SCALE_STEPS`.
-pub const SCALE_STEPS: f32 = 2048.0;
-
-/// One stored plant: where it stands in its cell, how it is turned and
-/// scaled, and which type it is. 16 bytes; the same layout in WGSL
-/// ([`crate::STORED_SNIPPET`]).
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
-pub struct StoredInstance {
-    /// East-west position: 0 is the cell's west edge, 65535 its east edge.
-    pub x: u16,
-    /// North-south position, as `x`.
-    pub z: u16,
-    /// Height: 0 is the cell's lowest plant ([`StoredCell::min_y`]), 65535
-    /// its highest.
-    pub y: u16,
-    /// Turn about the vertical axis, in 65536ths of a turn.
-    pub yaw: u16,
-    /// Tilt about the x and z axes: -127..=127 spans `MAX_TILT_DEGREES` either way.
-    pub tilt: [i8; 2],
-    /// Uniform scale in `1 / SCALE_STEPS`.
-    pub scale: u16,
-    /// Index into the file's type table.
-    pub kind: u16,
-    /// Free bits for variation (a seed): shaders may use them, nothing reads them yet.
-    pub variant: u16,
-}
-
-const _: () = assert!(std::mem::size_of::<StoredInstance>() == 16);
-// SAFETY: plain integers, no padding (the size assert above), every bit pattern valid.
-unsafe impl pulsar_scenedb::Pod for StoredInstance {}
-
 /// A group of instances: a square of ground and what stands on it.
 ///
 /// The cull tests the cell's box first and only then its instances.
@@ -85,7 +61,8 @@ unsafe impl pulsar_scenedb::Pod for StoredInstance {}
 pub struct StoredCell {
     /// The cell's grid coordinate; it covers `coord * edge` to `(coord + 1) * edge`.
     pub coord: [i32; 2],
-    /// Index of its first instance.
+    /// The 16-byte slot its first plant starts at ([`StoredCell::first_slot`]), and in the top two
+    /// bits its plants' form ([`StoredCell::form`]).
     pub first: u32,
     /// Its instance count.
     pub count: u32,
@@ -93,7 +70,8 @@ pub struct StoredCell {
     pub min_y: f32,
     /// Highest instance base, metres.
     pub max_y: f32,
-    /// Highest point of any plant: base plus its type's height times scale.
+    /// Highest point of any plant: base plus its type's height times scale. A plant that does not
+    /// stand upright reaches this far from its base in any direction ([`StoredCell::margin`]).
     pub top_y: f32,
     /// Edge of the cell in metres (the file's cell edge, repeated so a shader needs no side table).
     pub edge: f32,
@@ -114,20 +92,6 @@ pub struct StoredType {
     pub radius: f32,
     /// Height of the plant at scale 1, metres.
     pub height: f32,
-}
-
-/// A plant in world terms: what a writer takes and a reader gives back.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PlacedInstance {
-    pub kind: u16,
-    /// World position of the plant's base, metres.
-    pub position: [f64; 3],
-    /// Turn about the vertical axis, degrees.
-    pub yaw_degrees: f32,
-    /// Tilt about the x and z axes, degrees.
-    pub tilt_degrees: [f32; 2],
-    pub scale: f32,
-    pub variant: u16,
 }
 
 /// A whole stored layer.
@@ -158,7 +122,7 @@ impl std::fmt::Display for StoredError {
             Self::NotStoredFoliage => write!(f, "not a stored foliage file"),
             Self::Version(v) => write!(
                 f,
-                "stored foliage version {v} is not supported (this reads {STORED_VERSION} and {STORED_VERSION_KINDS})"
+                "stored foliage version {v} is not supported (this reads {STORED_VERSION} to {STORED_VERSION_FORMS})"
             ),
             Self::Truncated => write!(f, "the stored foliage file ends early"),
             Self::Checksum => write!(f, "the stored foliage file is damaged (checksum)"),
@@ -174,26 +138,30 @@ impl StoredFoliage {
     /// Groups `placed` into cells of `cell_edge` metres and packs them.
     ///
     /// Within a cell, instances are sorted by type, then by position, so the
-    /// same input always gives the same file.
+    /// same input always gives the same file. A square of ground whose plants need
+    /// more than one slot each beside others that do not is two cells, one after the
+    /// other.
     pub fn build(
         cell_edge: f32,
         types: Vec<StoredType>,
         placed: impl IntoIterator<Item = PlacedInstance>,
     ) -> Self {
         assert!(cell_edge > 0.0, "a cell needs an edge");
-        let mut placed: Vec<([i32; 2], PlacedInstance)> = placed
+        // Whether the plant is free, then its cell's other form: decided over the whole cell below.
+        let mut placed: Vec<([i32; 2], StoredForm, PlacedInstance)> = placed
             .into_iter()
             .map(|p| {
                 let cell = [
                     (p.position[0] / cell_edge as f64).floor() as i32,
                     (p.position[2] / cell_edge as f64).floor() as i32,
                 ];
-                (cell, p)
+                (cell, p.form(), p)
             })
             .collect();
-        placed.sort_by(|(ca, a), (cb, b)| {
-            (ca[1], ca[0], a.kind)
-                .cmp(&(cb[1], cb[0], b.kind))
+        let free = |form: StoredForm| form == StoredForm::Free;
+        placed.sort_by(|(ca, fa, a), (cb, fb, b)| {
+            (ca[1], ca[0], free(*fa), a.kind)
+                .cmp(&(cb[1], cb[0], free(*fb), b.kind))
                 .then(a.position[0].total_cmp(&b.position[0]))
                 .then(a.position[2].total_cmp(&b.position[2]))
         });
@@ -205,45 +173,47 @@ impl StoredFoliage {
         };
         let mut start = 0;
         while start < placed.len() {
-            let coord = placed[start].0;
-            let end = start + placed[start..].iter().take_while(|(c, _)| *c == coord).count();
+            let (coord, form, _) = placed[start];
+            let end = start + placed[start..].iter().take_while(|(c, f, _)| *c == coord && free(*f) == free(form)).count();
             let run = &placed[start..end];
-            let min_y = run.iter().map(|(_, p)| p.position[1]).fold(f64::MAX, f64::min) as f32;
-            let max_y = run.iter().map(|(_, p)| p.position[1]).fold(f64::MIN, f64::max) as f32;
+            let form = run.iter().map(|(_, form, _)| *form).max().expect("the run has a plant");
+            let min_y = run.iter().map(|(_, _, p)| p.position[1]).fold(f64::MAX, f64::min) as f32;
+            let max_y = run.iter().map(|(_, _, p)| p.position[1]).fold(f64::MIN, f64::max) as f32;
             let top_y = run
                 .iter()
-                .map(|(_, p)| {
+                .map(|(_, _, p)| {
                     let height = out.types.get(p.kind as usize).map_or(0.0, |t| t.height);
-                    p.position[1] as f32 + height * p.scale
+                    p.position[1] as f32 + height * p.stretch()
                 })
                 .fold(f32::MIN, f32::max);
-            let first = out.instances.len() as u32;
-            for (_, p) in run {
-                out.instances.push(pack(p, coord, cell_edge, min_y, max_y));
-            }
-            out.cells.push(StoredCell {
+            let cell = StoredCell {
                 coord,
-                first,
+                first: StoredCell::pack_first(form, out.instances.len() as u32),
                 count: run.len() as u32,
                 min_y,
                 max_y,
                 top_y,
                 edge: cell_edge,
-            });
+            };
+            for (_, _, p) in run {
+                pack(p, &cell, form, &mut out.instances);
+            }
+            out.cells.push(cell);
             start = end;
         }
         out
     }
 
-    /// The plant `index` of `cell` in world terms.
-    pub fn placed(&self, cell: &StoredCell, index: u32) -> PlacedInstance {
-        let record = &self.instances[(cell.first + index) as usize];
-        unpack(record, cell, self.cell_edge)
-    }
-
     /// Every plant, in file order.
     pub fn iter_placed(&self) -> impl Iterator<Item = PlacedInstance> + '_ {
-        self.cells.iter().flat_map(move |cell| (0..cell.count).map(move |i| self.placed(cell, i)))
+        self.cells
+            .iter()
+            .flat_map(move |cell| (0..cell.count).filter_map(move |i| placed_instance(cell, &self.instances, i)))
+    }
+
+    /// How many plants there are (a plant is one or two of `instances`).
+    pub fn plants(&self) -> usize {
+        self.cells.iter().map(|cell| cell.count as usize).sum()
     }
 
     /// The file's bytes.
@@ -252,7 +222,9 @@ impl StoredFoliage {
             HEADER_BYTES + self.cells.len() * STORED_CELL_BYTES + self.instances.len() * 16 + 64,
         );
         bytes.extend_from_slice(&STORED_MAGIC);
-        bytes.extend_from_slice(&STORED_VERSION.to_le_bytes());
+        let forms = self.cells.iter().any(|cell| cell.form() != StoredForm::Tilted);
+        let version = if forms { STORED_VERSION_FORMS } else { STORED_VERSION };
+        bytes.extend_from_slice(&version.to_le_bytes());
         bytes.extend_from_slice(&self.cell_edge.to_le_bytes());
         bytes.extend_from_slice(&(self.types.len() as u32).to_le_bytes());
         bytes.extend_from_slice(&(self.cells.len() as u32).to_le_bytes());
@@ -260,10 +232,12 @@ impl StoredFoliage {
         bytes.extend_from_slice(&0u32.to_le_bytes());
         debug_assert_eq!(bytes.len(), HEADER_BYTES);
         for t in &self.types {
-            for text in [&t.mesh, &t.materials] {
-                bytes.extend_from_slice(&(text.len() as u32).to_le_bytes());
-                bytes.extend_from_slice(text.as_bytes());
+            if forms {
+                write_text(&mut bytes, MESH_KIND);
+                bytes.extend_from_slice(&((t.mesh.len() + t.materials.len() + 16) as u32).to_le_bytes());
             }
+            write_text(&mut bytes, &t.mesh);
+            write_text(&mut bytes, &t.materials);
             bytes.extend_from_slice(&t.radius.to_le_bytes());
             bytes.extend_from_slice(&t.height.to_le_bytes());
         }
@@ -289,7 +263,7 @@ impl StoredFoliage {
         }
         let mut at = Reader { bytes, at: 8 };
         let version = at.u32()?;
-        if version != STORED_VERSION && version != STORED_VERSION_KINDS {
+        if !(STORED_VERSION..=STORED_VERSION_FORMS).contains(&version) {
             return Err(StoredError::Version(version));
         }
         let cell_edge = f32::from_bits(at.u32()?);
@@ -322,21 +296,30 @@ impl StoredFoliage {
         }
         let cells: Vec<StoredCell> = copy_pod(&body[at.at..cells_end]);
         let instances: Vec<StoredInstance> = copy_pod(&body[cells_end..instances_end]);
+        let newest = if version == STORED_VERSION_FORMS { StoredForm::Free } else { StoredForm::Tilted };
         let mut next = 0u32;
         for cell in &cells {
-            if cell.first != next {
+            if cell.form_bits() > newest as u32 {
+                return Err(StoredError::Corrupt("a cell's plants are of a form this version lacks"));
+            }
+            if cell.first_slot() != next {
                 return Err(StoredError::Corrupt("cells are not contiguous"));
             }
-            next = cell.first.checked_add(cell.count).ok_or(StoredError::Corrupt("cell count"))?;
+            next = cell.end_slot().ok_or(StoredError::Corrupt("cell count"))?;
         }
         if next as usize != instances.len() {
             return Err(StoredError::Corrupt("cells do not cover the instances"));
         }
-        if instances.iter().any(|i| i.kind as usize >= types.len()) {
+        if cells.iter().flat_map(|cell| cell.records(&instances)).any(|i| i.kind as usize >= types.len()) {
             return Err(StoredError::Corrupt("an instance names a type the file lacks"));
         }
         Ok(Self { cell_edge, types, cells, instances })
     }
+}
+
+fn write_text(bytes: &mut Vec<u8>, text: &str) {
+    bytes.extend_from_slice(&(text.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(text.as_bytes());
 }
 
 /// Copies `bytes` into a vector of `T` (the source may not be aligned).
@@ -368,7 +351,7 @@ impl Reader<'_> {
         Ok(StoredType { mesh, materials, radius, height })
     }
 
-    /// A version 2 type: kind id, blob length, the kind's parameters.
+    /// A version 2 or 3 type: kind id, blob length, the kind's parameters.
     fn kind_type(&mut self) -> Result<StoredType, StoredError> {
         let kind = self.text()?;
         let len = self.u32()? as usize;
@@ -404,72 +387,13 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     hash
 }
 
-fn quantize(value: f64, low: f64, high: f64) -> u16 {
-    if high <= low {
-        return 0;
-    }
-    (((value - low) / (high - low)).clamp(0.0, 1.0) * 65535.0).round() as u16
-}
-
-fn pack(p: &PlacedInstance, cell: [i32; 2], edge: f32, min_y: f32, max_y: f32) -> StoredInstance {
-    let west = cell[0] as f64 * edge as f64;
-    let north = cell[1] as f64 * edge as f64;
-    let tilt = |degrees: f32| {
-        (degrees / MAX_TILT_DEGREES * 127.0).round().clamp(-127.0, 127.0) as i8
-    };
-    StoredInstance {
-        x: quantize(p.position[0], west, west + edge as f64),
-        z: quantize(p.position[2], north, north + edge as f64),
-        y: quantize(p.position[1], min_y as f64, max_y as f64),
-        yaw: ((p.yaw_degrees / 360.0).rem_euclid(1.0) * 65536.0).round() as u32 as u16,
-        tilt: [tilt(p.tilt_degrees[0]), tilt(p.tilt_degrees[1])],
-        scale: (p.scale * SCALE_STEPS).round().clamp(0.0, 65535.0) as u16,
-        kind: p.kind,
-        variant: p.variant,
-    }
-}
-
-/// The plant 
-/// The plant `record` of `cell` in world terms: what a reader that holds the records and cells
-/// (a layer component, not a whole [`StoredFoliage`]) takes one plant out with.
-pub fn placed_instance(cell: &StoredCell, record: &StoredInstance, edge: f32) -> PlacedInstance {
-    unpack(record, cell, edge)
-}
-
-fn unpack(record: &StoredInstance, cell: &StoredCell, edge: f32) -> PlacedInstance {
-    let west = cell.coord[0] as f64 * edge as f64;
-    let north = cell.coord[1] as f64 * edge as f64;
-    let along = |q: u16, low: f64, span: f64| low + q as f64 / 65535.0 * span;
-    PlacedInstance {
-        kind: record.kind,
-        position: [
-            along(record.x, west, edge as f64),
-            along(record.y, cell.min_y as f64, (cell.max_y - cell.min_y) as f64),
-            along(record.z, north, edge as f64),
-        ],
-        yaw_degrees: record.yaw as f32 / 65536.0 * 360.0,
-        tilt_degrees: [
-            record.tilt[0] as f32 / 127.0 * MAX_TILT_DEGREES,
-            record.tilt[1] as f32 / 127.0 * MAX_TILT_DEGREES,
-        ],
-        scale: record.scale as f32 / SCALE_STEPS,
-        variant: record.variant,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SCALE_STEPS;
 
     fn tree(kind: u16, x: f64, y: f64, z: f64) -> PlacedInstance {
-        PlacedInstance {
-            kind,
-            position: [x, y, z],
-            yaw_degrees: 83.4,
-            tilt_degrees: [1.2, -0.7],
-            scale: 0.98,
-            variant: 7,
-        }
+        PlacedInstance { variant: 7, ..PlacedInstance::upright(kind, [x, y, z], 83.4, 0.98) }
     }
 
     fn types() -> Vec<StoredType> {
@@ -507,16 +431,15 @@ mod tests {
         want.sort();
         for cell in &forest.cells {
             for i in 0..cell.count {
-                let p = forest.placed(cell, i);
+                let p = placed_instance(cell, &forest.instances, i).unwrap();
                 let west = cell.coord[0] as f64 * 128.0;
                 assert!(p.position[0] >= west - 1e-6 && p.position[0] <= west + 128.0 + 1e-6);
-                assert!((p.yaw_degrees - 83.4).abs() < 0.01, "{}", p.yaw_degrees);
-                assert!((p.tilt_degrees[0] - 1.2).abs() < 0.2);
-                assert!((p.scale - 0.98).abs() < 1.0 / SCALE_STEPS);
+                let turned = tree(0, 0.0, 0.0, 0.0).matrix() * glam::Vec3::X;
+                assert!((p.matrix() * glam::Vec3::X - turned).length() < 1.0 / SCALE_STEPS);
             }
         }
         let first = &forest.cells[0];
-        let again = forest.placed(first, 0);
+        let again = placed_instance(first, &forest.instances, 0).unwrap();
         let repacked = StoredFoliage::build(128.0, types(), [again]);
         let moved = repacked.iter_placed().next().unwrap();
         for axis in 0..3 {
@@ -583,21 +506,17 @@ mod tests {
     /// `forest` as a version 2 file whose types are of `kind`, with `extra` bytes after each
     /// mesh type's parameters.
     fn as_version_2(forest: &StoredFoliage, kind: &str, extra: &[u8]) -> Vec<u8> {
-        fn text(out: &mut Vec<u8>, text: &str) {
-            out.extend_from_slice(&(text.len() as u32).to_le_bytes());
-            out.extend_from_slice(text.as_bytes());
-        }
         let v1 = forest.encode();
         let mut bytes = v1[..HEADER_BYTES].to_vec();
         bytes[8..12].copy_from_slice(&STORED_VERSION_KINDS.to_le_bytes());
         for t in &forest.types {
             let mut params = Vec::new();
-            text(&mut params, &t.mesh);
-            text(&mut params, &t.materials);
+            write_text(&mut params, &t.mesh);
+            write_text(&mut params, &t.materials);
             params.extend_from_slice(&t.radius.to_le_bytes());
             params.extend_from_slice(&t.height.to_le_bytes());
             params.extend_from_slice(extra);
-            text(&mut bytes, kind);
+            write_text(&mut bytes, kind);
             bytes.extend_from_slice(&(params.len() as u32).to_le_bytes());
             bytes.extend_from_slice(&params);
         }
@@ -625,6 +544,44 @@ mod tests {
         assert_eq!(
             StoredFoliage::decode(&as_version_2(&forest, MESH_KIND, &[0; 4])),
             Err(StoredError::Corrupt("mesh type parameters"))
+        );
+    }
+
+    /// A file from before the forms, leaning plants included: the bytes read as they always did, and
+    /// each plant is posed by the old order.
+    #[test]
+    fn an_old_files_leaning_plants_read_as_they_were_written() {
+        let mut forest = forest();
+        for (i, record) in forest.instances.iter_mut().enumerate() {
+            record.tilt = [(i % 255) as u8 as i8, (i * 7 % 255) as u8 as i8];
+        }
+        let bytes = forest.encode();
+        assert_eq!(bytes[8..12], STORED_VERSION.to_le_bytes());
+        let read = StoredFoliage::decode(&bytes).unwrap();
+        assert_eq!(read, forest);
+        assert_eq!(read.encode(), bytes);
+        for (record, placed) in read.instances.iter().zip(read.iter_placed()) {
+            let tilt = record.tilt.map(|t| (f32::from(t) / 127.0 * 30.0).to_radians());
+            let yaw = f32::from(record.yaw) / 65536.0 * std::f32::consts::TAU;
+            let turn = glam::Quat::from_euler(glam::EulerRot::XYZ, tilt[0], yaw, tilt[1]);
+            let want = glam::Mat3::from_quat(turn) * (f32::from(record.scale) / SCALE_STEPS);
+            assert!(placed.matrix().abs_diff_eq(want, 1e-5));
+        }
+    }
+
+    #[test]
+    fn an_old_version_with_a_newer_form_is_refused() {
+        let mut forest = forest();
+        forest.cells[0].first = StoredCell::pack_first(StoredForm::Slope, 0);
+        let mut bytes = forest.encode();
+        assert!(StoredFoliage::decode(&bytes).is_ok());
+        bytes[8..12].copy_from_slice(&STORED_VERSION_KINDS.to_le_bytes());
+        let end = bytes.len() - 8;
+        let sum = fnv1a(&bytes[..end]);
+        bytes[end..].copy_from_slice(&sum.to_le_bytes());
+        assert_eq!(
+            StoredFoliage::decode(&bytes),
+            Err(StoredError::Corrupt("a cell's plants are of a form this version lacks"))
         );
     }
 

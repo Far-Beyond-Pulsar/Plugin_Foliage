@@ -61,13 +61,8 @@ struct Scene {
 /// from the face, (300, 300); type 1 (no atlas) at (30, 30). Faces: 0 a sun's over 0..100, 1 a
 /// perspective one. `dirty` is the face-dirty words.
 fn scene(device: &wgpu::Device, origin_shift: f64, dirty: [u32; 2]) -> Scene {
-    let place = |kind: u16, x: f64, z: f64| PlacedInstance {
-        kind,
-        position: [x + origin_shift, 0.0, z + origin_shift],
-        yaw_degrees: 0.0,
-        tilt_degrees: [0.0; 2],
-        scale: 1.0,
-        variant: 0,
+    let place = |kind: u16, x: f64, z: f64| {
+        PlacedInstance::upright(kind, [x + origin_shift, 0.0, z + origin_shift], 0.0, 1.0)
     };
     let layer = StoredFoliage::build(
         128.0,

@@ -1,4 +1,5 @@
 //!use helio_foliage_stored
+//!use mesh_instance_record
 //!use helio_foliage_stored_visible
 //!use mesh_draw_rows
 //!use mesh_impostor_ready
@@ -235,7 +236,7 @@ fn boost_of(v: StoredVisible) -> f32 {
 
 // A plant as the impostor drawer reads an instance: placed like its record, `boost` times
 // wider, leaned in the wind as its geometry is (`stored_lean`), the normal matrix the inverse
-// transpose, the bounding sphere the cull's (`stored_sphere`, upright: it keys the dissolve), the
+// transpose, the bounding sphere the cull's (`stored_sphere`, still: it keys the dissolve), the
 // previous transform the previous frame's lean.
 fn instance_of(v: StoredVisible, row: u32, boost: f32) -> GpuInstanceData {
     let record = instances[v.instance];
@@ -243,22 +244,23 @@ fn instance_of(v: StoredVisible, row: u32, boost: f32) -> GpuInstanceData {
     let info = types[type_handles[v.layer].x + stored_kind(record)];
     let rooted = stored_position(record, cell, cell.edge);
     let position = rooted - expand.origin.xyz;
-    var upright = stored_model(record, position);
+    var still = stored_model(v.instance, cell, position);
     let scale = stored_scale(record) * boost;
-    upright[0] = vec4<f32>(upright[0].xyz * boost, 0.0);
-    upright[1] = vec4<f32>(upright[1].xyz * boost, 0.0);
-    upright[2] = vec4<f32>(upright[2].xyz * boost, 0.0);
-    let inverse = 1.0 / max(scale * scale, 1e-12);
+    still[0] = vec4<f32>(still[0].xyz * boost, 0.0);
+    still[1] = vec4<f32>(still[1].xyz * boost, 0.0);
+    still[2] = vec4<f32>(still[2].xyz * boost, 0.0);
+    let up = stored_up(v.instance, cell, stored_scale(record)) * boost;
     // The same lean as the plant's near geometry (`stored_near.wgsl`, `stored_vg.wgsl`).
-    let lean = stored_lean(level_wind, rooted, expand.sway);
-    let model = stored_lean_model(upright, lean.now);
+    let lean = stored_lean(level_wind, rooted, up, expand.sway);
+    let model = stored_lean_model(still, lean.now, lean.up);
+    let normals = stored_lean_normals(stored_normals(cell, still, scale), lean.now, lean.up);
     return GpuInstanceData(
         model,
-        vec4<f32>(stored_lean_normal(upright[0].xyz * inverse, lean.now), 0.0),
-        vec4<f32>(stored_lean_normal(upright[1].xyz * inverse, lean.now), 0.0),
-        vec4<f32>(stored_lean_normal(upright[2].xyz * inverse, lean.now), 0.0),
-        stored_sphere(position, scale, info.radius, info.height),
-        stored_lean_model(upright, lean.prev),
+        vec4<f32>(normals[0], 0.0),
+        vec4<f32>(normals[1], 0.0),
+        vec4<f32>(normals[2], 0.0),
+        stored_sphere(position, up, scale, info.radius, info.height),
+        stored_lean_model(still, lean.prev, lean.up),
         // The tint seed of the plant (the record's variant; 0 is untinted): `impostor_tree_tint`.
         stored_variant(record),
         0u,

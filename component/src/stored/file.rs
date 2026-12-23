@@ -38,7 +38,11 @@ pub fn load(source: &str) -> Result<AssetPayload, String> {
     drop(bytes);
     // Counted here, on the worker, so the frame thread never walks the plants.
     let mut kind_counts = vec![0u32; layer.types.len()];
-    for plant in &layer.instances {
+    for plant in layer
+        .cells
+        .iter()
+        .flat_map(|cell| cell.records(&layer.instances))
+    {
         if let Some(count) = kind_counts.get_mut(usize::from(plant.kind)) {
             *count += 1;
         }
@@ -188,14 +192,7 @@ mod tests {
                 radius: 2.0,
                 height: 5.0,
             }],
-            [PlacedInstance {
-                kind: 0,
-                position: [3.0, 1.0, 4.0],
-                yaw_degrees: 10.0,
-                tilt_degrees: [0.0; 2],
-                scale: 1.0,
-                variant: 0,
-            }],
+            [PlacedInstance::upright(0, [3.0, 1.0, 4.0], 10.0, 1.0)],
         );
         let dir = std::env::temp_dir().join(format!("stored_foliage_test_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -231,14 +228,7 @@ mod tests {
                 radius: 2.0,
                 height: 5.0,
             }],
-            [PlacedInstance {
-                kind: 0,
-                position: [3.0, 1.0, 4.0],
-                yaw_degrees: 10.0,
-                tilt_degrees: [0.0; 2],
-                scale: 1.0,
-                variant: 0,
-            }],
+            [PlacedInstance::upright(0, [3.0, 1.0, 4.0], 10.0, 1.0)],
         );
         let loaded = LoadedFoliage {
             cell_edge: layer.cell_edge,

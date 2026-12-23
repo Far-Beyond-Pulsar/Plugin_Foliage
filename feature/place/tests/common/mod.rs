@@ -1,18 +1,32 @@
-//! What the software-adapter GPU tests share: a device that is never the machine's GPU, and
+//! What the software-adapter GPU tests share: a device that is not the machine's GPU, and
 //! buffer upload and read back.
+//!
+//! A test binary has one device, and each file keeps the stages it tests in a `OnceLock`: a
+//! software adapter takes on the order of a minute to compile them, and they hold no state (every
+//! test makes its own buffers and bind groups).
+
+use std::sync::OnceLock;
 
 use wgpu::util::DeviceExt;
 
-/// A software adapter's device, or `None` where the machine has none.
+/// The test binary's device on a software adapter, or `None` where the machine has none. With
+/// `HELIO_TEST_REAL_ADAPTER` set, on the machine's GPU: how new WGSL is started on it by hand.
 pub fn software_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    static DEVICE: OnceLock<Option<(wgpu::Device, wgpu::Queue)>> = OnceLock::new();
+    DEVICE.get_or_init(make_device).clone()
+}
+
+fn make_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    let real = std::env::var_os("HELIO_TEST_REAL_ADAPTER").is_some();
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::LowPower,
-        force_fallback_adapter: true,
+        power_preference: if real { wgpu::PowerPreference::HighPerformance } else { wgpu::PowerPreference::LowPower },
+        force_fallback_adapter: !real,
         compatible_surface: None,
         ..Default::default()
     }))
     .ok()?;
+    eprintln!("GPU tests on {}", adapter.get_info().name);
     pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_limits: adapter.limits(),
         ..Default::default()

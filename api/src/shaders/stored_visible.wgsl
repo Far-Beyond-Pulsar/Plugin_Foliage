@@ -1,7 +1,7 @@
 // What the stored foliage cull lists (`helio_foliage_api::StoredVisible`,
 // `StoredCounters`, `StoredTypeGpu`) and the atlas key of each type
 // (`StoredTypeAtlas`), for the cull that writes them and the drawers that read
-// them.
+// them. The reader binds `types: array<StoredType>` and `type_handles: array<vec2<u32>>`.
 
 // `helio_foliage_api::StoredTypeGpu` (16 bytes): one type of plant.
 struct StoredType {
@@ -13,7 +13,7 @@ struct StoredType {
 
 // `helio_foliage_api::StoredVisible` (16 bytes): a plant that survived the cull.
 struct StoredVisible {
-    // The plant's index in the instances pool.
+    // The plant's first slot in the instances pool.
     instance: u32,
     // Its cell's index in the cells pool.
     cell: u32,
@@ -93,10 +93,35 @@ fn stored_type_spread(info: StoredType) -> f32 {
     return max(info.radius / info.height, 0.5);
 }
 
+// A layer with more types than this is not bounded by a box (its cells are culled by their sphere alone,
+// and never by depth): the spread of its widest type is not searched for.
+const STORED_SPREAD_TYPES: u32 = 256u;
+
+// The widest spread of a layer's types.
+fn stored_layer_spread(layer: u32) -> f32 {
+    let handle = type_handles[layer];
+    if handle.y > STORED_SPREAD_TYPES {
+        // Too many types to search: unbounded, as a type with no height is.
+        return 1e30;
+    }
+    var spread = 0.5;
+    for (var t = 0u; t < handle.y; t++) {
+        spread = max(spread, stored_type_spread(types[handle.x + t]));
+    }
+    return spread;
+}
+
 // How far a cell's plants can reach past the box of their bases, for the widest type spread `spread`: the rise
 // with a little for the records' quantised scale and position.
 fn stored_cell_margin(spread: f32, rise: f32) -> f32 {
     return spread * max(rise * 1.001 + 0.05, 0.0);
+}
+
+// How much farther than `stored_cell_margin` the plants of a cell of `form` (`stored_form`) reach, for
+// not standing upright: a sphere's centre is half the plant's height from its base, along an axis that
+// leans by at most 42 degrees (both tilts at `STORED_MAX_TILT`) or points anywhere.
+fn stored_cell_lean(form: u32, rise: f32) -> f32 {
+    return select(select(0.0, 0.35, form == 1u), 0.5, form == 2u) * max(rise * 1.001 + 0.05, 0.0);
 }
 
 // Whether a box (centre and half size) is wholly outside a plane whose normal points into the frustum
