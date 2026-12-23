@@ -1,0 +1,208 @@
+//! A stored layer's file: decoded on a SceneDB worker and handed to the component. Only what draws the plants reads it.
+
+use super::*;
+
+use helio_foliage_api::{StoredError, StoredFoliage};
+use pulsar_scenedb::{AssetPayload, AssetView};
+
+/// A decoded stored file as SceneDB keeps it: the arrays a component holds are
+/// these ones, shared, so a bound layer costs no second copy of its plants.
+pub(crate) struct LoadedFoliage {
+    pub(crate) cell_edge: f32,
+    pub(crate) types: Arc<Vec<StoredType>>,
+    pub(crate) cells: Arc<[StoredCell]>,
+    pub(crate) instances: Arc<[StoredInstance]>,
+    /// The content id the GPU copy is interned under.
+    pub(crate) key: u128,
+}
+
+/// Decodes a stored foliage file (the asset loader; runs on a worker).
+pub fn load(source: &str) -> Result<AssetPayload, String> {
+    let bytes = engine_fs::virtual_fs::read_file(std::path::Path::new(source)).map_err(|e| format!("reading '{source}': {e}"))?;
+    let layer = StoredFoliage::decode(&bytes).map_err(|e: StoredError| format!("'{source}': {e}"))?;
+    // The cull visits at most this many cells a layer: a larger file would lose the rest without a word.
+    if layer.cells.len() as u64 > u64::from(helio_foliage_api::MAX_CELLS_PER_LAYER) {
+        return Err(format!(
+            "'{source}': {} cells, more than the {} a layer may have: write it with wider cells",
+            layer.cells.len(),
+            helio_foliage_api::MAX_CELLS_PER_LAYER
+        ));
+    }
+    let key = content_key(&bytes);
+    // The file's bytes go before the arrays are moved into their shared form, so
+    // the load never holds three copies.
+    drop(bytes);
+    Ok(Arc::new(LoadedFoliage {
+        cell_edge: layer.cell_edge,
+        types: Arc::new(layer.types),
+        cells: Arc::from(layer.cells),
+        instances: Arc::from(layer.instances),
+        key,
+    }))
+}
+
+/// Bytes a decoded layer holds, for the cache budget.
+pub fn payload_size(payload: &AssetPayload) -> usize {
+    payload.downcast_ref::<LoadedFoliage>().map_or(0, |layer| {
+        layer.instances.len() * std::mem::size_of::<helio_foliage_api::StoredInstance>()
+            + layer.cells.len() * helio_foliage_api::STORED_CELL_BYTES
+    })
+}
+
+/// Takes in the loaded (or failed) file.
+pub fn bind(component: &mut StoredFoliageComponent, view: &AssetView) {
+    if view.id != component.asset {
+        return;
+    }
+    let Some(layer) = view.payload::<LoadedFoliage>() else {
+        tracing::warn!("StoredFoliageComponent: '{}' is unavailable ({:?})", component.file, view.state);
+        component.key = StoredLayerKey::default();
+        component.instances = Arc::from([]);
+        component.cells = Arc::from([]);
+        component.type_params = Arc::from([]);
+        component.type_geometry = Arc::from([]);
+        component.types = Arc::default();
+        component.pick = Arc::default();
+        return;
+    };
+    take(component, &layer);
+}
+
+/// Hands `layer` to the component. Runs on the frame thread during a level
+/// load: it shares the loaded arrays and does no work per plant.
+fn take(component: &mut StoredFoliageComponent, layer: &LoadedFoliage) {
+    // The key names this content: a rewritten file is a new key.
+    component.key = StoredLayerKey(layer.key);
+    component.instances = Arc::clone(&layer.instances);
+    component.cells = Arc::clone(&layer.cells);
+    component.types = Arc::clone(&layer.types);
+    component.type_params = layer
+        .types
+        .iter()
+        .map(|t| StoredTypeGpu { radius: t.radius, height: t.height, asset_slot: u32::MAX, flags: 0 })
+        .collect();
+    component.type_geometry = layer
+        .types
+        .iter()
+        .map(|t| StoredTypeGeometry::new(helio_mesh_api::owned_geometry_key(&t.mesh, &t.materials)))
+        .collect();
+    component.cell_edge = layer.cell_edge;
+    component.pick = Arc::default();
+}
+
+/// The content id of a decoded file: its stored checksum (its last eight bytes,
+/// which the decode verified against the contents) and its length.
+fn content_key(file: &[u8]) -> u128 {
+    let tail = &file[file.len() - 8..];
+    (u64::from_le_bytes(tail.try_into().expect("eight bytes")) as u128) << 64 | file.len() as u128
+}
+
+/// Registers the asset kind's binding with SceneDB. The loader is the plugin
+/// root's `AssetLoaderRegistration`.
+pub fn register_binding() {
+    pulsar_scenedb::register_binding::<StoredFoliageComponent>(STORED_FOLIAGE_ASSET_KIND, bind);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use helio_foliage_api::{PlacedInstance, StoredType};
+
+    fn typed(virtual_geometry: bool) -> StoredFoliageComponent {
+        let mut layer = StoredFoliageComponent { virtual_geometry, enabled: true, ..Default::default() };
+        layer.types = Arc::new(vec![StoredType { mesh: "a.mesh".into(), materials: String::new(), radius: 2.0, height: 5.0 }]);
+        layer
+    }
+
+    #[test]
+    fn virtual_geometry_is_off_unless_a_level_says_so() {
+        let off = decode(&serde_json::json!({ "file": "a.foliage" })).unwrap();
+        assert!(!off.virtual_geometry);
+        assert_eq!(off.layer_flags, vec![0], "no flag reaches the GPU, so the run never joins the graph");
+        let on = decode(&serde_json::json!({ "file": "a.foliage", "virtual_geometry": true })).unwrap();
+        assert!(on.virtual_geometry);
+        assert_eq!(on.layer_flags, vec![LAYER_VIRTUAL_GEOMETRY]);
+    }
+
+    #[test]
+    fn a_layer_asks_the_meshes_for_geometry_only_with_the_flag() {
+        assert!(typed(false).geometry_wants().is_empty());
+        assert_eq!(typed(true).geometry_wants(), vec![("a.mesh", "")]);
+        let mut disabled = typed(true);
+        disabled.enabled = false;
+        assert!(disabled.geometry_wants().is_empty());
+    }
+
+    #[test]
+    fn a_property_write_updates_the_flag_word() {
+        let mut layer = typed(false);
+        layer.virtual_geometry = true;
+        property_written(&mut layer, Some("virtual_geometry"));
+        assert_eq!(layer.layer_flags, vec![LAYER_VIRTUAL_GEOMETRY]);
+    }
+
+    #[test]
+    fn the_loader_decodes_a_file_and_rejects_a_damaged_one() {
+        let layer = StoredFoliage::build(
+            128.0,
+            vec![StoredType { mesh: "a.mesh".into(), materials: String::new(), radius: 2.0, height: 5.0 }],
+            [PlacedInstance { kind: 0, position: [3.0, 1.0, 4.0], yaw_degrees: 10.0, tilt_degrees: [0.0; 2], scale: 1.0, variant: 0 }],
+        );
+        let dir = std::env::temp_dir().join(format!("stored_foliage_test_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("good.foliage");
+        std::fs::write(&good, layer.encode()).unwrap();
+        let payload = load(good.to_str().unwrap()).unwrap();
+        let loaded = payload.downcast_ref::<LoadedFoliage>().unwrap();
+        assert_eq!(loaded.cell_edge, layer.cell_edge);
+        assert_eq!(*loaded.types, layer.types);
+        assert_eq!(loaded.cells[..], layer.cells[..]);
+        assert_eq!(loaded.instances[..], layer.instances[..]);
+        assert_eq!(loaded.key, content_key(&layer.encode()));
+        assert_eq!(payload_size(&payload), 16 + 32);
+
+        let bad = dir.join("bad.foliage");
+        let mut bytes = layer.encode();
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 1;
+        std::fs::write(&bad, bytes).unwrap();
+        assert!(load(bad.to_str().unwrap()).is_err());
+        assert!(load(dir.join("missing.foliage").to_str().unwrap()).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn binding_shares_the_loaded_arrays_instead_of_copying_them() {
+        let layer = StoredFoliage::build(
+            128.0,
+            vec![StoredType { mesh: "a.mesh".into(), materials: String::new(), radius: 2.0, height: 5.0 }],
+            [PlacedInstance { kind: 0, position: [3.0, 1.0, 4.0], yaw_degrees: 10.0, tilt_degrees: [0.0; 2], scale: 1.0, variant: 0 }],
+        );
+        let loaded = LoadedFoliage {
+            cell_edge: layer.cell_edge,
+            types: Arc::new(layer.types),
+            cells: Arc::from(layer.cells),
+            instances: Arc::from(layer.instances),
+            key: 7,
+        };
+        let mut first = typed(false);
+        let mut second = typed(false);
+        take(&mut first, &loaded);
+        take(&mut second, &loaded);
+        for bound in [&first, &second] {
+            assert!(Arc::ptr_eq(&bound.instances, &loaded.instances));
+            assert!(Arc::ptr_eq(&bound.cells, &loaded.cells));
+            assert!(Arc::ptr_eq(&bound.types, &loaded.types));
+            assert_eq!(bound.key, StoredLayerKey(7));
+        }
+    }
+
+    #[test]
+    fn a_relative_file_is_under_the_project_and_an_absolute_one_stays() {
+        let root = std::env::temp_dir();
+        let under = source_path(root.to_str().unwrap(), "assets/f.foliage");
+        assert!(std::path::Path::new(&under).starts_with(&root));
+        let abs = root.join("elsewhere.foliage");
+        assert_eq!(source_path("ignored", abs.to_str().unwrap()), abs.to_string_lossy());
+    }
+}

@@ -7,7 +7,7 @@
 //! section 4). The table that maps a cell coordinate to its index is built on
 //! the first pick and shared by clones of the component.
 
-use engine_backend::subsystems::render::helio_renderer::{PickShape, SelectionVolume, VolumeRelation};
+use engine_backend::scene::pick::{PickShape, SelectionVolume, VolumeRelation};
 use glam::Vec3;
 use helio_foliage_api::StoredCell;
 use pulsar_scenedb::{Entity, World};

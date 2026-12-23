@@ -48,6 +48,8 @@ pub use foliage_component;
 #[cfg(feature = "editor")]
 pub use foliage_editor;
 
+#[cfg(feature = "gpu")]
+mod rendering;
 pub mod runtime;
 
 #[cfg(feature = "editor")]

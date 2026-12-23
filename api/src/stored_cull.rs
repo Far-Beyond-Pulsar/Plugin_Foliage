@@ -6,6 +6,7 @@
 //! list and writes the rows its own draw needs, so the cull knows nothing of how a plant is
 //! drawn and no drawer re-tests visibility.
 
+#[cfg(feature = "gpu")]
 use crate::{StoredCell, StoredInstance};
 use bytemuck::{Pod, Zeroable};
 
@@ -50,16 +51,22 @@ const _: () = assert!(STORED_NEAR_LIST_CAPACITY <= VISIBLE_CAPACITY);
 
 /// The component's per-type table ([`StoredTypeGpu`]): its pool, and `::handles` for the
 /// layer's range in it. The instances and cells pools are the component's own.
+#[cfg(feature = "gpu")]
 pub const STORED_TYPES: helio_core::BufferContract<StoredTypeGpu> =
     helio_core::BufferContract::new("foliage_stored_types");
 /// The component's packed plants ([`StoredInstance`]).
+#[cfg(feature = "gpu")]
 pub const STORED_INSTANCES: helio_core::BufferContract<StoredInstance> =
     helio_core::BufferContract::new("foliage_stored_instances");
 /// The component's cells ([`StoredCell`]).
+#[cfg(feature = "gpu")]
 pub const STORED_CELLS: helio_core::BufferContract<StoredCell> =
     helio_core::BufferContract::new("foliage_stored_cells");
+#[cfg(feature = "gpu")]
 pub const STORED_TYPES_BUFFER: &str = STORED_TYPES.name();
+#[cfg(feature = "gpu")]
 pub const STORED_INSTANCES_BUFFER: &str = STORED_INSTANCES.name();
+#[cfg(feature = "gpu")]
 pub const STORED_CELLS_BUFFER: &str = STORED_CELLS.name();
 
 /// Each pool's per-row `{offset, count}` table (`VarLenHandle`s): a layer's range in the pool.
@@ -218,6 +225,7 @@ impl StoredTypeAtlas {
 
 /// The per-type atlas keys ([`StoredTypeAtlas`]): a buffer the type's owner publishes,
 /// row for row with the type table's pool.
+#[cfg(feature = "gpu")]
 pub const STORED_TYPE_ATLAS: helio_core::BufferContract<StoredTypeAtlas> =
     helio_core::BufferContract::new("foliage_stored_type_atlas");
 
@@ -226,6 +234,7 @@ pub const STORED_TYPE_ATLAS: helio_core::BufferContract<StoredTypeAtlas> =
 /// index, so it can be any number a level has entities; the list lets the cull find a layer
 /// without a bound on that number (only on how many layers there are, [`MAX_LAYERS`]).
 /// Published by the layers' owner next to the type atlas keys.
+#[cfg(feature = "gpu")]
 pub const STORED_LAYER_ROWS: helio_core::BufferContract<u32> =
     helio_core::BufferContract::new("foliage_stored_layer_rows");
 
@@ -251,6 +260,7 @@ pub mod far_debug_views {
 pub const STORED_VISIBLE_MARKER: &str = "//!use helio_foliage_stored_visible";
 /// [`StoredTypeGpu`], [`StoredVisible`], [`StoredTypeAtlas`], the class bits and the
 /// counters' words, as WGSL.
+#[cfg(feature = "gpu")]
 pub const STORED_VISIBLE_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!(STORED_VISIBLE_MARKER, "shaders/stored_visible.wgsl");
 
@@ -294,14 +304,17 @@ impl StoredTypeGeometry {
 
 /// The per-type geometry keys ([`StoredTypeGeometry`]): the component's column, row for row with
 /// the type table's pool (`::handles` for a layer's range).
+#[cfg(feature = "gpu")]
 pub const STORED_TYPE_GEOMETRY: helio_core::BufferContract<StoredTypeGeometry> =
     helio_core::BufferContract::new("foliage_stored_type_geometry");
+#[cfg(feature = "gpu")]
 pub const STORED_TYPE_GEOMETRY_BUFFER: &str = STORED_TYPE_GEOMETRY.name();
 
 /// Marker opting a shader into [`STORED_LAYERS_SNIPPET`].
 pub const STORED_LAYERS_MARKER: &str = "//!use helio_foliage_stored_layers";
 /// `stored_layer_draws_vg`: whether a layer draws its near plants with virtual geometry. The reader
 /// declares `layer_flags` and `layer_flag_handles` and includes the stored-visible snippet.
+#[cfg(feature = "gpu")]
 pub const STORED_LAYERS_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!(STORED_LAYERS_MARKER, "shaders/stored_layers.wgsl");
 
@@ -309,6 +322,7 @@ pub const STORED_LAYERS_SNIPPET: helio_core::shader::ShaderSnippet =
 pub const STORED_SWAY_MARKER: &str = "//!use helio_foliage_stored_sway";
 /// How a stored plant leans in the level's wind (`stored_lean`, `stored_lean_model`,
 /// `stored_lean_normal`). Needs [`crate::WIND_SNIPPET`].
+#[cfg(feature = "gpu")]
 pub const STORED_SWAY_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!(STORED_SWAY_MARKER, "shaders/stored_sway.wgsl");
 
@@ -322,6 +336,7 @@ pub const STORED_GEOMETRY_MARKER: &str = "//!use helio_foliage_stored_geometry";
 /// type when its asset is resident.
 /// The reader declares `type_handles`, `type_geometry` and `owned_geometry` and
 /// includes the stored-visible, `mesh_owned_geometry` and `mesh_impostor_ready` snippets.
+#[cfg(feature = "gpu")]
 pub const STORED_GEOMETRY_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!(STORED_GEOMETRY_MARKER, "shaders/stored_geometry.wgsl");
 
