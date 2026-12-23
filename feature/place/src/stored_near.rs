@@ -21,6 +21,7 @@
 use std::sync::{Arc, Mutex};
 
 use bytemuck::{Pod, Zeroable};
+use crate::stored_hold::ListHold;
 use crate::stored_pass::StoredListRevision;
 use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
 use helio_foliage_api::{
@@ -485,7 +486,12 @@ impl NearGround {
 pub struct StoredNearPass {
     stages: StoredNearStages,
     bgl: wgpu::BindGroupLayout,
+    /// The rows, one until the level has a stored layer ([`Self::follow_layers`]).
     buffers: StoredNearBuffers,
+    hold: ListHold,
+    held: bool,
+    /// The rows for the plants a view may list near.
+    rows: u32,
     bind_group: Option<(Vec<wgpu::Buffer>, wgpu::BindGroup)>,
     source: Arc<StoredNearSource>,
     link: OwnedGeometryLink,
@@ -528,7 +534,10 @@ impl StoredNearPass {
         let bgl = near_layout(device);
         Self {
             stages: near_pipelines(device, &bgl),
-            buffers: StoredNearBuffers::new(device, rows_for(near_max_plants)),
+            buffers: StoredNearBuffers::new(device, 1),
+            hold: ListHold::default(),
+            held: false,
+            rows: rows_for(near_max_plants),
             bgl,
             bind_group: None,
             source: Arc::default(),
@@ -543,6 +552,25 @@ impl StoredNearPass {
             written: None,
             sway: crate::StoredSway::off(device),
             clock: [0.0; 4],
+        }
+    }
+
+    /// Holds rows while the level has a stored layer to draw (`layers`), and one otherwise.
+    fn follow_layers(&mut self, device: &wgpu::Device, layers: bool) {
+        let held = self.hold.follow(layers);
+        if held == self.held {
+            return;
+        }
+        self.held = held;
+        let buffers = StoredNearBuffers::new(device, if held { self.rows } else { 1 });
+        let old = std::mem::replace(&mut self.buffers, buffers);
+        for buffer in [&old.instances, &old.visible] {
+            helio_core::gpu_cache::release_replaced_buffer(buffer);
+        }
+        self.bind_group = None;
+        self.written = None;
+        if let Some(ground) = self.ground.as_mut() {
+            ground.group = None;
         }
     }
 
@@ -602,6 +630,7 @@ impl RenderPass for StoredNearPass {
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
         // Nothing is offered until this frame's lists are written.
         self.source.set(None);
+        self.follow_layers(ctx.device, crate::stored_pass::lists_layers(ctx.scene_buffers));
         let sections = self.link.sections();
         if self.built.as_ref().is_none_or(|(held, _)| !Arc::ptr_eq(held, &sections)) {
             let segments: Arc<[DrawSegment]> = segments_of(&sections, self.hashed).into();
@@ -812,6 +841,19 @@ mod tests {
 
     fn section(row: u32, class: u32, bucket: ShadingBucket) -> OwnedSection {
         OwnedSection { row, material_class: class, graph_hash: u64::from(row), bucket }
+    }
+
+    #[test]
+    fn the_rows_are_held_only_with_a_stored_layer() {
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let mut pass = StoredNearPass::new(&device, OwnedGeometryLink::default(), 1024, false, false);
+        assert_eq!(pass.buffers.row_capacity, 1);
+        pass.follow_layers(&device, true);
+        assert_eq!(pass.buffers.row_capacity, rows_for(1024));
+        for _ in 0..crate::stored_hold::RELEASE_AFTER_FRAMES {
+            pass.follow_layers(&device, false);
+        }
+        assert_eq!(pass.buffers.row_capacity, 1);
     }
 
     #[test]

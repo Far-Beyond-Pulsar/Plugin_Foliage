@@ -82,6 +82,7 @@ mod reference;
 mod residency;
 mod clade_budget;
 mod stored_expand;
+mod stored_hold;
 mod stored_late;
 mod stored_live;
 mod stored_pass;

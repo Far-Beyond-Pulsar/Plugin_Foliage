@@ -322,7 +322,6 @@ impl Feature for FoliageFeature {
                             build.env.shared(helio_mesh_api::VgRunOffers::default).clone(),
                         )
                         .with_list_capacity(
-                            build.env.device,
                             build.env.setting::<FoliageSettings>().map_or(u32::MAX, |settings| settings.stored_list_capacity_k.saturating_mul(1024)),
                         )
                         .with_reuse(build.env.setting::<FoliageSettings>().is_none_or(|settings| settings.stored_reuse_lists))

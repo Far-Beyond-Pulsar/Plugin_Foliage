@@ -41,6 +41,7 @@ use crate::clade_budget::{
     clade_clusters, held_eye, CladeRowBudget, CLADE_ASKED, CLADE_CANDIDATES, CLADE_CUT, CLADE_FORM_SNIPPET, CLADE_KEPT,
     CLADE_WORDS,
 };
+use crate::stored_hold::ListHold;
 use crate::stored_live::{StoredLive, StoredLiveValues};
 
 /// Surviving cells a frame holds (two layers at `MAX_CELLS_PER_LAYER`); a 15 km forest has about 13 500 cells.
@@ -338,6 +339,24 @@ pub struct StoredCullBuffers {
 
 impl StoredCullBuffers {
     fn new(device: &wgpu::Device, visible_entries: u32, late_cells: u32, late_plants: u32) -> Self {
+        Self::sized(
+            device,
+            visible_entries,
+            late_cells,
+            late_plants,
+            u64::from(CLADE_WORDS + CLADE_CANDIDATES) * 4,
+            STORED_NEAR_LIST_BYTES,
+        )
+    }
+
+    fn sized(
+        device: &wgpu::Device,
+        visible_entries: u32,
+        late_cells: u32,
+        late_plants: u32,
+        clade_bytes: u64,
+        near_list_bytes: u64,
+    ) -> Self {
         let buffer = |label: &str, size: u64, usage: wgpu::BufferUsages| {
             device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
         };
@@ -357,12 +376,25 @@ impl StoredCullBuffers {
                 storage,
             ),
             visible_capacity: visible_entries,
-            clade: buffer("Stored Foliage Clade Budget", u64::from(CLADE_WORDS + CLADE_CANDIDATES) * 4, storage),
-            near_list: buffer("Stored Foliage Near List", STORED_NEAR_LIST_BYTES, storage),
+            clade: buffer("Stored Foliage Clade Budget", clade_bytes, storage),
+            near_list: buffer("Stored Foliage Near List", near_list_bytes, storage),
             work: buffer("Stored Foliage Cull Work", work_bytes, storage),
             stage_dispatch: buffer("Stored Foliage Stage Dispatch", work_bytes, indirect),
             late_cells: late.0,
             late_plants: late.1,
+        }
+    }
+
+    /// One entry a list: what a pass holds while there is no stored layer. No stage runs over it.
+    fn empty(device: &wgpu::Device) -> Self {
+        let empty = Self::sized(device, 1, 1, 1, 16, 16);
+        Self { visible_capacity: 0, ..empty }
+    }
+
+    /// Gives the lists' memory back once the frames that use them are done.
+    fn release(&self) {
+        for buffer in [&self.visible, &self.clade, &self.near_list, &self.late_cells, &self.late_plants] {
+            helio_core::gpu_cache::release_replaced_buffer(buffer);
         }
     }
 
@@ -588,9 +620,10 @@ struct CullParts {
     bgl: wgpu::BindGroupLayout,
 }
 
-/// What the first half leaves for the second on a frame it set plants aside: the pools it bound and
-/// the uniforms it culled with.
+/// What the first half leaves for the second on a frame it set plants aside: the lists it wrote, the
+/// pools it bound and the uniforms it culled with.
 struct LatePending {
+    buffers: StoredCullBuffers,
     pools: Vec<wgpu::Buffer>,
     uniforms: StoredCullUniforms,
 }
@@ -613,7 +646,12 @@ impl LateLink {
 pub struct StoredCullPass {
     parts: Arc<CullParts>,
     uniforms: wgpu::Buffer,
+    /// The lists, one entry each until the level has a stored layer ([`Self::follow_layers`]).
     buffers: StoredCullBuffers,
+    hold: ListHold,
+    held: bool,
+    /// Entries the visible list holds once made.
+    list_capacity: u32,
     placeholder_pool: wgpu::Buffer,
     /// Bound while the frame has no depth pyramid to cull by.
     open_depth: wgpu::TextureView,
@@ -674,21 +712,33 @@ impl StoredCullPass {
 
     /// Holds a visible list of `entries` entries, at most [`VISIBLE_CAPACITY`]
     /// (`foliage.stored_list_capacity_k`). The passes that read the list bound it by its length too.
-    /// Before [`Self::late_pass`], which shares the list.
-    pub fn with_list_capacity(mut self, device: &wgpu::Device, entries: u32) -> Self {
-        let entries = entries.clamp(1, VISIBLE_CAPACITY);
-        if entries != self.buffers.visible_capacity {
-            debug_assert!(self.late.is_none(), "the list is sized before the second half is taken");
-            self.buffers.visible_capacity = entries;
-            self.buffers.visible = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Stored Foliage Visible"),
-                size: u64::from(entries) * std::mem::size_of::<StoredVisible>() as u64,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
-                mapped_at_creation: false,
-            });
-            self.bind_group = None;
-        }
+    pub fn with_list_capacity(mut self, entries: u32) -> Self {
+        self.list_capacity = entries.clamp(1, VISIBLE_CAPACITY);
         self
+    }
+
+    /// Holds the lists while the level has a stored layer to draw (`layers`), and one entry of each
+    /// otherwise.
+    fn follow_layers(&mut self, device: &wgpu::Device, layers: bool) {
+        let held = self.hold.follow(layers);
+        if held == self.held {
+            return;
+        }
+        self.held = held;
+        let buffers = if held {
+            // The lists of what is set aside exist only with a second half.
+            let (cells, plants) = if self.late.is_some() {
+                (StoredCullStages::LATE_CELL_CAPACITY, StoredCullStages::LATE_PLANT_CAPACITY)
+            } else {
+                (1, 1)
+            };
+            StoredCullBuffers::new(device, self.list_capacity, cells, plants)
+        } else {
+            StoredCullBuffers::empty(device)
+        };
+        std::mem::replace(&mut self.buffers, buffers).release();
+        self.bind_group = None;
+        self.listed_key = None;
     }
 
     /// The plants lean in `sway`'s wind: the frustum tests pad their bounds while it blows.
@@ -772,20 +822,13 @@ impl StoredCullPass {
     /// returned lists those this frame's depth does not hide. It belongs in the G-buffer phase after
     /// the drawers whose depth it should cull by, right after a `HiZBuildPass::mid_frame` into
     /// [`Self::LATE_HIZ`], and before every pass that reads the far plants of the list (the near
-    /// plants' passes may run before it: no near plant is set aside). Taken once, after the list is
-    /// sized.
+    /// plants' passes may run before it: no near plant is set aside). Taken once, before the first frame.
     pub fn late_pass(&mut self, device: &wgpu::Device) -> StoredCullLatePass {
-        // The lists of what is set aside exist only with a second half.
-        let (late_cells, late_plants) =
-            late_lists(device, StoredCullStages::LATE_CELL_CAPACITY, StoredCullStages::LATE_PLANT_CAPACITY);
-        self.buffers.late_cells = late_cells;
-        self.buffers.late_plants = late_plants;
-        self.bind_group = None;
+        debug_assert!(!self.held, "the second half is taken before the lists are made");
         let link = Arc::new(LateLink::default());
         self.late = Some(Arc::clone(&link));
         StoredCullLatePass {
             parts: Arc::clone(&self.parts),
-            buffers: self.buffers.clone(),
             uniforms: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Stored Foliage Late Cull Uniforms"),
                 contents: bytemuck::bytes_of(&StoredCullUniforms::zeroed()),
@@ -807,8 +850,10 @@ impl StoredCullPass {
                 contents: bytemuck::bytes_of(&StoredCullUniforms::zeroed()),
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             }),
-            // Without a second half nothing is set aside: one entry each.
-            buffers: StoredCullBuffers::new(device, VISIBLE_CAPACITY, 1, 1),
+            buffers: StoredCullBuffers::empty(device),
+            hold: ListHold::default(),
+            held: false,
+            list_capacity: VISIBLE_CAPACITY,
             placeholder_pool: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Stored Foliage Placeholder Pool"),
                 size: 64,
@@ -927,6 +972,7 @@ impl RenderPass for StoredCullPass {
         if let Some(link) = self.late.as_ref() {
             link.set(None);
         }
+        self.follow_layers(ctx.device, lists_layers(ctx.scene_buffers));
         // The layers to visit are listed by their owner (`foliage_stored_layer_rows`: the count, then
         // the rows, a layer's row being its entity's index into the pools' handle tables, which the
         // number of entities in the level bounds, not the number of layers). The workgroup rows
@@ -1084,7 +1130,11 @@ impl RenderPass for StoredCullPass {
         // What was set aside waits for the second half, with what this half culled with.
         if self.frame_uniforms.hiz_valid != 0 {
             if let Some(link) = self.late.as_ref() {
-                link.set(Some(LatePending { pools: pools.clone(), uniforms: self.frame_uniforms }));
+                link.set(Some(LatePending {
+                    buffers: self.buffers.clone(),
+                    pools: pools.clone(),
+                    uniforms: self.frame_uniforms,
+                }));
             }
         }
         Ok(())
@@ -1133,10 +1183,10 @@ fn clade_warning(asked: (u32, u32), rows_capped: bool) -> Option<String> {
 /// aside; nothing is recorded on a frame the first half kept its list or culled by the view alone.
 pub struct StoredCullLatePass {
     parts: Arc<CullParts>,
-    buffers: StoredCullBuffers,
     /// The first half's uniforms with this half's depth valid.
     uniforms: wgpu::Buffer,
     open_depth: wgpu::TextureView,
+    /// The bind group, with the pools (the visible list last) and the pyramid it binds.
     bind_group: Option<(Vec<wgpu::Buffer>, wgpu::TextureView, wgpu::BindGroup)>,
     link: Arc<LateLink>,
 }
@@ -1164,31 +1214,35 @@ impl RenderPass for StoredCullLatePass {
     }
 
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
-        let Some(pending) = self.link.take() else {
+        let Some(LatePending { buffers, mut pools, uniforms }) = self.link.take() else {
+            // It would keep lists the first half has let go of.
+            self.bind_group = None;
             return Ok(());
         };
+        // The first half's lists are made and let go of together.
+        pools.push(buffers.visible.clone());
         // Without this frame's pyramid nothing is proven hidden: everything set aside is listed.
         let hiz = ctx.resource_pool.get_view_2d(StoredCullPass::LATE_HIZ).unwrap_or(&self.open_depth).clone();
         let stale = self.bind_group.as_ref().is_none_or(|(held, depth, _)| {
-            *depth != hiz || held.len() != pending.pools.len() || held.iter().zip(&pending.pools).any(|(a, b)| a != b)
+            *depth != hiz || held.len() != pools.len() || held.iter().zip(&pools).any(|(a, b)| a != b)
         });
         if stale {
-            let pools: Vec<&wgpu::Buffer> = pending.pools.iter().collect();
-            let pools: &[&wgpu::Buffer; StoredCullStages::POOLS.len()] =
-                pools.as_slice().try_into().expect("one buffer a pool");
-            let group = self.buffers.bind_group(ctx.device, &self.parts.bgl, &self.uniforms, &hiz, pools);
-            self.bind_group = Some((pending.pools, hiz, group));
+            let bound: Vec<&wgpu::Buffer> = pools[..StoredCullStages::POOLS.len()].iter().collect();
+            let bound: &[&wgpu::Buffer; StoredCullStages::POOLS.len()] =
+                bound.as_slice().try_into().expect("one buffer a pool");
+            let group = buffers.bind_group(ctx.device, &self.parts.bgl, &self.uniforms, &hiz, bound);
+            self.bind_group = Some((pools, hiz, group));
         }
         // Written here, not in `prepare`: the first half's uniforms are this frame's only once it ran.
         // Queue writes land before the frame's commands are submitted.
         ctx.queue.write_buffer(
             &self.uniforms,
             0,
-            bytemuck::bytes_of(&StoredCullUniforms { hiz_valid: 1, ..pending.uniforms }),
+            bytemuck::bytes_of(&StoredCullUniforms { hiz_valid: 1, ..uniforms }),
         );
         let (_, _, group) = self.bind_group.as_ref().expect("built above");
         let mut encoder = ctx.graphics_cmds();
-        self.parts.stages.record_late(&mut encoder, group, &self.buffers);
+        self.parts.stages.record_late(&mut encoder, group, &buffers);
         Ok(())
     }
 }
@@ -1224,6 +1278,37 @@ mod tests {
         // A layer's types are searched for the widest only up to a bound, past which the cell is not
         // bounded by a box at all.
         assert!(shader_constant("STORED_SPREAD_TYPES") <= 1024);
+    }
+
+    /// A level without a stored layer holds one entry of each list; the first layer's frame has them all,
+    /// the second half's too.
+    #[test]
+    fn the_lists_are_held_only_with_a_stored_layer() {
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let entry = std::mem::size_of::<StoredVisible>() as u64;
+        let mut pass = StoredCullPass::new(&device, ImpostorSwitch::default(), 0.0).with_list_capacity(4096);
+        let _late = pass.late_pass(&device);
+        let sizes = |pass: &StoredCullPass| {
+            let b = &pass.buffers;
+            [&b.visible, &b.late_plants, &b.near_list, &b.clade].map(|buffer| buffer.size())
+        };
+        pass.follow_layers(&device, false);
+        let empty = sizes(&pass);
+        assert!(empty.iter().sum::<u64>() < 256, "{empty:?}");
+        pass.follow_layers(&device, true);
+        let full = [
+            4096 * entry,
+            u64::from(StoredCullStages::LATE_PLANT_CAPACITY) * entry,
+            STORED_NEAR_LIST_BYTES,
+            u64::from(CLADE_WORDS + CLADE_CANDIDATES) * 4,
+        ];
+        assert_eq!(sizes(&pass), full);
+        assert_eq!(pass.buffers.visible_capacity, 4096);
+        for _ in 0..crate::stored_hold::RELEASE_AFTER_FRAMES {
+            assert_eq!(sizes(&pass), full);
+            pass.follow_layers(&device, false);
+        }
+        assert_eq!(sizes(&pass), empty);
     }
 
     #[test]
