@@ -12,10 +12,12 @@ use glam::{Mat4, Vec3};
 use helio_foliage_api::{
     PlacedInstance, StoredFoliage, StoredType, StoredTypeAtlas, StoredTypeGpu, CLASS_FAR,
 };
+use helio_core::{BufferHandle, BufferKey, SceneBufferProjection};
 use helio_mesh_api::{
-    GpuInstanceData, ImpostorReadyRow, ShadowCasterSource, ShadowSourceFrame, ShadowSourceJob, IMPOSTOR_MAX_SLOTS,
+    GpuInstanceData, ImpostorReadyRow, ShadowCasterSource, ShadowSourceFrame, ShadowSourceJob, TracedCasterSource,
+    IMPOSTOR_MAX_SLOTS,
 };
-use helio_pass_foliage_place::{StoredShadowPools, StoredShadowSource};
+use helio_pass_foliage_place::{StoredShadowPools, StoredShadowSource, StoredTracedSource};
 
 const TREE_KEY: [u32; 4] = [1, 2, 3, 4];
 const TREE_SLOT: u32 = 6;
@@ -91,7 +93,7 @@ fn scene(device: &wgpu::Device, origin_shift: f64, dirty: [u32; 2]) -> Scene {
         types: upload(device, "types", &types),
         type_handles: upload(device, "type handles", &handles([0u32, 2])),
         layer_rows: upload(device, "layer rows", &[1u32, LAYER_ROW, 0, 0]),
-        layer_rows_generation: 1,
+        content_signature: 1,
         type_atlas: upload(device, "type atlas", &[StoredTypeAtlas { key: TREE_KEY }, StoredTypeAtlas::default()]),
         ready: upload(device, "ready", &ready),
     };
@@ -263,8 +265,46 @@ fn a_changed_layer_list_moves_the_revision() {
     let held = scene.source.revision();
     scene.source.set_pools(Some(scene.pools.clone()));
     assert_eq!(scene.source.revision(), held, "nothing changed");
-    scene.source.set_pools(Some(StoredShadowPools { layer_rows_generation: 2, ..scene.pools.clone() }));
+    scene.source.set_pools(Some(StoredShadowPools { content_signature: 2, ..scene.pools.clone() }));
     assert_ne!(scene.source.revision(), held);
+}
+
+/// Plants painted, moved or erased are rewritten in the buffers already held: the casters of the
+/// shadow faces and of the sun tracer both report a new revision, whichever pool was written.
+#[test]
+fn a_pool_rewritten_in_place_moves_both_casters_revisions() {
+    let Some((device, _queue)) = software_device() else {
+        eprintln!("skipped: no software adapter");
+        return;
+    };
+    let buffers: Vec<_> = StoredShadowPools::NAMES.iter().map(|name| upload(&device, name, &[0u32; 4])).collect();
+    let frame = |written: Option<usize>| {
+        let mut projection = SceneBufferProjection::default();
+        for (index, (&name, buffer)) in StoredShadowPools::NAMES.iter().zip(&buffers).enumerate() {
+            let handle = BufferHandle {
+                buffer: buffer.clone(),
+                epoch: 0,
+                row_bytes: 4,
+                content_generation: 1 + u64::from(written == Some(index)),
+            };
+            projection.insert(BufferKey::of(name), handle);
+        }
+        StoredShadowPools::of(&projection)
+    };
+    let faces = StoredShadowSource::new(1 << 20);
+    let tracer = StoredTracedSource::new(1 << 20);
+    for (index, name) in StoredShadowPools::NAMES.iter().enumerate() {
+        faces.set_pools(frame(None));
+        tracer.set_pools(frame(None));
+        let held = (faces.revision(), tracer.revision());
+        faces.set_pools(frame(None));
+        tracer.set_pools(frame(None));
+        assert_eq!((faces.revision(), tracer.revision()), held, "nothing written");
+        faces.set_pools(frame(Some(index)));
+        tracer.set_pools(frame(Some(index)));
+        assert_ne!(faces.revision(), held.0, "{name}: shadow faces");
+        assert_ne!(tracer.revision(), held.1, "{name}: sun tracer");
+    }
 }
 
 #[test]
