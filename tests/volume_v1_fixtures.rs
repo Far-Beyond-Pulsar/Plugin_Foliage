@@ -113,6 +113,21 @@ fn a_version_1_level_and_file_load_as_a_volume_with_the_same_rows() {
         RuntimeLevel::load_with_classes(&level_path, &pulsar_class::ClassRegistry::default())
             .expect("the migrated level loads");
     let scene = level.scene();
+    // The file is read on a worker and bound by the frames that follow.
+    let start = std::time::Instant::now();
+    while scene
+        .read()
+        .world
+        .query::<&FoliageVolume>()
+        .any(|(_, volume)| volume.key.0 == 0)
+    {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(30),
+            "the foliage file was not bound"
+        );
+        engine_backend::scene::pump_assets(&scene);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     let store = scene.read();
     let mut volumes: Vec<_> = store.world.query::<&FoliageVolume>().collect();
     volumes.sort_by_key(|(_, volume)| volume.virtual_geometry);
