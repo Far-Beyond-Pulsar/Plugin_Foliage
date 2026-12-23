@@ -86,13 +86,8 @@ fn run_scene(
     let rows = plants.as_ref().map_or(64, |p| p.len().max(64) as u32);
     // Plants of three types, a camera at the origin looking down -Z at 2 m height: five in view
     // (two trees, a rock, a type with no key... and a tree) and one tree behind the camera.
-    let place = |kind: u16, x: f64, z: f64| PlacedInstance {
-        kind,
-        position: [x + origin.x, origin.y, z + origin.z],
-        yaw_degrees: 0.0,
-        tilt_degrees: [0.0; 2],
-        scale: 1.0,
-        variant: 0,
+    let place = |kind: u16, x: f64, z: f64| {
+        PlacedInstance::upright(kind, [x + origin.x, origin.y, z + origin.z], 0.0, 1.0)
     };
     let layer = StoredFoliage::build(
         128.0,

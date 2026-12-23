@@ -77,9 +77,10 @@ pub fn stored_sun_shadows(settings: &crate::FoliageSettings, surfaces_traced: bo
 }
 
 /// The snippets `stored_shadow.wgsl` is compiled with.
-pub const STORED_SHADOW_SNIPPETS: [helio_core::shader::ShaderSnippet; 4] = [
+pub const STORED_SHADOW_SNIPPETS: [helio_core::shader::ShaderSnippet; 5] = [
     helio_light_api::SHADOW_ATLAS_SNIPPET,
     helio_mesh_api::FRUSTUM_SNIPPET,
+    helio_mesh_api::MESH_INSTANCE_RECORD_SNIPPET,
     helio_foliage_api::STORED_SNIPPET,
     helio_foliage_api::STORED_VISIBLE_SNIPPET,
 ];

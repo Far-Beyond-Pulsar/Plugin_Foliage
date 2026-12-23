@@ -87,6 +87,10 @@ fn main() {
             layer.stored.cell_edge,
             bytes.len()
         );
+        println!(
+            "  {} of its plants hang, are stretched or mirrored (32 bytes each)",
+            layer.stored.instances.len() - layer.stored.plants()
+        );
     }
     let out_file = std::fs::File::create(out_level).expect("create the level");
     serde_json::to_writer(std::io::BufWriter::new(out_file), &level).expect("write the level");

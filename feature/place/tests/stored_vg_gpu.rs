@@ -208,13 +208,9 @@ impl<'a> Rig<'a> {
                 StoredType { mesh: "b.mesh".into(), materials: String::new(), radius: 1.0, height: 3.0 },
             ],
             [(0u16, 10.0), (0, 20.0), (0, 30.0), (1, 40.0)].map(|(kind, at)| PlacedInstance {
-                kind,
-                position: [at + shift[0], shift[1], at + shift[2]],
-                yaw_degrees: 0.0,
-                tilt_degrees: [0.0; 2],
-                scale: 1.0,
                 // A tint seed of its own, but for the plant at 20.
                 variant: if at == 20.0 { 0 } else { at as u16 },
+                ..PlacedInstance::upright(kind, [at + shift[0], shift[1], at + shift[2]], 0.0, 1.0)
             }),
         );
         let class = |far: bool, near: bool| (u32::from(far) * CLASS_FAR | u32::from(near) * CLASS_NEAR) << 16;

@@ -94,14 +94,7 @@ impl Grove {
             (0..PLANTS).map(|i| {
                 let away = 12.0 + 0.45 * f64::from(i);
                 let turn = (45.0 + (f64::from((i * 37) % 101) - 50.0)).to_radians();
-                PlacedInstance {
-                    kind: 0,
-                    position: [away * turn.sin(), 0.0, away * turn.cos()],
-                    yaw_degrees: 0.0,
-                    tilt_degrees: [0.0; 2],
-                    scale: 1.0,
-                    variant: 0,
-                }
+                PlacedInstance::upright(0, [away * turn.sin(), 0.0, away * turn.cos()], 0.0, 1.0)
             }),
         );
         let middles = layer

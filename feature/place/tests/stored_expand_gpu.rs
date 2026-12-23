@@ -104,14 +104,7 @@ fn run_full(
             StoredType { mesh: "a.mesh".into(), materials: String::new(), radius: 2.0, height: 6.0 },
             StoredType { mesh: "b.mesh".into(), materials: String::new(), radius: 1.0, height: 3.0 },
         ],
-        places.iter().map(|&(kind, at)| PlacedInstance {
-            kind,
-            position: [at, 0.0, at],
-            yaw_degrees: 0.0,
-            tilt_degrees: [0.0; 2],
-            scale: 1.0,
-            variant: 0,
-        }),
+        places.iter().map(|&(kind, at)| PlacedInstance::upright(kind, [at, 0.0, at], 0.0, 1.0)),
     );
     assert_eq!(layer.cells.len(), 1, "one cell");
     // The build sorts a cell's plants by type: the list names them in that order.

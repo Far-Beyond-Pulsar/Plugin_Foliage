@@ -27,12 +27,15 @@
 //! plants have open trunk space, and evenly between, by its own height and scale, so that of two
 //! shrubs a little either side of a limit neither jumps.
 //!
+//! Plants that hang, on a cliff or a ledge, reach below their bases: their cell's box spans as much
+//! below them as above, and what lies under it has all of their crowns over it.
+//!
 //! The summary is built the first time the ray scene asks (a level without ray tracing pays
 //! nothing) and kept; asking walks the cells in range. The fine boxes read each plant's position once.
 
 use std::sync::{Arc, OnceLock};
 
-use helio_foliage_api::{SCALE_STEPS, StoredCell, StoredInstance, StoredType};
+use helio_foliage_api::{SCALE_STEPS, StoredCell, StoredForm, StoredInstance, StoredType};
 use helio_mesh_api::{CanopyVolume, CanopyVolumeSource, volume_within};
 
 /// How far up a tall cell's box starts, of the way from the plants' bases to its highest point.
@@ -80,7 +83,10 @@ fn area_volume(
         return None;
     }
     let height = (cell.top_y - cell.min_y).max(0.0);
-    let base = if height >= TALL_CELL {
+    let base = if cell.form() == StoredForm::Free {
+        // Plants that hang: as much of them below their bases as above.
+        cell.min_y - (cell.top_y - cell.max_y).max(0.0)
+    } else if height >= TALL_CELL {
         cell.min_y + height * CANOPY_BASE_FRACTION
     } else {
         cell.min_y
@@ -130,22 +136,20 @@ pub fn mean_radius(types: &[StoredType]) -> f32 {
     }
 }
 
-/// `cell`'s plants (`plants`, the layer's records, `cell.first` onwards), each with its share.
+/// `cell`'s plants (`plants`, the layer's records), each with its share.
 fn crowns<'a>(
     cell: &StoredCell,
     plants: &'a [StoredInstance],
     types: &'a [StoredType],
 ) -> impl Iterator<Item = (&'a StoredInstance, f32)> {
-    let first = cell.first as usize;
-    let end = (first + cell.count as usize).min(plants.len());
-    plants.get(first..end).unwrap_or(&[]).iter().map(|plant| {
+    cell.records(plants).map(|plant| {
         let scale = f32::from(plant.scale) / SCALE_STEPS;
         let kind = types.get(usize::from(plant.kind));
         (plant, kind.map_or(1.0, |kind| type_share(kind, scale)))
     })
 }
 
-/// `cell`'s fine boxes from its plants (`plants`, the layer's records, `cell.first` onwards), each
+/// `cell`'s fine boxes from its plants (`plants`, the layer's records), each
 /// plant by its share ([`canopy_share`]).
 pub fn fine_volumes(
     cell: &StoredCell,
@@ -547,6 +551,41 @@ mod tests {
         assert!(shares.windows(2).all(|w| w[0] <= w[1]));
         assert!((shares[3] - 1.0 / 3.0).abs() < 1e-3);
         assert_eq!(shares[5..], [1.0, 1.0]);
+    }
+
+    /// A cell of hanging plants (two slots each) covers from under their tips to above their bases, and
+    /// each of its plants counts once.
+    #[test]
+    fn hanging_plants_are_canopy_down_to_their_tips() {
+        let types = vec![StoredType {
+            radius: 3.0,
+            height: 10.0,
+            ..Default::default()
+        }];
+        let turn = glam::Quat::from_rotation_x(std::f32::consts::PI);
+        let hanging = (0..400).map(|i| {
+            let at = [f64::from(i % 20) * 6.0, 40.0, f64::from(i / 20) * 6.0];
+            helio_foliage_api::PlacedInstance::new(0, at, turn, glam::Vec3::ONE)
+        });
+        let file = helio_foliage_api::StoredFoliage::build(128.0, types.clone(), hanging);
+        assert_eq!((file.cells.len(), file.instances.len()), (1, 800));
+        let canopy = StoredCanopy::new(
+            Arc::from(file.cells.clone()),
+            Arc::from(file.instances),
+            &types,
+        );
+        let [volume] = canopy.volumes()[..] else {
+            panic!("one cell")
+        };
+        let bottom = volume.center[1] as f32 - volume.half_extents[1];
+        assert!(bottom <= 30.0 && bottom > 25.0, "{bottom}");
+        let whole = cell_volume(&file.cells[0], 400.0, 3.0).unwrap();
+        assert!((volume.crowns - whole.crowns).abs() < 1e-5);
+        let mut fine = Vec::new();
+        canopy.fine_volumes_near([64.0, 40.0, 64.0], 500.0, &mut fine);
+        let area = |v: &CanopyVolume| v.crowns * 4.0 * v.half_extents[0] * v.half_extents[2];
+        let total: f32 = fine.iter().map(area).sum();
+        assert!((total / area(&volume) - 1.0).abs() < 1e-3, "{total}");
     }
 
     /// The ray scene gets a cell's box, the cover grid its fine boxes.

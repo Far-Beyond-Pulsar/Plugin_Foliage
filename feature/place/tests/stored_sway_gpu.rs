@@ -64,14 +64,7 @@ fn rows(
     let layer = StoredFoliage::build(
         128.0,
         vec![StoredType { mesh: "a.mesh".into(), materials: String::new(), radius: 2.0, height: 6.0 }],
-        [PlacedInstance {
-            kind: 0,
-            position: [10.0, 0.0, 10.0],
-            yaw_degrees: 30.0,
-            tilt_degrees: [0.0; 2],
-            scale: 1.0,
-            variant: 0,
-        }],
+        [PlacedInstance::upright(0, [10.0, 0.0, 10.0], 30.0, 1.0)],
     );
     // One plant in the dissolve band: both near and far.
     let listed = [StoredVisible {

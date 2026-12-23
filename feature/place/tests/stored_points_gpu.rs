@@ -93,14 +93,7 @@ fn run_listed(
     let layer = StoredFoliage::build(
         128.0,
         vec![StoredType { mesh: "a.mesh".into(), materials: String::new(), radius: 2.0, height: 6.0 }],
-        places.iter().map(|&(x, z)| PlacedInstance {
-            kind: 0,
-            position: [x, 0.0, z],
-            yaw_degrees: 0.0,
-            tilt_degrees: [0.0; 2],
-            scale: 1.0,
-            variant: 0,
-        }),
+        places.iter().map(|&(x, z)| PlacedInstance::upright(0, [x, 0.0, z], 0.0, 1.0)),
     );
     assert_eq!(layer.cells.len(), 1, "one cell");
     let n = places.len() as u32;

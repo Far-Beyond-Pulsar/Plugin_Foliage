@@ -55,8 +55,9 @@ use helio_mesh_api::{
 };
 
 /// The snippets `stored_vg.wgsl` is compiled with.
-pub const STORED_VG_SNIPPETS: [helio_core::shader::ShaderSnippet; 14] = [
+pub const STORED_VG_SNIPPETS: [helio_core::shader::ShaderSnippet; 15] = [
     helio_foliage_api::STORED_LAYERS_SNIPPET,
+    helio_mesh_api::MESH_INSTANCE_RECORD_SNIPPET,
     helio_foliage_api::STORED_SNIPPET,
     helio_foliage_api::STORED_VISIBLE_SNIPPET,
     helio_foliage_api::STORED_GEOMETRY_SNIPPET,

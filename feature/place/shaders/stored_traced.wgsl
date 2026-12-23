@@ -1,4 +1,5 @@
 //!use helio_foliage_stored
+//!use mesh_instance_record
 //!use helio_foliage_stored_visible
 //!use mesh_draw_rows
 //!use mesh_representation_rows
@@ -145,11 +146,16 @@ fn cs_cells(
         return;
     }
     // The cell's box, widened by the widest crown it can hold reaching past its edge.
-    let reach = max(cell.top_y - cell.min_y, 0.0);
-    let low = vec3<f32>(f32(cell.coord.x) * cell.edge - reach, cell.min_y, f32(cell.coord.y) * cell.edge - reach)
-        - params.origin.xyz;
-    let high = vec3<f32>(f32(cell.coord.x + 1) * cell.edge + reach, cell.top_y, f32(cell.coord.y + 1) * cell.edge + reach)
-        - params.origin.xyz;
+    let rise = max(cell.top_y - cell.min_y, 0.0);
+    var reach = vec3<f32>(rise, 0.0, rise);
+    if stored_form(cell) != 0u {
+        // Plants that do not stand upright reach that far below and above it too.
+        reach = vec3<f32>(stored_cell_margin(stored_layer_spread(layer), rise) + stored_cell_lean(stored_form(cell), rise));
+    }
+    let low = vec3<f32>(f32(cell.coord.x) * cell.edge, cell.min_y, f32(cell.coord.y) * cell.edge)
+        - params.origin.xyz - reach;
+    let high = vec3<f32>(f32(cell.coord.x + 1) * cell.edge, cell.top_y, f32(cell.coord.y + 1) * cell.edge)
+        - params.origin.xyz + reach;
     let extent = across(low, high);
     let covered = mesh_traced_cells(traced_frame, extent.xy, extent.zw);
     if (covered.y & 0xffffu) < (covered.x & 0xffffu) {
@@ -174,11 +180,12 @@ fn cs_plants(
     let source = cell_list[entry];
     let layer = source.x;
     let cell = cells[source.y];
-    let first = instance_handles[layer].x + cell.first;
+    let first = instance_handles[layer].x;
     let type_base = type_handles[layer].x;
     let type_count = type_handles[layer].y;
     for (var i = lane; i < cell.count; i += WG_SIZE) {
-        let record = instances[first + i];
+        let instance = first + stored_slot(cell, i);
+        let record = instances[instance];
         let kind = stored_kind(record);
         if kind >= type_count {
             continue;
@@ -193,7 +200,7 @@ fn cs_plants(
             continue;
         }
         let base = stored_position(record, cell, cell.edge) - params.origin.xyz;
-        let model = stored_model(record, base);
+        let model = stored_model(instance, cell, base);
         // The type's box in mesh space, a little wider, placed: its corners' extent across the sun and the
         // sphere around it.
         let r = info.radius * BOX_MARGIN;
@@ -224,10 +231,8 @@ fn cs_plants(
         if tree >= arrayLength(&trees) {
             continue;
         }
-        let x = model[0].xyz / scale;
-        let y = model[1].xyz / scale;
-        trees[tree] = TracedTree(center, reach * 1.0001 + 0.001, MESH_TRACED_PLACED, slot, covered.x, covered.y,
-            base, 1.0 / scale, mesh_traced_turn(x, y));
+        trees[tree] = mesh_traced_placed(vec4<f32>(center, reach * 1.0001 + 0.001), slot, covered, base,
+            transpose(stored_normals(cell, model, scale)));
         for (var cy = lo.y; cy <= hi.y; cy++) {
             for (var cx = lo.x; cx <= hi.x; cx++) {
                 atomicAdd(&grid_cells[cy * u32(traced_frame.window.z) + cx].count, 1u);

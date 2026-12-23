@@ -23,18 +23,7 @@ fn layer() -> StoredFoliage {
         height: 10.0,
     }];
     let placed = (0..4).flat_map(|cell| {
-        (0..8).map(move |k| PlacedInstance {
-            kind: 0,
-            position: [
-                f64::from(cell) * 128.0 + 10.0 + f64::from(k) * 12.0,
-                3.0,
-                20.0 + f64::from(k) * 9.0,
-            ],
-            yaw_degrees: 0.0,
-            tilt_degrees: [0.0; 2],
-            scale: 1.0,
-            variant: 0,
-        })
+        (0..8).map(move |k| PlacedInstance::upright(0, [f64::from(cell) * 128.0 + 10.0 + f64::from(k) * 12.0, 3.0, 20.0 + f64::from(k) * 9.0], 0.0, 1.0))
     });
     StoredFoliage::build(128.0, types, placed)
 }

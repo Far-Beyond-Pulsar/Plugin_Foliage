@@ -1,5 +1,6 @@
 //!use helio_prelude
 //!use helio_foliage_stored
+//!use mesh_instance_record
 //!use helio_foliage_stored_visible
 //!use helio_foliage_stored_geometry
 //!use helio_foliage_stored_layers
@@ -211,7 +212,7 @@ fn pixels_per_metre(away: f32) -> f32 {
     return clade_pixels_per_metre(cameras[0], cull.limits.x, away);
 }
 
-// Whether a placement of a plant placed by `plant` (uniform scale `scale`) draws nothing this frame: its
+// Whether a placement of a plant placed by `plant` (stretched by `scale` at most) draws nothing this frame: its
 // sphere, grown by what the part rules may enlarge its parts by, is outside the view or behind the depth
 // the last frame drew, or it is narrower than the size floor. A sphere that is not known (radius 0) is
 // never hidden. Called after `publish_frustum_planes` and a barrier.
@@ -227,7 +228,7 @@ fn placement_hidden(placement: OwnedPlacement, plant: mat4x4<f32>, scale: f32, l
     }
     // `plant` is leaned: the shear stretches the sphere by at most the lean, and the last frame's depth
     // saw it where it then stood. Without a lean both terms are zero.
-    let above = max(centre.y - plant[3].y, 0.0) + radius;
+    let above = abs(dot(centre - plant[3].xyz, lean.up)) + radius;
     let swayed = radius * length(lean.now) + above * length(lean.now - lean.prev);
     let reach = radius + swayed + cull.limits.w / per_metre;
     if !sphere_visible(centre, reach) {
@@ -274,7 +275,8 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
     let info = types[type_handles[v.layer].x + stored_kind(record)];
     let position = stored_position(record, cell, cell.edge) - cull.origin.xyz;
     let scale = stored_scale(record);
-    let sphere = stored_sphere(position, scale, info.radius, info.height);
+    let up = stored_up(v.instance, cell, scale);
+    let sphere = stored_sphere(position, up, scale, info.radius, info.height);
 
     // What the plant's one instance draws: its asset and sections, or its proxy's.
     var asset_slot = geometry.asset_slot;
@@ -323,15 +325,15 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
         return;
     }
 
-    let upright = stored_model(record, position);
+    let still = stored_model(v.instance, cell, position);
     // The plant tier of the wind: the same lean as its impostor's (`stored_expand.wgsl`).
-    let lean = stored_lean(level_wind, stored_position(record, cell, cell.edge), cull.sway);
-    let model = stored_lean_model(upright, lean.now);
-    let previous_model = stored_lean_model(upright, lean.prev);
-    let inverse = 1.0 / max(scale * scale, 1e-12);
-    let n0 = stored_lean_normal(upright[0].xyz * inverse, lean.now);
-    let n1 = stored_lean_normal(upright[1].xyz * inverse, lean.now);
-    let n2 = stored_lean_normal(upright[2].xyz * inverse, lean.now);
+    let lean = stored_lean(level_wind, stored_position(record, cell, cell.edge), up, cull.sway);
+    let model = stored_lean_model(still, lean.now, lean.up);
+    let previous_model = stored_lean_model(still, lean.prev, lean.up);
+    let normals = stored_lean_normals(stored_normals(cell, still, scale), lean.now, lean.up);
+    let n0 = normals[0];
+    let n1 = normals[1];
+    let n2 = normals[2];
     for (var s = 0u; s < sections; s++) {
         var object = object_row_tinted(section_rows[section_first + s], stored_variant(record));
         object.transform = columns_of(model);
@@ -378,8 +380,8 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
 
 // Placements of the workgroup's plant (0: no job).
 var<workgroup> wg_count: u32;
-// The plant's lean: this frame's (xy), the previous frame's (zw).
-var<workgroup> wg_lean: vec4<f32>;
+// The plant's lean.
+var<workgroup> wg_lean: StoredLean;
 // This round's rows: instances and object rows asked for, and where they start.
 var<workgroup> wg_instances: atomic<u32>;
 var<workgroup> wg_objects: atomic<u32>;
@@ -405,13 +407,15 @@ fn cs_compose(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invoca
         }
         wg_count = placements;
         // Once a plant, not once a lane.
-        var lean = StoredLean(vec2<f32>(0.0), vec2<f32>(0.0));
+        var lean = StoredLean(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0));
         if placements != 0u {
-            let record = instances[visible[jobs[index].x].instance];
-            let cell = cells[visible[jobs[index].x].cell];
-            lean = stored_lean(level_wind, stored_position(record, cell, cell.edge), cull.sway);
+            let listed = visible[jobs[index].x];
+            let record = instances[listed.instance];
+            let cell = cells[listed.cell];
+            let up = stored_up(listed.instance, cell, stored_scale(record));
+            lean = stored_lean(level_wind, stored_position(record, cell, cell.edge), up, cull.sway);
         }
-        wg_lean = vec4<f32>(lean.now, lean.prev);
+        wg_lean = lean;
         atomicStore(&wg_culled, 0u);
         atomicStore(&wg_dropped, 0u);
     }
@@ -430,12 +434,13 @@ fn cs_compose(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invoca
     let cell = cells[v.cell];
     let info = types[type_handles[v.layer].x + stored_kind(record)];
     let position = stored_position(record, cell, cell.edge) - cull.origin.xyz;
-    let upright = stored_model(record, position);
-    let lean = StoredLean(wg_lean.xy, wg_lean.zw);
-    let plant = stored_lean_model(upright, lean.now);
-    let previous_plant = stored_lean_model(upright, lean.prev);
+    let still = stored_model(v.instance, cell, position);
+    let lean = wg_lean;
+    let plant = stored_lean_model(still, lean.now, lean.up);
+    let previous_plant = stored_lean_model(still, lean.prev, lean.up);
     let scale = stored_scale(record);
-    let sphere = stored_sphere(position, scale, info.radius, info.height);
+    let up = stored_up(v.instance, cell, scale);
+    let sphere = stored_sphere(position, up, scale, info.radius, info.height);
     var flags = VG_INST_ENABLED | VG_INST_COMPOSED;
     if (class_bits & CLASS_FAR) != 0u {
         flags = flags | VG_INST_IMPOSTOR;

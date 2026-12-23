@@ -1,5 +1,6 @@
 //!use helio_prelude
 //!use helio_foliage_stored
+//!use mesh_instance_record
 //!use helio_foliage_visibility
 //!use helio_foliage_stored_visible
 //!use mesh_representation
@@ -78,9 +79,6 @@ const WG_SIZE: u32 = 64u;
 // `MAX_CELLS_PER_LAYER`, and the types a cell's spread is taken over; `stored_pass.rs` asserts them).
 const STORED_MAX_LAYERS: u32 = 64u;
 const STORED_MAX_CELLS_PER_LAYER: u32 = 32768u;
-// A layer with more types than this is not bounded by a box (its cells are culled by their sphere alone,
-// and never by depth): the spread of its widest type is not searched for.
-const STORED_SPREAD_TYPES: u32 = 256u;
 
 // How much wider than its type's sphere a plant's box is tested against depth: the type's size is the
 // placement's measure of the mesh, and the atlas is baked a little past it (`stored_late.wgsl`).
@@ -294,23 +292,16 @@ fn stored_cell_bounds(layer: u32, cell: StoredCell) -> StoredCellBounds {
         cell.min_y + rise,
         (f32(cell.coord.y) + 0.5) * cell.edge,
     ) - cull.origin.xyz;
-    var spread = 0.5;
-    let type_handle = type_handles[layer];
-    if type_handle.y > STORED_SPREAD_TYPES {
-        // Too many types to search: unbounded, as a type with no height is.
-        spread = 1e30;
-    } else {
-        for (var t = 0u; t < type_handle.y; t++) {
-            spread = max(spread, stored_type_spread(types[type_handle.x + t]));
-        }
-    }
-    let margin = stored_cell_margin(spread, cell.top_y - cell.min_y);
+    let margin = stored_cell_margin(stored_layer_spread(layer), cell.top_y - cell.min_y);
+    // Plants that do not stand upright reach farther, below their bases too.
+    let form = stored_form(cell);
+    let lean = stored_cell_lean(form, cell.top_y - cell.min_y);
     // Leaning plants reach farther sideways by up to the lean times the tallest one.
     let bend = cull.sway_lean * (cell.top_y - cell.min_y);
     return StoredCellBounds(
         center,
-        sqrt(2.0 * half * half + rise * rise) + bend,
-        vec3<f32>(half + margin + bend, rise + margin, half + margin + bend),
+        sqrt(2.0 * half * half + rise * rise) + bend + select(margin + lean, 0.0, form == 0u),
+        vec3<f32>(half + margin + bend, rise + margin, half + margin + bend) + vec3<f32>(lean + select(0.0, bend, form != 0u)),
         margin,
     );
 }
@@ -433,9 +424,10 @@ fn stored_decide(source: vec2<u32>, cell: StoredCell, index: u32, type_base: u32
     let kind_info = types[type_base + kind];
     let scale = stored_scale(record);
     let base = stored_position(record, cell, cell.edge) - cull.origin.xyz;
-    // A sphere around the plant: its box's centre, wide as it is tall or broad.
-    let reach = max(kind_info.radius, kind_info.height * 0.5) * scale;
-    let center = base + vec3<f32>(0.0, kind_info.height * 0.5 * scale, 0.0);
+    // The sphere every drawer of the plant bounds it by.
+    let sphere = stored_sphere(base, stored_up(index, cell, scale), scale, kind_info.radius, kind_info.height);
+    let reach = sphere.w;
+    let center = sphere.xyz;
     let away = distance(center, camera.position_near.xyz);
     // The lean moves no point of the plant farther than the lean times its height. (The depth tests'
     // margin, `STORED_OCCLUSION_MARGIN`, is wider than that already.)
@@ -472,7 +464,6 @@ fn stored_decide(source: vec2<u32>, cell: StoredCell, index: u32, type_base: u32
                 if clade_row(held) {
                     // Counted where it stands, drawn or not: the cut is found from every plant that asks.
                     let composed = owned_composed[held];
-                    let sphere = stored_sphere(base, scale, kind_info.radius, kind_info.height);
                     let as_proxy = clade_draws_proxy(composed, camera, cull.view_height, sphere, scale, cull.clade_eye.w);
                     let clusters = clade_least_clusters(composed, as_proxy);
                     let bin = clade_bin_of(distance(center, cull.clade_eye.xyz));
@@ -486,6 +477,10 @@ fn stored_decide(source: vec2<u32>, cell: StoredCell, index: u32, type_base: u32
             }
         } else {
             held = stored_classic_geometry(layer, kind);
+            // The classic drawer's draws have one winding: a mirrored plant keeps its impostor.
+            if held != OWNED_NONE && stored_mirrored(index, cell) {
+                held = OWNED_NONE;
+            }
         }
         if held == OWNED_NONE {
             class_ = CLASS_FAR;
@@ -709,13 +704,13 @@ fn stored_cell_plants(listed_cell: u32, lane: u32, late_stage: bool) {
     let source = cell_list[listed_cell];
     let layer = source.x;
     let cell = cells[source.y];
-    let first = instance_handles[layer].x + cell.first;
+    let first = instance_handles[layer].x;
     let type_base = type_handles[layer].x;
     let type_count = type_handles[layer].y;
     for (var start = 0u; start < count; start += WG_SIZE) {
         var decision = StoredDecision(STORED_DROPPED, StoredVisible(0u, 0u, 0u, 0u), CLADE_NONE);
         if start + lane < count {
-            decision = stored_decide(source, cell, first + start + lane, type_base, type_count, late_stage);
+            decision = stored_decide(source, cell, first + stored_slot(cell, start + lane), type_base, type_count, late_stage);
         }
         stored_list_round(lane, decision);
     }
@@ -862,13 +857,12 @@ fn cs_late_plants(
         let kind_info = types[type_handles[held.layer].x + (held.kind_class & 0xffffu)];
         let scale = stored_scale(record);
         let base = stored_position(record, cell, cell.edge) - cull.origin.xyz;
-        let reach = max(kind_info.radius, kind_info.height * 0.5) * scale;
-        let center = base + vec3<f32>(0.0, kind_info.height * 0.5 * scale, 0.0);
+        let sphere = stored_sphere(base, stored_up(held.instance, cell, scale), scale, kind_info.radius, kind_info.height);
         var widen = 1.0;
         if (held.kind_class & STORED_LATE_POINT) == 0u {
             widen = stored_thin_widen((held.kind_class >> STORED_SIZE_SHIFT) & 0xfu);
         }
-        if !stored_plant_hidden(cameras[0].view_proj, center, reach, widen) {
+        if !stored_plant_hidden(cameras[0].view_proj, sphere.xyz, sphere.w, widen) {
             decision = stored_undeferred(held);
             atomicAdd(&work[W_RECOVERED_PLANTS], 1u);
         }

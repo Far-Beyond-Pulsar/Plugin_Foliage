@@ -6,10 +6,14 @@
 //! ray, never on the layer's size (`.agents/INSTANCE_PICKING_PLAN.md`,
 //! section 4). The table that maps a cell coordinate to its index is built on
 //! the first pick and shared by clones of the component.
+//!
+//! Cells whose plants do not all stand upright (`StoredForm`) are not in the table:
+//! their plants reach over the ground square, sideways and down, so they are listed
+//! with the box that holds them and every ray tests that list.
 
 use engine_backend::scene::pick::{PickShape, SelectionVolume, VolumeRelation};
 use glam::Vec3;
-use helio_foliage_api::StoredCell;
+use helio_foliage_api::{StoredCell, StoredForm, StoredType};
 use pulsar_scenedb::{Entity, World};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
@@ -26,45 +30,118 @@ pub struct StoredPickGrid {
     /// Lowest and highest cell coordinate (inclusive).
     lo: [i32; 2],
     hi: [i32; 2],
+    /// The box of the table's cells; `None` without any.
+    squares: Option<(Vec3, Vec3)>,
+    /// The cells of plants that lean or hang, each with the box that holds its plants.
+    leaning: Vec<(u32, Vec3, Vec3)>,
     /// The layer's box in its local space; `None` for a layer without cells.
     bounds: Option<(Vec3, Vec3)>,
+    /// How many plants of the layer come before each cell's.
+    starts: Vec<u32>,
 }
 
 /// The table, built when first asked for. Cloning shares it; binding a new file replaces it.
 pub type LazyPickGrid = Arc<OnceLock<StoredPickGrid>>;
 
 impl StoredPickGrid {
-    /// Indexes `cells` (the layer's, in file order).
-    pub fn build(cells: &[StoredCell]) -> Self {
+    /// Indexes `cells` (the layer's, in file order) of plants of `types`.
+    pub fn build(cells: &[StoredCell], types: &[StoredType]) -> Self {
         let Some(first) = cells.first() else {
             return Self::default();
         };
         let edge = first.edge;
-        let mut index = HashMap::with_capacity(cells.len());
-        let (mut lo, mut hi) = (first.coord, first.coord);
+        let mut out = Self {
+            edge,
+            index: HashMap::with_capacity(cells.len()),
+            lo: [i32::MAX; 2],
+            hi: [i32::MIN; 2],
+            starts: Vec::with_capacity(cells.len()),
+            ..Self::default()
+        };
+        // The widest type for its height; one without a height reaches its radius.
+        let (tall, flat): (Vec<_>, Vec<_>) = types.iter().partition(|t| t.height > 0.0);
+        let spread = tall
+            .iter()
+            .fold(0.5, |most: f32, t| most.max(t.radius / t.height));
+        let flat = flat.iter().fold(0.0, |most: f32, t| most.max(t.radius));
         let (mut low_y, mut high_y) = (f32::MAX, f32::MIN);
+        let mut plants = 0;
         for (i, cell) in cells.iter().enumerate() {
-            index.insert(cell.coord, i as u32);
+            out.starts.push(plants);
+            plants += cell.count;
+            if cell.form() != StoredForm::Tilted {
+                let reach = Vec3::splat(cell.margin(spread) + flat);
+                let low = Vec3::new(
+                    cell.coord[0] as f32 * edge,
+                    cell.min_y,
+                    cell.coord[1] as f32 * edge,
+                );
+                let high = Vec3::new(low.x + edge, cell.top_y, low.z + edge);
+                out.leaning.push((i as u32, low - reach, high + reach));
+                continue;
+            }
+            out.index.insert(cell.coord, i as u32);
             for axis in 0..2 {
-                lo[axis] = lo[axis].min(cell.coord[axis]);
-                hi[axis] = hi[axis].max(cell.coord[axis]);
+                out.lo[axis] = out.lo[axis].min(cell.coord[axis]);
+                out.hi[axis] = out.hi[axis].max(cell.coord[axis]);
             }
             low_y = low_y.min(cell.min_y);
             high_y = high_y.max(cell.top_y);
         }
-        let bounds = (edge > 0.0 && low_y <= high_y).then(|| {
+        let (lo, hi) = (out.lo, out.hi);
+        out.squares = (edge > 0.0 && low_y <= high_y).then(|| {
             (
                 Vec3::new(lo[0] as f32 * edge, low_y, lo[1] as f32 * edge),
                 Vec3::new((hi[0] + 1) as f32 * edge, high_y, (hi[1] + 1) as f32 * edge),
             )
         });
-        Self {
-            edge,
-            index,
-            lo,
-            hi,
-            bounds,
-        }
+        out.bounds = out
+            .leaning
+            .iter()
+            .map(|&(_, low, high)| (low, high))
+            .chain(out.squares)
+            .reduce(|(a, b), (low, high)| (a.min(low), b.max(high)));
+        out
+    }
+
+    /// How many plants of the layer come before cell `cell`'s: a plant's number in the layer is
+    /// that plus its place in the cell.
+    pub fn first_plant(&self, cell: u32) -> u32 {
+        self.starts[cell as usize]
+    }
+
+    /// The cell and the place in it of the layer's plant `plant` (the caller checks the place
+    /// against the cell's count).
+    pub fn cell_of(&self, plant: u32) -> Option<(u32, u32)> {
+        let cell = self
+            .starts
+            .partition_point(|&first| first <= plant)
+            .checked_sub(1)?;
+        Some((cell as u32, plant - self.starts[cell]))
+    }
+
+    /// The cells of leaning and hanging plants whose boxes the ray meets, with where it enters them.
+    pub fn leaning_cells(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+    ) -> impl Iterator<Item = (u32, f32)> + '_ {
+        self.leaning.iter().filter_map(move |&(cell, low, high)| {
+            let (mut enter, mut leave) = (0.0_f32, f32::MAX);
+            for axis in 0..3 {
+                let (o, d) = (origin[axis], direction[axis]);
+                if d.abs() < 1e-12 {
+                    if o < low[axis] || o > high[axis] {
+                        return None;
+                    }
+                    continue;
+                }
+                let (a, b) = ((low[axis] - o) / d, (high[axis] - o) / d);
+                enter = enter.max(a.min(b));
+                leave = leave.min(a.max(b));
+            }
+            (enter <= leave).then_some((cell, enter))
+        })
     }
 
     /// The layer's box in its local space.
@@ -77,7 +154,7 @@ impl StoredPickGrid {
         self.index.get(&coord).copied()
     }
 
-    /// Visits the layer's cells along the ray `origin + t * direction` from the
+    /// Visits the table's cells along the ray `origin + t * direction` from the
     /// nearest to the farthest, within `0..=max_t`, calling
     /// `visit(cell index, t_in, t_out)` with the parameters at which the ray
     /// enters and leaves the cell's ground square (its height is the
@@ -90,8 +167,8 @@ impl StoredPickGrid {
         max_t: f32,
         mut visit: impl FnMut(u32, f32, f32) -> ControlFlow<B>,
     ) -> Option<B> {
-        let (bmin, bmax) = self.bounds?;
-        // Clip the ray to the layer's box (slabs), so the walk starts at the layer.
+        let (bmin, bmax) = self.squares?;
+        // Clip the ray to the table's box (slabs), so the walk starts at the layer.
         let (mut t0, mut t1) = (0.0_f32, max_t);
         for axis in 0..3 {
             let (o, d) = (origin[axis], direction[axis]);
@@ -157,8 +234,18 @@ impl StoredPickGrid {
         volume: &SelectionVolume,
         visit: &mut dyn FnMut(u32) -> ControlFlow<()>,
     ) {
-        if let Some((low, high)) = self.bounds {
-            let _ = self.query_block(volume, self.lo, self.hi, (low.y, high.y), visit);
+        if let Some((low, high)) = self.squares {
+            if self
+                .query_block(volume, self.lo, self.hi, (low.y, high.y), visit)
+                .is_break()
+            {
+                return;
+            }
+        }
+        for &(cell, low, high) in &self.leaning {
+            if volume.relation(low, high) != VolumeRelation::Outside && visit(cell).is_break() {
+                return;
+            }
         }
     }
 
@@ -206,9 +293,28 @@ impl StoredPickGrid {
         ControlFlow::Continue(())
     }
 
-    /// The nearest parameter at which the ray enters a cell's box (ground square, `min_y` to `top_y`).
+    /// The box that holds the middles of cell `i`'s plants: its ground square, `min_y` to `top_y`, or
+    /// the box round its leaning ones.
+    pub fn cell_box(&self, i: u32, cell: &StoredCell) -> (Vec3, Vec3) {
+        // In file order, so in the order of their cells.
+        if let Ok(at) = self.leaning.binary_search_by_key(&i, |&(cell, _, _)| cell) {
+            let (_, low, high) = self.leaning[at];
+            return (low, high);
+        }
+        let low = Vec3::new(
+            cell.coord[0] as f32 * self.edge,
+            cell.min_y,
+            cell.coord[1] as f32 * self.edge,
+        );
+        (
+            low,
+            Vec3::new(low.x + self.edge, cell.top_y, low.z + self.edge),
+        )
+    }
+
+    /// The nearest parameter at which the ray enters a cell's box ([`StoredPickGrid::cell_box`]).
     pub fn hit(&self, cells: &[StoredCell], origin: Vec3, direction: Vec3) -> Option<f32> {
-        self.walk(
+        let square = self.walk(
             origin,
             direction,
             f32::MAX,
@@ -216,7 +322,11 @@ impl StoredPickGrid {
                 Some(t) => ControlFlow::Break(t),
                 None => ControlFlow::Continue(()),
             },
-        )
+        );
+        self.leaning_cells(origin, direction)
+            .map(|(_, enter)| enter)
+            .chain(square)
+            .min_by(f32::total_cmp)
     }
 }
 
@@ -252,7 +362,8 @@ pub fn cell_enter(
 impl FoliageVolume {
     /// The cell table, built on first use.
     pub fn pick_grid(&self) -> &StoredPickGrid {
-        self.pick.get_or_init(|| StoredPickGrid::build(&self.cells))
+        self.pick
+            .get_or_init(|| StoredPickGrid::build(&self.cells, &self.types))
     }
 }
 
@@ -325,18 +436,12 @@ pub(crate) mod tests {
             for cx in 0..cells_per_side {
                 for k in 0..per_cell {
                     let f = (k as f64 + 0.5) / per_cell as f64;
-                    placed.push(PlacedInstance {
-                        kind: 0,
-                        position: [
-                            (cx as f64 + f) * edge,
-                            3.0,
-                            (cz as f64 + (f * 7.0) % 1.0) * edge,
-                        ],
-                        yaw_degrees: 0.0,
-                        tilt_degrees: [0.0, 0.0],
-                        scale: 1.0,
-                        variant: 0,
-                    });
+                    let position = [
+                        (cx as f64 + f) * edge,
+                        3.0,
+                        (cz as f64 + (f * 7.0) % 1.0) * edge,
+                    ];
+                    placed.push(PlacedInstance::upright(0, position, 0.0, 1.0));
                 }
             }
         }
@@ -346,7 +451,7 @@ pub(crate) mod tests {
     #[test]
     fn a_ray_from_above_hits_the_cell_below_it() {
         let layer = fixture(4, 4);
-        let grid = StoredPickGrid::build(&layer.cells);
+        let grid = StoredPickGrid::build(&layer.cells, &layer.types);
         let t = grid
             .hit(
                 &layer.cells,
@@ -360,7 +465,7 @@ pub(crate) mod tests {
     #[test]
     fn a_ray_beside_the_layer_misses_and_one_past_its_top_misses() {
         let layer = fixture(4, 4);
-        let grid = StoredPickGrid::build(&layer.cells);
+        let grid = StoredPickGrid::build(&layer.cells, &layer.types);
         assert!(
             grid.hit(
                 &layer.cells,
@@ -382,7 +487,7 @@ pub(crate) mod tests {
     #[test]
     fn a_grazing_ray_walks_cells_in_order_and_stops_at_the_nearest() {
         let layer = fixture(4, 4);
-        let grid = StoredPickGrid::build(&layer.cells);
+        let grid = StoredPickGrid::build(&layer.cells, &layer.types);
         let mut seen = Vec::new();
         grid.walk(Vec3::new(-10.0, 5.0, 64.0), Vec3::X, 1000.0, |i, a, b| {
             seen.push((layer.cells[i as usize].coord, a, b));
@@ -406,7 +511,7 @@ pub(crate) mod tests {
     #[test]
     fn a_diagonal_ray_crosses_the_diagonal_cells() {
         let layer = fixture(3, 2);
-        let grid = StoredPickGrid::build(&layer.cells);
+        let grid = StoredPickGrid::build(&layer.cells, &layer.types);
         let mut cells = Vec::new();
         grid.walk(
             Vec3::new(1.0, 5.0, 1.0),
@@ -425,7 +530,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_empty_layer_has_no_bounds_and_no_hit() {
-        let grid = StoredPickGrid::build(&[]);
+        let grid = StoredPickGrid::build(&[], &[]);
         assert!(grid.bounds().is_none());
         assert!(grid.hit(&[], Vec3::ZERO, Vec3::Y).is_none());
     }
@@ -440,7 +545,7 @@ pub(crate) mod tests {
         let layer = fixture(103, 376); // 10,609 cells, 3.99 M plants
         assert!(layer.instances.len() > 3_900_000);
         let built = std::time::Instant::now();
-        let grid = StoredPickGrid::build(&layer.cells);
+        let grid = StoredPickGrid::build(&layer.cells, &layer.types);
         let build_ms = built.elapsed().as_secs_f64() * 1e3;
         let rays = 20_000;
         let mut time = |name: &str, ray: &dyn Fn(f32) -> (Vec3, Vec3)| {

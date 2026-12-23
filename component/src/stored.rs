@@ -68,7 +68,8 @@ pub struct FoliageVolume {
     #[serde(skip)]
     pub key: StoredLayerKey,
 
-    /// The plants, packed 16 bytes each (`helio_foliage_api::StoredInstance`).
+    /// The plants, packed in one 16-byte slot each, two for one that hangs, is stretched or
+    /// mirrored (`helio_foliage_api::StoredInstance`): the cells say which.
     #[gpu(buffer = "foliage_stored_instances", mirror = Once, content_id = "key")]
     #[serde(skip)]
     pub instances: Arc<[StoredInstance]>,

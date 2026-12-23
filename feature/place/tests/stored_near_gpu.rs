@@ -84,14 +84,7 @@ fn run_in(
             StoredType { mesh: "a.mesh".into(), materials: String::new(), radius: 2.0, height: 6.0 },
             StoredType { mesh: "b.mesh".into(), materials: String::new(), radius: 1.0, height: 3.0 },
         ],
-        [(0u16, 10.0), (0, 20.0), (0, 30.0), (1, 40.0)].map(|(kind, at)| PlacedInstance {
-            kind,
-            position: [at + shift[0], shift[1], at + shift[2]],
-            yaw_degrees: 0.0,
-            tilt_degrees: [0.0; 2],
-            scale: 1.0,
-            variant: 0,
-        }),
+        [(0u16, 10.0), (0, 20.0), (0, 30.0), (1, 40.0)].map(|(kind, at)| PlacedInstance::upright(kind, [at + shift[0], shift[1], at + shift[2]], 0.0, 1.0)),
     );
     let class = |far: bool, near: bool| (u32::from(far) * CLASS_FAR | u32::from(near) * CLASS_NEAR) << 16;
     let listed = [
@@ -357,14 +350,7 @@ fn only_the_plants_the_near_list_names_are_read() {
             StoredType { mesh: "a.mesh".into(), materials: String::new(), radius: 2.0, height: 6.0 },
             StoredType { mesh: "b.mesh".into(), materials: String::new(), radius: 1.0, height: 3.0 },
         ],
-        [(0u16, 10.0), (0, 20.0), (0, 30.0), (1, 40.0)].map(|(kind, at)| PlacedInstance {
-            kind,
-            position: [at, 0.0, at],
-            yaw_degrees: 0.0,
-            tilt_degrees: [0.0; 2],
-            scale: 1.0,
-            variant: 0,
-        }),
+        [(0u16, 10.0), (0, 20.0), (0, 30.0), (1, 40.0)].map(|(kind, at)| PlacedInstance::upright(kind, [at, 0.0, at], 0.0, 1.0)),
     );
     let near = CLASS_NEAR << 16;
     let mut listed = vec![
@@ -408,7 +394,7 @@ fn an_empty_near_list_draws_nothing_whatever_the_visible_list_holds() {
             StoredType { mesh: "a.mesh".into(), materials: String::new(), radius: 2.0, height: 6.0 },
             StoredType { mesh: "b.mesh".into(), materials: String::new(), radius: 1.0, height: 3.0 },
         ],
-        [PlacedInstance { kind: 0, position: [10.0, 0.0, 10.0], yaw_degrees: 0.0, tilt_degrees: [0.0; 2], scale: 1.0, variant: 0 }],
+        [PlacedInstance::upright(0, [10.0, 0.0, 10.0], 0.0, 1.0)],
     );
     let listed = [StoredVisible { instance: 0, cell: 0, layer: 0, kind_class: CLASS_NEAR << 16 }];
     let out = run_listed(

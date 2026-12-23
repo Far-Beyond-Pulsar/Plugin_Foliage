@@ -143,14 +143,7 @@ fn cull(device: &wgpu::Device, queue: &wgpu::Queue, setup: &Setup) -> Outcome {
             StoredType { mesh: "a.mesh".into(), materials: String::new(), radius: 2.0, height: 6.0 },
             StoredType { mesh: "b.mesh".into(), materials: String::new(), radius: 1.0, height: 3.0 },
         ],
-        [(0u16, 10.0), (0, 20.0), (0, 30.0), (1, 40.0)].map(|(kind, at)| PlacedInstance {
-            kind,
-            position: [f64::from(at + setup.offset), 0.0, f64::from(at + setup.offset)],
-            yaw_degrees: 0.0,
-            tilt_degrees: [0.0; 2],
-            scale: 1.0,
-            variant: 0,
-        }),
+        [(0u16, 10.0), (0, 20.0), (0, 30.0), (1, 40.0)].map(|(kind, at)| PlacedInstance::upright(kind, [f64::from(at + setup.offset), 0.0, f64::from(at + setup.offset)], 0.0, 1.0)),
     );
     let eye = glam::Vec3::new(0.0, 2.0, 0.0);
     let view = glam::Mat4::look_to_rh(eye, glam::Vec3::new(1.0, 0.0, 1.0).normalize(), glam::Vec3::Y);
