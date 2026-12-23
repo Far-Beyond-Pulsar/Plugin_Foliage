@@ -16,11 +16,13 @@ mod common;
 
 use common::{read, software_device, upload};
 use helio_foliage_api::{
-    PlacedInstance, StoredCounters, StoredFoliage, StoredType, StoredTypeGeometry, StoredTypeGpu, StoredVisible,
+    PlacedInstance, StoredCounters, StoredFoliage, StoredType, StoredTypeAtlas, StoredTypeGeometry, StoredTypeGpu, StoredVisible,
     CLASS_FAR, CLASS_NEAR, LAYER_KEEP_CLASSIC, LAYER_VIRTUAL_GEOMETRY, STORED_NEAR_LIST_COUNT_WORD,
     STORED_NEAR_LIST_HEADER_WORDS, STORED_NEAR_LIST_OVERFLOW_WORD,
 };
-use helio_mesh_api::{owned_geometry_key, OwnedComposedRow, OwnedGeometryRow, OWNED_GEOMETRY_NOT_READY};
+use helio_mesh_api::{
+    owned_geometry_key, ImpostorReadyRow, OwnedComposedRow, OwnedGeometryRow, IMPOSTOR_MAX_SLOTS, OWNED_GEOMETRY_NOT_READY,
+};
 use helio_pass_foliage_place::{cull_layout, cull_pipelines, StoredCullStages, StoredCullUniforms, CELL_CAPACITY};
 use std::sync::OnceLock;
 use wgpu::util::DeviceExt;
@@ -61,6 +63,9 @@ struct Setup {
     late: Option<Option<f32>>,
     /// Plants the late list holds.
     late_plants: u32,
+    /// Whether type 0's and type 1's impostor atlases are resident, with plants that have none filled in
+    /// (`foliage.fill_missing_stand_ins`); `None`: the setting is off.
+    atlases: Option<[bool; 2]>,
 }
 
 impl Default for Setup {
@@ -78,6 +83,7 @@ impl Default for Setup {
             last_wall: None,
             late: None,
             late_plants: StoredCullStages::LATE_PLANT_CAPACITY,
+            atlases: None,
         }
     }
 }
@@ -164,6 +170,8 @@ fn cull(device: &wgpu::Device, queue: &wgpu::Queue, setup: &Setup) -> Outcome {
         origin: [0.0, 0.0, 0.0, if setup.vg_compiling { 1.0 } else { 0.0 }],
         points: [setup.point_pixels, 0.25, 0.0, setup.clade_budget as f32],
         clade_eye: [eye.x, eye.y, eye.z, helio_pass_foliage_place::PROXY_MAX_ERROR_PIXELS],
+        stand_in_slots: if setup.atlases.is_some() { IMPOSTOR_MAX_SLOTS } else { 0 },
+        _pad: [0; 3],
         view_height: SCREEN as f32,
         switch_pixels: setup.switch_pixels,
         dissolve_band: 0.0,
@@ -228,6 +236,14 @@ fn cull(device: &wgpu::Device, queue: &wgpu::Queue, setup: &Setup) -> Outcome {
         let stages = cull_pipelines(device, &layout);
         (layout, stages)
     });
+    // Every type has an atlas key; only the resident ones are in the meshes' table.
+    let atlas_key = |kind: u128| 100 + kind;
+    let type_atlas = upload(device, "type atlas", &[0, 1].map(|kind| StoredTypeAtlas::of(Some(atlas_key(kind)))));
+    let held = setup.atlases.unwrap_or([true, true]);
+    let mut ready: Vec<ImpostorReadyRow> =
+        [0u32, 1].into_iter().filter(|&kind| held[kind as usize]).map(|kind| ImpostorReadyRow::new(atlas_key(kind.into()), kind)).collect();
+    ready.push(ImpostorReadyRow::PADDING);
+    let ready = upload(device, "ready", &ready);
     let pools = [
         &cameras_buffer,
         &instances,
@@ -242,6 +258,8 @@ fn cull(device: &wgpu::Device, queue: &wgpu::Queue, setup: &Setup) -> Outcome {
         &owned,
         &layer_rows,
         &composed,
+        &type_atlas,
+        &ready,
     ];
     let last_depth = wall(device, queue, setup.last_wall);
     let group = buffers.bind_group(device, layout, &first_uniforms, &last_depth, &pools);
@@ -374,6 +392,49 @@ fn the_clade_budget_keeps_the_nearest_plants_as_clades_and_lists_the_rest_far() 
     // A budget that holds them all: every one is drawn as its Clade.
     let out = cull(&device, &queue, &Setup { clade_budget: 1 << 19, ..setup });
     assert!(out.classes.iter().all(|&(_, class)| class == CLASS_NEAR), "{:?}", out.classes);
+}
+
+#[test]
+fn a_plant_too_small_for_its_geometry_draws_as_its_clade_until_its_atlas_is_resident() {
+    let Some((device, queue)) = software_device() else {
+        eprintln!("skipped: no software adapter");
+        return;
+    };
+    // Every plant is past the switch size. Type 0 (plants 0 to 2) is a Clade of 100 clusters, type 1 is not.
+    let setup = Setup {
+        flags: LAYER_VIRTUAL_GEOMETRY,
+        switch_pixels: 10_000.0,
+        placements: [100, 0],
+        clade_budget: 1 << 19,
+        frames: 2,
+        atlases: Some([true, true]),
+        ..Setup::default()
+    };
+    let gone = |out: &Outcome| (out.word(StoredCullStages::W_MISSING), out.word(StoredCullStages::W_FILLED));
+    let far = |out: &Outcome| out.classes.iter().all(|&(_, class)| class == CLASS_FAR) && out.near.is_empty();
+    // Atlases resident: impostors, as without the setting.
+    let out = cull(&device, &queue, &setup);
+    assert!(far(&out), "{:?}", out.classes);
+    assert_eq!(gone(&out), (0, 0));
+    // None resident: the Clades draw at that size too; the plant with no Clade has nothing, and is counted.
+    let bare = Setup { atlases: Some([false, false]), ..setup };
+    let out = cull(&device, &queue, &bare);
+    assert_eq!(out.classes, vec![(0, CLASS_NEAR), (1, CLASS_NEAR), (2, CLASS_NEAR), (3, CLASS_FAR)]);
+    assert_eq!((out.near.clone(), gone(&out)), (vec![0, 1, 2], (1, 3)));
+    // Only what lacks its atlas changes form.
+    let out = cull(&device, &queue, &Setup { atlases: Some([true, false]), ..setup });
+    assert!(far(&out), "{:?}", out.classes);
+    assert_eq!(gone(&out), (1, 0));
+    // The Clade budget bounds them, nearest first, and what it leaves out is counted.
+    let out = cull(&device, &queue, &Setup { clade_budget: 150, ..bare });
+    assert_eq!((out.near.clone(), gone(&out)), (vec![0], (3, 1)));
+    // Small enough to be points: the same.
+    let out = cull(&device, &queue, &Setup { point_pixels: 10_000.0, ..bare });
+    assert_eq!((out.near.clone(), out.points.len(), gone(&out)), (vec![0, 1, 2], 1, (1, 3)));
+    // Off: listed far, whether or not anything can draw them.
+    let out = cull(&device, &queue, &Setup { atlases: None, ..setup });
+    assert!(far(&out), "{:?}", out.classes);
+    assert_eq!(gone(&out), (0, 0));
 }
 
 #[test]

@@ -10,6 +10,7 @@
 //!use helio_foliage_stored_layers
 //!use mesh_owned_composed
 //!use helio_foliage_clade
+//!use helio_foliage_stored_atlas
 
 // Stored foliage cull. The first half runs before the G-buffer phase, on the main encoder:
 //
@@ -71,6 +72,12 @@ struct StoredCullUniforms {
     // eye is a step away from it (`stored_pass.rs`, `held_eye`), w: the projected error in pixels under which
     // a Clade may draw as its proxy (what `stored_vg.wgsl` is given).
     clade_eye: vec4<f32>,
+    // The atlas slots the impostors draw from, while a plant whose type has no resident atlas is drawn as its
+    // Clade at any size (`foliage.fill_missing_stand_ins`); 0: such a plant is listed far and draws nothing.
+    stand_in_slots: u32,
+    _pad0: u32,
+    _pad1: u32,
+    _pad2: u32,
 }
 
 const WG_SIZE: u32 = 64u;
@@ -123,11 +130,14 @@ const STORED_OCCLUSION_MARGIN: f32 = 1.25;
 // the index in `visible` of each plant listed with `CLASS_NEAR`.
 @group(0) @binding(21) var<storage, read_write> near_list: array<atomic<u32>>;
 // The stages' words (`W_*` below; `StoredCullStages::WORK_WORDS` of them).
-@group(0) @binding(22) var<storage, read_write> work: array<atomic<u32>, 20>;
+@group(0) @binding(22) var<storage, read_write> work: array<atomic<u32>, 24>;
 // What the first half's depth test set aside for the second: cells as `cell_list` holds them, plants as
 // `visible` would (a far point marked `STORED_LATE_POINT`).
 @group(0) @binding(23) var<storage, read_write> late_cells: array<vec2<u32>>;
 @group(0) @binding(24) var<storage, read_write> late_plants: array<StoredVisible>;
+// The types' atlas keys and the resident atlases: whether a plant listed far has anything to be drawn from.
+@group(0) @binding(25) var<storage, read> type_atlas: array<StoredTypeAtlas>;
+@group(0) @binding(26) var<storage, read> ready: array<ImpostorReady>;
 
 // `work`: three dispatches (x, y, z, then a word of their stage's), counts, then `cs_settle`'s dispatch.
 // The cell stage's dispatch.
@@ -151,6 +161,11 @@ const W_RECOVERED_PLANTS: u32 = 14u;
 const W_NEAR_ASKED: u32 = 15u;
 // The dispatch of `cs_settle` (three words).
 const W_SETTLE_DISPATCH: u32 = 16u;
+// Plants in view that nothing draws: no resident atlas, and no Clade within the budget. Counted by the first
+// half, and only while plants without an atlas are filled in.
+const W_MISSING: u32 = 19u;
+// Plants past the switch size listed near because their type has no resident atlas.
+const W_FILLED: u32 = 20u;
 
 // A bit of a `late_plants` entry's `kind_class`, above the class bits and below the depth bin: the plant
 // was decided a far point (listed from the end of the list). Taken off before the entry is listed.
@@ -448,6 +463,18 @@ fn stored_decide(source: vec2<u32>, cell: StoredCell, index: u32, type_base: u32
     if late_stage && (class_ & CLASS_NEAR) != 0u {
         class_ = CLASS_FAR;
     }
+    // A plant whose impostor has no atlas yet (being baked or loaded, or let go for its budget) is drawn as its
+    // Clade however small it is: its proxy or its coarsest placements, counted in the Clade budget where it
+    // stands, so the nearest plants keep the budget. In the switch's band it is all geometry, with no impostor
+    // to dissolve into. The second half cannot (the near plants are drawn): a plant it recovers without an
+    // atlas shows from the next frame on.
+    var filled = false;
+    if cull.stand_in_slots != 0u && !late_stage && (class_ & CLASS_FAR) != 0u && stored_layer_draws_vg(layer) {
+        if stored_atlas_slot(layer, kind) >= cull.stand_in_slots {
+            filled = (class_ & CLASS_NEAR) == 0u;
+            class_ = CLASS_NEAR;
+        }
+    }
     // Near plants draw as geometry. A layer that asked for virtual geometry draws its near plants as
     // their Clade (the meshes' composed plant of the type's mesh) and as nothing else: while a type's
     // Clade is not resident (being derived, cooked or streamed, or refused by its gate) or its cost is not
@@ -473,6 +500,9 @@ fn stored_decide(source: vec2<u32>, cell: StoredCell, index: u32, type_base: u32
                     } else {
                         held = OWNED_NONE;
                     }
+                } else if filled {
+                    // Not a Clade: what it costs is not known, so nothing would bound a view full of them.
+                    held = OWNED_NONE;
                 }
             }
         } else {
@@ -529,6 +559,15 @@ fn stored_decide(source: vec2<u32>, cell: StoredCell, index: u32, type_base: u32
             return StoredDecision(STORED_DEFERRED, entry, CLADE_NONE);
         }
     }
+    if cull.stand_in_slots != 0u && !late_stage {
+        if class_ == CLASS_FAR {
+            if stored_atlas_slot(layer, kind) >= cull.stand_in_slots {
+                atomicAdd(&wg_missing, 1u);
+            }
+        } else if filled {
+            atomicAdd(&wg_filled, 1u);
+        }
+    }
     return decision;
 }
 
@@ -541,6 +580,8 @@ var<workgroup> wg_listed: atomic<u32>;
 var<workgroup> wg_deferred: atomic<u32>;
 var<workgroup> wg_near: atomic<u32>;
 var<workgroup> wg_far: atomic<u32>;
+var<workgroup> wg_missing: atomic<u32>;
+var<workgroup> wg_filled: atomic<u32>;
 var<workgroup> wg_point_base: u32;
 var<workgroup> wg_listed_base: u32;
 var<workgroup> wg_deferred_base: u32;
@@ -681,6 +722,14 @@ fn stored_tally(lane: u32, tested: u32) {
         if far != 0u {
             atomicAdd(&counters[C_FAR], far);
         }
+        let missing = atomicLoad(&wg_missing);
+        let filled = atomicLoad(&wg_filled);
+        if missing != 0u {
+            atomicAdd(&work[W_MISSING], missing);
+        }
+        if filled != 0u {
+            atomicAdd(&work[W_FILLED], filled);
+        }
     }
 }
 
@@ -695,6 +744,8 @@ fn stored_cell_plants(listed_cell: u32, lane: u32, late_stage: bool) {
         wg_count = count;
         atomicStore(&wg_near, 0u);
         atomicStore(&wg_far, 0u);
+        atomicStore(&wg_missing, 0u);
+        atomicStore(&wg_filled, 0u);
     }
     // A barrier too: the planes and the counters above are published.
     let count = workgroupUniformLoad(&wg_count);
@@ -847,6 +898,8 @@ fn cs_late_plants(
     if lane == 0u {
         atomicStore(&wg_near, 0u);
         atomicStore(&wg_far, 0u);
+        atomicStore(&wg_missing, 0u);
+        atomicStore(&wg_filled, 0u);
     }
     var decision = StoredDecision(STORED_DROPPED, StoredVisible(0u, 0u, 0u, 0u), CLADE_NONE);
     let at = workgroup_id.x * WG_SIZE + lane;

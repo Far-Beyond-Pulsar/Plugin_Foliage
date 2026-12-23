@@ -16,10 +16,10 @@ use std::sync::OnceLock;
 use common::{read, software_device, upload};
 use glam::Vec3;
 use helio_foliage_api::{
-    PlacedInstance, StoredCounters, StoredFoliage, StoredType, StoredTypeGeometry, StoredTypeGpu, StoredVisible,
+    PlacedInstance, StoredCounters, StoredFoliage, StoredType, StoredTypeAtlas, StoredTypeGeometry, StoredTypeGpu, StoredVisible,
     CLASS_FAR, CLASS_NEAR, LAYER_VIRTUAL_GEOMETRY, STORED_NEAR_LIST_COUNT_WORD, STORED_NEAR_LIST_HEADER_WORDS,
 };
-use helio_mesh_api::{owned_geometry_key, OwnedComposedRow, OwnedGeometryRow};
+use helio_mesh_api::{owned_geometry_key, ImpostorReadyRow, OwnedComposedRow, OwnedGeometryRow};
 use helio_pass_foliage_place::{
     clade_clusters, cull_layout, cull_pipelines, held_eye, StoredCullBuffers, StoredCullStages, StoredCullUniforms, CELL_CAPACITY,
     CLADE_ASKED, CLADE_BINS, CLADE_CUT, CLADE_KEPT, CLADE_WORDS, PROXY_MAX_ERROR_PIXELS,
@@ -122,8 +122,10 @@ impl Grove {
             upload(&device, "owned geometry", &[OwnedGeometryRow::new(key, 3, 0, 1, 1.0), OwnedGeometryRow::PADDING]),
             upload(&device, "layer rows", &[1u32, 0, 0, 0]),
             upload(&device, "owned composed", &[row, OwnedComposedRow::default()]),
+            upload(&device, "type atlas", &[StoredTypeAtlas::default()]),
+            upload(&device, "ready", &[ImpostorReadyRow::PADDING]),
         ];
-        let [instances, instance_handles, cells, cell_handles, types, type_handles, flags, flag_handles, geometry, owned, rows, composed] =
+        let [instances, instance_handles, cells, cell_handles, types, type_handles, flags, flag_handles, geometry, owned, rows, composed, atlas, ready] =
             &pools;
         static STAGES: OnceLock<(wgpu::BindGroupLayout, StoredCullStages)> = OnceLock::new();
         let (layout, stages) = STAGES.get_or_init(|| {
@@ -139,7 +141,7 @@ impl Grove {
             &StoredCullStages::open_depth(&device),
             &[
                 &cameras, instances, instance_handles, cells, cell_handles, types, type_handles, flags, flag_handles, geometry, owned,
-                rows, composed,
+                rows, composed, atlas, ready,
             ],
         );
         Some(Self { middles, stages, buffers, uniforms, cameras, group, device, queue })
@@ -169,6 +171,8 @@ impl Grove {
                 origin: [0.0; 4],
                 points: [0.0, 0.25, 0.0, budget as f32],
                 clade_eye: [view.held.x, view.held.y, view.held.z, PROXY_MAX_ERROR_PIXELS],
+                stand_in_slots: 0,
+                _pad: [0; 3],
             }),
         );
         let mut encoder = device.create_command_encoder(&Default::default());

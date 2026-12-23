@@ -336,6 +336,14 @@ pub const STORED_LAYERS_MARKER: &str = "//!use helio_foliage_stored_layers";
 pub const STORED_LAYERS_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!(STORED_LAYERS_MARKER, "shaders/stored_layers.wgsl");
 
+/// Marker opting a shader into [`STORED_ATLAS_SNIPPET`].
+pub const STORED_ATLAS_MARKER: &str = "//!use helio_foliage_stored_atlas";
+/// `stored_atlas_slot`: the resident atlas of a plant's type. The reader declares `type_handles`,
+/// `type_atlas` and `ready` and includes the stored-visible and `mesh_impostor_ready` snippets.
+#[cfg(feature = "gpu")]
+pub const STORED_ATLAS_SNIPPET: helio_core::shader::ShaderSnippet =
+    helio_core::wgsl_snippet!(STORED_ATLAS_MARKER, "shaders/stored_atlas.wgsl");
+
 /// Marker opting a shader into [`STORED_SWAY_SNIPPET`].
 pub const STORED_SWAY_MARKER: &str = "//!use helio_foliage_stored_sway";
 /// How a stored plant leans in the level's wind (`stored_lean`, `stored_lean_model`,
