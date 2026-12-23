@@ -4,11 +4,13 @@
 use engine_backend::scene::helio_bridge::SceneRowsRegistration;
 use engine_backend::scene::level_rules::LevelSingletonRegistration;
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
-use engine_backend::subsystems::render::helio_renderer::{PickRegistration, RenderHostPartRegistration};
+use engine_backend::subsystems::render::helio_renderer::{
+    PickRegistration, RenderHostPartRegistration,
+};
 use engine_backend::subsystems::render::{AnimatedContentRegistration, RenderFeatureRegistration};
 use foliage_component::{FoliageComponent, FoliageVolume, WIND_CLASS_NAME, WindComponent};
 use helio_component::asset_component::AssetLoaderRegistration;
-use pulsar_class::records::ClassRenameRegistration;
+use pulsar_class::records::NewerFormatClassRegistration;
 use pulsar_settings::project::rendering::SettingsGroupRegistration;
 
 /// Everything the plugin registers for a game (and the editor).
@@ -22,11 +24,11 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
 
     // ── Stored foliage ──────────────────────────────────────────────────────
 
-    // Levels saved before the foliage volume name its class as it was.
-    p.add(ClassRenameRegistration {
+    // Older editors do not know the foliage volume: the first save that adds one to a level
+    // keeps a copy of the level as it was.
+    p.add(NewerFormatClassRegistration {
         origin: p.origin(),
-        from: foliage_component::legacy::RETIRED_STORED_CLASS_NAME,
-        to: foliage_component::FOLIAGE_VOLUME_CLASS_NAME,
+        class_name: foliage_component::FOLIAGE_VOLUME_CLASS_NAME,
     });
 
     // A stored layer's file decodes on a SceneDB worker; the binding hands the
