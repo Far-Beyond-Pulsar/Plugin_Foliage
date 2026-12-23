@@ -107,6 +107,7 @@ fn a_version_1_level_and_file_load_as_a_volume_with_the_same_rows() {
         .unwrap()
         .replace("StoredFoliageComponent", "FoliageVolume");
     std::fs::write(&level_path, migrated).unwrap();
+    engine_state::EngineContext::new().set_global();
     engine_state::set_project_path(project.to_string_lossy().into_owned());
 
     let level =
@@ -122,8 +123,20 @@ fn a_version_1_level_and_file_load_as_a_volume_with_the_same_rows() {
         .any(|(_, volume)| volume.key.0 == 0)
     {
         assert!(
-            start.elapsed() < std::time::Duration::from_secs(30),
-            "the foliage file was not bound"
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "the foliage file was not bound: loading it gives {:?}, the volumes' assets are {:?}",
+            foliage_component::stored::load(
+                &project
+                    .join("assets/v1_layer.foliage")
+                    .to_string_lossy()
+            )
+            .map(|_| "a layer"),
+            scene
+                .read()
+                .world
+                .query::<&FoliageVolume>()
+                .map(|(_, volume)| (volume.asset, scene.read().world.asset_state(volume.asset)))
+                .collect::<Vec<_>>()
         );
         engine_backend::scene::pump_assets(&scene);
         std::thread::sleep(std::time::Duration::from_millis(5));
