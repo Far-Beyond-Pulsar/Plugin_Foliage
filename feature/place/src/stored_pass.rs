@@ -900,7 +900,7 @@ impl RenderPass for StoredCullPass {
     }
 
     fn diagnostics(&self) -> Option<String> {
-        let warnings = [stand_in_warning(self.stand_ins), clade_warning(self.clade_asked, self.rows_capped)];
+        let warnings = [stand_in_warning(self.stand_ins, self.drawn.clade_max_clusters), clade_warning(self.clade_asked, self.rows_capped)];
         let warnings: Vec<String> = warnings.into_iter().flatten().collect();
         (!warnings.is_empty()).then(|| warnings.join("\n"))
     }
@@ -1100,14 +1100,17 @@ struct StandIns {
     filled: u32,
 }
 
-/// The warning for a frame in which plants in view are drawn by nothing.
-fn stand_in_warning(plants: StandIns) -> Option<String> {
+/// The warning for a frame in which plants in view are drawn by nothing. `most` is Most Leaf-by-Leaf
+/// Detail as set (0: what the renderer has room for).
+fn stand_in_warning(plants: StandIns, most: u32) -> Option<String> {
     (plants.missing > 0).then(|| {
+        let most = if most == 0 { "0, as many as the renderer has room for".to_string() } else { most.to_string() };
         format!(
-            "WARNING: Plants in view are not drawn. {} plants are small enough for their stand-in, but it is not in video \
-             memory, and they have no leaf-by-leaf detail to be drawn from instead, or no room for it. They appear once their \
-             stand-ins are made or loaded. If they stay away, allow more stand-in memory or more leaf-by-leaf detail.",
-            plants.missing
+            "WARNING: Plants in view are missing. {} plants are small enough for their stand-in, but it is not in video \
+             memory, and {} more are drawn leaf by leaf meanwhile. They appear once their stand-ins are made or loaded. If \
+             they stay away, raise Stand-In Memory (Project Settings, Mesh Impostors, Memory) or Most Leaf-by-Leaf Detail \
+             (Project Settings, Foliage, Near Trees; now {most}).",
+            plants.missing, plants.filled
         )
     })
 }
@@ -1280,9 +1283,10 @@ mod tests {
 
     #[test]
     fn plants_nothing_draws_are_reported_and_filled_ones_are_not() {
-        assert_eq!(stand_in_warning(StandIns { missing: 0, filled: 40 }), None);
-        let warning = stand_in_warning(StandIns { missing: 12, filled: 40 }).expect("plants are missing");
-        assert!(warning.starts_with("WARNING: Plants in view are not drawn. 12 plants"));
+        assert_eq!(stand_in_warning(StandIns { missing: 0, filled: 40 }, 0), None);
+        let warning = stand_in_warning(StandIns { missing: 12, filled: 40 }, 5000).expect("plants are missing");
+        assert!(warning.starts_with("WARNING: Plants in view are missing. 12 plants"));
+        assert!(warning.contains("Near Trees; now 5000)"));
     }
 
     /// The budget buffer is laid out as the shader reads it, and what is cleared each frame ends at the cut.
