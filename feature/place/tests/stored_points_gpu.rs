@@ -10,7 +10,8 @@ use helio_foliage_api::{
 };
 use helio_mesh_api::{ImpostorMeanRow, ImpostorReadyRow, ImpostorThumbTexel, IMPOSTOR_MAX_SLOTS, IMPOSTOR_THUMB_TEXELS};
 use helio_pass_foliage_place::{
-    points_layout, points_pipelines, record_points, StoredPointsBuffers, StoredPointsInputs, StoredPointsUniforms,
+    points_layout, points_pipelines, record_points, StoredPointsBuffers, StoredPointsInputs, StoredPointsStages,
+    StoredPointsUniforms,
 };
 mod common;
 use common::{read, software_device, upload};
