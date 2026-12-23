@@ -110,7 +110,8 @@ fn run_full(
     // The build sorts a cell's plants by type: the list names them in that order.
     let counters = [plants.len() as u32, 0, 1, 1, plants.len() as u32, 1, plants.len() as u32, 0];
     let types = [
-        StoredTypeGpu { radius: 2.0, height: 6.0, asset_slot: u32::MAX, flags: 0 },
+        // Takes no decals.
+        StoredTypeGpu { radius: 2.0, height: 6.0, asset_slot: u32::MAX, flags: helio_mesh_api::INSTANCE_FLAG_NO_DECALS },
         StoredTypeGpu { radius: 1.0, height: 3.0, asset_slot: u32::MAX, flags: 0 },
     ];
     let key = |words: [u32; 4]| words.iter().rev().fold(0u128, |all, &word| all << 32 | u128::from(word));
@@ -210,7 +211,8 @@ fn far_plants_with_a_resident_atlas_become_instances_of_their_slot() {
         assert_eq!(out.visible[row], row as u32);
         // Listed far only: nothing else draws the plant, so the switch's dissolve band takes no pixel of it.
         let alone = helio_mesh_api::INSTANCE_FLAG_IMPOSTOR_ALONE;
-        assert_eq!(instance.flags, 65536 | 128 | 2 | alone, "impostor, ready, receives shadows, space 0");
+        let of_the_type = helio_mesh_api::INSTANCE_FLAG_NO_DECALS;
+        assert_eq!(instance.flags, 65536 | 128 | 2 | alone | of_the_type, "impostor, ready, receives shadows, space 0");
         assert_eq!(instance.object_row, row as u32);
         // The base at the plant's place; the bounds the cull's sphere: reach 3 m (half the
         // height), centred half the height up.

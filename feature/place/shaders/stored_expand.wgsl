@@ -266,7 +266,7 @@ fn instance_of(v: StoredVisible, row: u32, boost: f32) -> GpuInstanceData {
         0u,
         // A plant listed far only is drawn by nothing else, however wide it is (past the Clade budget, its
         // geometry not resident): the switch's dissolve band takes no pixel of it.
-        INSTANCE_FLAG_IMPOSTOR | INSTANCE_FLAG_IMPOSTOR_READY | INSTANCE_FLAG_RECEIVES_SHADOW
+        INSTANCE_FLAG_IMPOSTOR | INSTANCE_FLAG_IMPOSTOR_READY | INSTANCE_FLAG_RECEIVES_SHADOW | info.flags
             | select(0u, INSTANCE_FLAG_TINT_SEED, stored_variant(record) != 0u)
             | select(0u, INSTANCE_FLAG_IMPOSTOR_ALONE, ((v.kind_class >> 16u) & CLASS_NEAR) == 0u),
         row,

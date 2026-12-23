@@ -117,7 +117,7 @@ fn run_listed(
     let counters = upload(device, "counters", &[0u32, 0, 0, 0, 0, 0, 0, m]);
     let instances = upload(device, "instances", &layer.instances);
     let cells = upload(device, "cells", &layer.cells);
-    let types = upload(device, "types", &[StoredTypeGpu { radius: 2.0, height: 6.0, asset_slot: u32::MAX, flags: 0 }]);
+    let types = upload(device, "types", &[StoredTypeGpu { radius: 2.0, height: 6.0, asset_slot: u32::MAX, flags: helio_mesh_api::INSTANCE_FLAG_NO_DECALS }]);
     let type_handles = upload(device, "type handles", &[[0u32, 1]]);
     let type_atlas = upload(device, "type atlas", &[StoredTypeAtlas { key: ATLAS }]);
     let key = ATLAS.iter().rev().fold(0u128, |all, &word| all << 32 | u128::from(word));
@@ -196,6 +196,7 @@ fn points_own_the_pixels_their_rectangles_hold_with_their_texel_s_colour() {
     assert!((25..=130).contains(&owned.len()), "{} pixels owned", owned.len());
     for &i in &owned {
         let [r, g, b] = unpack_rgb9e5(out.pixels[i][0]);
+        assert_eq!(out.pixels[i][2] & 1, 1, "the plant's type takes no decals");
         // The texel's albedo, as an impostor of a plant with no tint seed.
         assert!((r / 0.2 - 1.0).abs() < 0.02 && (g / 0.4 - 1.0).abs() < 0.02 && (b / 0.1 - 1.0).abs() < 0.02, "{r} {g} {b}");
         assert!(out.depth[i] != 0, "an owned pixel has a depth");
@@ -339,6 +340,7 @@ fn a_point_takes_the_look_of_the_views_facing_the_eye() {
     let (top, bottom) = (owned[0] / WIDTH as usize, owned[owned.len() - 1] / WIDTH as usize);
     for &i in &owned {
         let [r, g, b] = unpack_rgb9e5(out.pixels[i][0]);
+        assert_eq!(out.pixels[i][2] & 1, 1, "the plant's type takes no decals");
         assert!(b < 0.05 && r.max(g) > 0.4 && r.min(g) < 0.01, "the eye's view: {r} {g} {b}");
         if i / WIDTH as usize == top {
             assert!(g > r, "the frame's top is the screen's");

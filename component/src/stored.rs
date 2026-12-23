@@ -35,7 +35,6 @@ pub struct StoredLayerKey(pub u128);
 /// object each.
 #[engine_class(
     category = "Rendering",
-    default,
     clone,
     debug,
     serialize,
@@ -60,6 +59,12 @@ pub struct FoliageVolume {
     #[serde(default)]
     pub virtual_geometry: bool,
 
+    /// Decals paint these plants. Off: a decal whose box reaches one leaves it as it is, at every
+    /// distance.
+    #[property]
+    #[serde(default = "enabled")]
+    pub receives_decals: bool,
+
     /// The file as the world resolves it: set from `file`, never saved.
     #[serde(skip)]
     pub asset: AssetId,
@@ -67,6 +72,11 @@ pub struct FoliageVolume {
     /// Which file the fields below hold; the id their GPU copy is interned under.
     #[serde(skip)]
     pub key: StoredLayerKey,
+
+    /// Which type tables the component holds: `key` with the volume's own choices in it, so two
+    /// volumes of one file that choose differently keep a table each and share the plants.
+    #[serde(skip)]
+    pub type_key: StoredLayerKey,
 
     /// The plants, packed in one 16-byte slot each, two for one that hangs, is stretched or
     /// mirrored (`helio_foliage_api::StoredInstance`): the cells say which.
@@ -80,7 +90,7 @@ pub struct FoliageVolume {
     pub cells: Arc<[StoredCell]>,
 
     /// The types' sizes for the cull, one `StoredTypeGpu` each.
-    #[gpu(buffer = "foliage_stored_types", mirror = Once, content_id = "key")]
+    #[gpu(buffer = "foliage_stored_types", mirror = Once, content_id = "type_key")]
     #[serde(skip)]
     pub type_params: Arc<[StoredTypeGpu]>,
 
@@ -93,7 +103,8 @@ pub struct FoliageVolume {
 
     /// Each type's geometry key for the meshes' host (`helio_mesh_api::owned_geometry_key` of its mesh
     /// and materials), one `StoredTypeGeometry` each.
-    #[gpu(buffer = "foliage_stored_type_geometry", mirror = Once, content_id = "key")]
+    // Read at the type table's place in its pool, so interned under the same key.
+    #[gpu(buffer = "foliage_stored_type_geometry", mirror = Once, content_id = "type_key")]
     #[serde(skip)]
     pub type_geometry: Arc<[StoredTypeGeometry]>,
 
@@ -116,6 +127,30 @@ pub struct FoliageVolume {
 
 fn enabled() -> bool {
     true
+}
+
+impl Default for FoliageVolume {
+    /// A volume with no file, switched off.
+    fn default() -> Self {
+        Self {
+            file: String::new(),
+            enabled: false,
+            virtual_geometry: false,
+            receives_decals: true,
+            asset: AssetId::ZERO,
+            key: StoredLayerKey::default(),
+            type_key: StoredLayerKey::default(),
+            instances: Arc::from([]),
+            cells: Arc::from([]),
+            type_params: Arc::from([]),
+            layer_flags: Vec::new(),
+            type_geometry: Arc::from([]),
+            types: Arc::default(),
+            kind_counts: Arc::from([]),
+            cell_edge: 0.0,
+            pick: Default::default(),
+        }
+    }
 }
 
 #[world_component(decode = decode, property_written = property_written)]
@@ -183,6 +218,11 @@ fn property_written(component: &mut FoliageVolume, property: Option<&str>) {
         None | Some("file") | Some("enabled") | Some("virtual_geometry")
     ) {
         attach(component);
+    }
+    // Without a renderer there are no tables to lay out.
+    #[cfg(feature = "gpu")]
+    if property == Some("receives_decals") {
+        component.lay_out_types();
     }
 }
 

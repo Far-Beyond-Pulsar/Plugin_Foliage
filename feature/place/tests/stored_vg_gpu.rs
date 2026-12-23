@@ -222,7 +222,8 @@ impl<'a> Rig<'a> {
         ];
         let counters = [listed.len() as u32, 0, 1, 1, 4, 3, 2, 0];
         let types = [
-            StoredTypeGpu { radius: 2.0, height: 6.0, asset_slot: u32::MAX, flags: 0 },
+            // Takes no decals.
+            StoredTypeGpu { radius: 2.0, height: 6.0, asset_slot: u32::MAX, flags: helio_mesh_api::INSTANCE_FLAG_NO_DECALS },
             StoredTypeGpu { radius: 1.0, height: 3.0, asset_slot: u32::MAX, flags: 0 },
         ];
         let key = |mesh: &str| owned_geometry_key(mesh, "");
@@ -411,6 +412,7 @@ fn near_plants_with_a_resident_asset_become_instances_with_a_row_a_section() {
         assert_eq!(a.transform, a.prev_transform);
         assert_eq!(a.transform, b.transform);
         assert_eq!(sky_of(a), [0.0; 4], "an ordinary type is open");
+        assert!([a, b].iter().all(|row| row.flags & helio_mesh_api::INSTANCE_FLAG_NO_DECALS != 0), "as its type says");
         assert_eq!([seed_of(a), seed_of(b)], [if in_band_at(a) { 0 } else { a.transform[3][0].round() as u32 }; 2]);
         for column in 0..3 {
             assert!((a.normal_mat[column][column] - 1.0).abs() < 1e-3);
@@ -538,6 +540,7 @@ fn a_composed_type_writes_an_instance_a_placement_with_its_part_and_rank_words()
             assert_eq!(row.index_count, rank_base);
             assert_eq!(row.material_slot, [7, 8][s]);
             assert_eq!(row.section_index, s as u32);
+            assert_ne!(row.flags & helio_mesh_api::INSTANCE_FLAG_NO_DECALS, 0, "as its type says");
             assert_eq!(seed_of(row), if in_band { 0 } else { 10 }, "the plant's seed is on every row of it");
         }
         seen.push((placement, in_band));

@@ -63,5 +63,7 @@ fn fs_points(@builtin(position) pos: vec4<f32>) -> GBufferDepthOutput {
     surface = surface_as_crown(surface);
     // The texel's normal shortened to its view's mean spread: Lambert on it is the crown's mean diffuse.
     surface = surface_with_crown_spread(surface, look.z);
+    // The plant takes no decals: the last bit of its normal's word (`cs_pack`).
+    surface.flags |= select(0u, SURFACE_FLAG_NO_DECALS, (packed.z & 1u) != 0u);
     return gbuffer_depth_output(surface, GBUFFER_TAG_PLAIN, motion, depth);
 }

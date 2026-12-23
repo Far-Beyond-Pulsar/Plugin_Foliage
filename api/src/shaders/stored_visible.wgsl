@@ -8,6 +8,7 @@ struct StoredType {
     radius: f32,
     height: f32,
     asset_slot: u32,
+    // `helio_mesh_api::INSTANCE_FLAG_*` bits every row drawn for a plant of the type carries.
     flags: u32,
 }
 

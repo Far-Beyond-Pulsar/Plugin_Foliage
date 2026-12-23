@@ -100,6 +100,8 @@ pub struct StoredTypeGpu {
     pub height: f32,
     /// Reserved for the drawers (the virtual-geometry asset slot, resolved on the CPU).
     pub asset_slot: u32,
+    /// `helio_mesh_api::INSTANCE_FLAG_*` bits every row drawn for a plant of the type carries
+    /// (`INSTANCE_FLAG_NO_DECALS` of a volume that takes none).
     pub flags: u32,
 }
 

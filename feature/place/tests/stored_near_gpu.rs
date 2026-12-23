@@ -126,7 +126,8 @@ fn run_listed(
 ) -> Outcome {
     let types = [
         StoredTypeGpu { radius: 2.0, height: 6.0, asset_slot: u32::MAX, flags: 0 },
-        StoredTypeGpu { radius: 1.0, height: 3.0, asset_slot: u32::MAX, flags: 0 },
+        // Takes no decals.
+        StoredTypeGpu { radius: 1.0, height: 3.0, asset_slot: u32::MAX, flags: helio_mesh_api::INSTANCE_FLAG_NO_DECALS },
     ];
     let key = |mesh: &str| owned_geometry_key(mesh, "");
     let type_geometry = [StoredTypeGeometry::new(key("a.mesh")), StoredTypeGeometry::new(key("b.mesh"))];
@@ -258,6 +259,8 @@ fn a_row_keeps_the_impostors_sphere_and_gives_pixels_up_only_where_the_atlas_is_
     assert!((row(3).bounds[1] - 1.5).abs() < 1e-3 && (row(3).bounds[3] - 1.5).abs() < 1e-3, "{:?}", row(3).bounds);
     assert_ne!(row(1).flags & INSTANCE_FLAG_IMPOSTOR_READY, 0, "type 0 has its atlas: the impostor draws the other pixels");
     assert_eq!(row(3).flags & INSTANCE_FLAG_IMPOSTOR_READY, 0, "type 1 has none: the geometry keeps every pixel");
+    let no_decals = helio_mesh_api::INSTANCE_FLAG_NO_DECALS;
+    assert_eq!([1, 3].map(|draw| row(draw).flags & no_decals), [0, no_decals], "each row says what its type does");
 }
 
 #[test]

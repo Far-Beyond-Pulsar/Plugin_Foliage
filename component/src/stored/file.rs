@@ -79,14 +79,35 @@ pub fn bind(component: &mut FoliageVolume, view: &AssetView) {
         component.key = StoredLayerKey::default();
         component.instances = Arc::from([]);
         component.cells = Arc::from([]);
-        component.type_params = Arc::from([]);
-        component.type_geometry = Arc::from([]);
         component.types = Arc::default();
+        component.lay_out_types();
         component.kind_counts = Arc::from([]);
         component.pick = Arc::default();
         return;
     };
     take(component, &layer);
+}
+
+impl FoliageVolume {
+    /// Lays out the types' GPU tables from `types`, `key` and what the volume chose for its plants.
+    pub(crate) fn lay_out_types(&mut self) {
+        let flags = if self.receives_decals { 0 } else { helio_mesh_api::INSTANCE_FLAG_NO_DECALS };
+        self.type_params = self
+            .types
+            .iter()
+            .map(|t| StoredTypeGpu { radius: t.radius, height: t.height, asset_slot: u32::MAX, flags })
+            .collect();
+        self.type_geometry = self
+            .types
+            .iter()
+            .map(|t| StoredTypeGeometry::new(helio_mesh_api::owned_geometry_key(&t.mesh, &t.materials)))
+            .collect();
+        self.type_key = StoredLayerKey(if self.key == StoredLayerKey::default() {
+            0
+        } else {
+            self.key.0 ^ u128::from(flags)
+        });
+    }
 }
 
 /// Hands `layer` to the component. Runs on the frame thread during a level
@@ -98,21 +119,7 @@ fn take(component: &mut FoliageVolume, layer: &LoadedFoliage) {
     component.cells = Arc::clone(&layer.cells);
     component.types = Arc::clone(&layer.types);
     component.kind_counts = Arc::clone(&layer.kind_counts);
-    component.type_params = layer
-        .types
-        .iter()
-        .map(|t| StoredTypeGpu {
-            radius: t.radius,
-            height: t.height,
-            asset_slot: u32::MAX,
-            flags: 0,
-        })
-        .collect();
-    component.type_geometry = layer
-        .types
-        .iter()
-        .map(|t| StoredTypeGeometry::new(helio_mesh_api::owned_geometry_key(&t.mesh, &t.materials)))
-        .collect();
+    component.lay_out_types();
     component.cell_edge = layer.cell_edge;
     component.pick = Arc::default();
 }
@@ -249,6 +256,35 @@ mod tests {
             assert!(Arc::ptr_eq(&bound.kind_counts, &loaded.kind_counts));
             assert_eq!(bound.key, StoredLayerKey(7));
         }
+    }
+
+    /// A volume that takes no decals says so in every type's row flags, under a table of its own;
+    /// the plants stay the file's.
+    #[test]
+    fn a_volume_that_takes_no_decals_has_its_own_type_table() {
+        let loaded = LoadedFoliage {
+            cell_edge: 128.0,
+            types: typed(false).types,
+            cells: Arc::from([]),
+            instances: Arc::from([]),
+            kind_counts: Arc::from([0]),
+            key: 7,
+        };
+        let mut takes = decode(&serde_json::json!({ "file": "a.foliage" })).unwrap();
+        let mut refuses =
+            decode(&serde_json::json!({ "file": "a.foliage", "receives_decals": false })).unwrap();
+        take(&mut takes, &loaded);
+        take(&mut refuses, &loaded);
+        let no_decals = helio_mesh_api::INSTANCE_FLAG_NO_DECALS;
+        assert_eq!((takes.type_params[0].flags, takes.type_key), (0, takes.key));
+        assert_eq!(refuses.type_params[0].flags, no_decals);
+        assert_eq!(refuses.key, takes.key);
+        assert_ne!(refuses.type_key, takes.type_key);
+
+        refuses.receives_decals = true;
+        property_written(&mut refuses, Some("receives_decals"));
+        assert_eq!(refuses.type_params, takes.type_params);
+        assert_eq!(refuses.type_key, takes.type_key);
     }
 
     #[test]

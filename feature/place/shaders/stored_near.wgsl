@@ -280,7 +280,7 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
     let sphere = stored_sphere(still.model[3].xyz, still.up, still.scale, info.radius, info.height);
     // The plant's tint seed (its record's variant, 0 none), as its impostor and far point take it.
     let seed = stored_variant(record);
-    var flags = INSTANCE_FLAG_RECEIVES_SHADOW | select(0u, INSTANCE_FLAG_TINT_SEED, seed != 0u);
+    var flags = INSTANCE_FLAG_RECEIVES_SHADOW | info.flags | select(0u, INSTANCE_FLAG_TINT_SEED, seed != 0u);
     if atlas_resident(v.layer, kind) {
         flags = flags | INSTANCE_FLAG_IMPOSTOR_READY;
     }

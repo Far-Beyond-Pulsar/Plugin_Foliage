@@ -5,6 +5,7 @@
 //!use mesh_impostor_ready
 //!use mesh_impostor_mean
 //!use mesh_impostor_view_mapping
+//!use mesh_draw_rows
 
 // Far points: stored plants too small to march (the cull listed them from the end of the visible
 // list, `C_POINTS` of them) drawn without a row, a box or an atlas read: an impostor of 16 x 16 texels a view
@@ -138,6 +139,8 @@ struct PointView {
     seed: u32,
     // The record's tint seed (`impostor_tree_tint`; 0: none).
     tint: u32,
+    // The type's row flags (`StoredType::flags`).
+    flags: u32,
 }
 
 fn clip_to_px(c: vec4<f32>) -> vec2<f32> {
@@ -216,6 +219,7 @@ fn point_view(index: u32) -> PointView {
     v.blend = impostor_view_blend(whole.z & 0xffffu, v.grid, -dir);
     v.seed = listed.instance;
     v.tint = stored_variant(record);
+    v.flags = info.flags;
     v.ok = true;
     return v;
 }
@@ -357,7 +361,8 @@ fn cs_pack(@builtin(global_invocation_id) id: vec3<u32>) {
     pixels[i] = vec4<u32>(
         pack_rgb9e5(impostor_tree_tint(v.tint, look * look)),
         pack2x16snorm(n.xz),
-        bitcast<u32>(n.y),
+        // Its last bit, far under what a normal needs, says that the plant takes no decals.
+        (bitcast<u32>(n.y) & ~1u) | select(0u, 1u, (v.flags & INSTANCE_FLAG_NO_DECALS) != 0u),
         // Roughness, occlusion, spread and transmission (no metallic: leaves, as the reference's shading).
         pack4x8unorm(vec4<f32>(clamp(s.y, 0.045, 1.0), shape.z, s.x, s.w / IMPOSTOR_TRANSMISSION_SCALE)),
     );

@@ -336,6 +336,7 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
     let n2 = normals[2];
     for (var s = 0u; s < sections; s++) {
         var object = object_row_tinted(section_rows[section_first + s], stored_variant(record));
+        object.flags |= info.flags;
         object.transform = columns_of(model);
         // A plant's only motion of its own is its lean.
         object.prev_transform = columns_of(previous_model);
@@ -507,6 +508,7 @@ fn cs_compose(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invoca
                 let n3 = transpose(inverse3(m3));
                 for (var s = 0u; s < sections; s++) {
                     var object = object_row_tinted(section_rows[placement.section_first + s], stored_variant(record));
+                    object.flags |= info.flags;
                     object.transform = columns_of(model);
                     object.prev_transform = columns_of(previous_plant * place);
                     object.normal_mat = array<array<f32, 4>, 3>(
