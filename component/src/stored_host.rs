@@ -755,8 +755,8 @@ mod tests {
             on.layer_flags = vec![LAYER_VIRTUAL_GEOMETRY];
             on
         };
-        let unbound = StoredFoliageComponent { virtual_geometry: true, ..Default::default() };
-        let flags = |world: &World| world.get::<StoredFoliageComponent>(a).unwrap().layer_flags.clone();
+        let unbound = FoliageVolume { virtual_geometry: true, ..Default::default() };
+        let flags = |world: &World| world.get::<FoliageVolume>(a).unwrap().layer_flags.clone();
         world.insert(a, layer(41, &meshes));
         let mut wants = Wants::default();
         wants.apply(&mut world);

@@ -159,7 +159,7 @@ pub(crate) struct LoadedFoliage {
     pub(crate) types: Arc<Vec<StoredType>>,
     pub(crate) cells: Arc<[StoredCell]>,
     pub(crate) instances: Arc<[StoredInstance]>,
-    /// Plants of each type ([`StoredFoliageComponent::kind_counts`]).
+    /// Plants of each type ([`FoliageVolume::kind_counts`]).
     pub(crate) kind_counts: Arc<[u32]>,
     /// The content id the GPU copy is interned under.
     pub(crate) key: u128,
