@@ -99,6 +99,10 @@ pub struct StoredFoliageComponent {
     #[serde(skip)]
     pub types: Arc<Vec<StoredType>>,
 
+    /// How many plants there are of each type, in the types' order: counted by the loader.
+    #[serde(skip)]
+    pub kind_counts: Arc<[u32]>,
+
     /// Edge of a cell in metres.
     #[serde(skip)]
     pub cell_edge: f32,

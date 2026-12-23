@@ -42,7 +42,7 @@ use crate::stored_expand::{
     expand_layout, expand_pipelines, next_rows, record_expand, StoredExpandBuffers, StoredExpandInputs,
     StoredExpandStages, DEFAULT_INSTANCE_CAPACITY,
 };
-use crate::stored_pass::CELL_CAPACITY;
+use crate::stored_pass::{pools_signature, CELL_CAPACITY};
 
 const WORKGROUP: u32 = 64;
 /// Bytes between two jobs' parameters (the dynamic offset alignment's ceiling).
@@ -179,9 +179,10 @@ pub struct StoredShadowPools {
     pub types: wgpu::Buffer,
     pub type_handles: wgpu::Buffer,
     pub layer_rows: wgpu::Buffer,
-    /// The list's content: it is rewritten in the same buffer when the shown layers change, and the
-    /// cached shadows must be built again then.
-    pub layer_rows_generation: u64,
+    /// What the buffers above and below hold ([`pools_signature`] of [`Self::NAMES`]). Plants,
+    /// cells, types, handles, the layer list and the atlas tables are all rewritten in place, so
+    /// the same buffers can hold other plants, and cached shadows must be built again then.
+    pub content_signature: u64,
     pub type_atlas: wgpu::Buffer,
     pub ready: wgpu::Buffer,
 }
@@ -199,7 +200,7 @@ impl StoredShadowPools {
             types: pool(STORED_TYPES_BUFFER)?,
             type_handles: pool(STORED_TYPES_HANDLES)?,
             layer_rows: pool(STORED_LAYER_ROWS.name())?,
-            layer_rows_generation: buffers.get(helio_core::BufferKey::of(STORED_LAYER_ROWS.name()))?.content_generation,
+            content_signature: pools_signature(buffers, &Self::NAMES),
             type_atlas: pool(STORED_TYPE_ATLAS.name())?,
             ready: pool(IMPOSTOR_READY.name())?,
         })

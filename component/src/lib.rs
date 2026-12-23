@@ -31,6 +31,8 @@ pub mod canopy;
 pub mod foliage;
 #[cfg(feature = "gpu")]
 mod settings_findings;
+#[cfg(feature = "gpu")]
+mod small_vg_findings;
 pub mod stored;
 #[cfg(feature = "gpu")]
 pub mod stored_host;
