@@ -6,7 +6,7 @@ use foliage_plugin as _;
 
 use engine_backend::scene::{Parent, SceneWorldExt, SpawnObject, Transform, TransformValue, Visibility};
 use engine_backend::subsystems::render::helio_renderer::SceneInteraction;
-use foliage_component::StoredFoliageComponent;
+use foliage_component::FoliageVolume;
 use glam::{DVec3, Vec3};
 use helio_foliage_api::{PlacedInstance, StoredFoliage, StoredType};
 use pulsar_scenedb::{Entity, World};
@@ -28,13 +28,13 @@ fn layer() -> StoredFoliage {
     StoredFoliage::build(128.0, types, placed)
 }
 
-/// The layer's object at `position`, carrying a loaded `StoredFoliageComponent`.
+/// The layer's object at `position`, carrying a loaded `FoliageVolume`.
 fn spawn_layer(world: &mut World, id: &str, position: [f64; 3]) -> Entity {
     let owner = world
         .spawn_object(SpawnObject::new(id).with_id(id).with_transform(TransformValue { position, ..Default::default() }))
         .unwrap();
     let file = layer();
-    let component = StoredFoliageComponent {
+    let component = FoliageVolume {
         enabled: true,
         cells: Arc::from(file.cells.as_slice()),
         instances: Arc::from(file.instances.as_slice()),
@@ -68,7 +68,7 @@ fn a_stored_layer_without_cells_is_not_picked() {
     let owner = world
         .spawn_object(SpawnObject::new("empty").with_id("empty").with_transform(Transform::default()))
         .unwrap();
-    pulsar_world_registry::attach_value(&mut world, owner, StoredFoliageComponent { enabled: true, ..Default::default() }).unwrap();
+    pulsar_world_registry::attach_value(&mut world, owner, FoliageVolume { enabled: true, ..Default::default() }).unwrap();
     assert_eq!(SceneInteraction::default().pick(&world, DVec3::ZERO, -Vec3::Z), None);
 }
 

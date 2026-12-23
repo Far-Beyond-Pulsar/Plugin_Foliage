@@ -4,6 +4,8 @@
 //! - The components: [`FoliageComponent`] (a foliage type grown over its
 //!   layer) and [`WindComponent`] (the level's global wind, at most one a
 //!   level).
+//! - [`FoliageVolume`]: plants stored one by one in a file. A level may hold
+//!   any number of them.
 //! - Their rows ([`FoliageSourceRow`], [`GlobalWindSourceRow`]): the foliage
 //!   type, layer and wind rows SceneDB derives from the authored values; the
 //!   plugin's row join places them (`helio_pass_foliage_place::scene_rows`).
@@ -33,7 +35,7 @@ pub mod stored_pick;
 pub mod wind;
 
 pub use foliage::*;
-pub use stored::{StoredFoliageComponent, StoredLayerKey, STORED_FOLIAGE_ASSET_KIND, STORED_FOLIAGE_CLASS_NAME};
+pub use stored::{FoliageVolume, StoredLayerKey, STORED_FOLIAGE_ASSET_KIND, FOLIAGE_VOLUME_CLASS_NAME};
 pub use stored_instances::STORED_SUB_OBJECTS;
 pub use stored_pick::{StoredPickGrid, stored_hit, stored_local_bounds, stored_pick_shape};
 pub use wind::*;
@@ -180,7 +182,7 @@ derived_row!(
 pub fn register_columns(store: &mut SceneGpuStore, device: &std::sync::Arc<wgpu::Device>) {
     FoliageSourceRow::register_gpu_columns_growable(store, 8, device);
     // A stored layer's packed plants and cells, uploaded once per file (content-interned).
-    crate::stored::StoredFoliageComponent::register_gpu_columns_growable(store, 8, device);
+    crate::stored::FoliageVolume::register_gpu_columns_growable(store, 8, device);
     GlobalWindSourceRow::register_gpu_columns_growable(store, 2, device);
 }
 

@@ -4,7 +4,7 @@
 //!
 //! Each non-empty category (trees, shrubs, ground cover by default, see
 //! `foliage_component::stored_level::PlantRules`) is written to `<prefix>_<category>.foliage` and
-//! gets one `StoredFoliageComponent` object in the output level, naming its file relative to the
+//! gets one `FoliageVolume` object in the output level, naming its file relative to the
 //! output project (the folder above the output level's folder), so the level is self-contained.
 //! A rules file is JSON of the `PlantRules` shape; missing fields keep their defaults.
 //! Plant sizes come from the glTF beside each mesh (`<mesh>.gltf`, else `<folder>.gltf`), when there
