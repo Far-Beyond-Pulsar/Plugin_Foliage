@@ -315,6 +315,7 @@ impl Feature for FoliageFeature {
                         .with_sway(sway)
                         .with_live(stored_live(build))
                         .with_row_budget(build.env.shared(helio_pass_foliage_place::CladeRowBudget::default).clone())
+                        .with_stats(build.env.stats)
                         // The run is built after this node: it answers through the offers what its bins hold.
                         .with_vg_run(
                             build.env.shared(StoredVgGate::default).0.clone(),

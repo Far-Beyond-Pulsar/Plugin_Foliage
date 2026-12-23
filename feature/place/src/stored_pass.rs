@@ -32,9 +32,9 @@ use helio_foliage_api::{
     StoredCounters, StoredVisible, MAX_LAYERS, STORED_CELLS_BUFFER, STORED_CELLS_HANDLES, STORED_COUNTERS,
     STORED_INSTANCES_BUFFER, STORED_INSTANCES_HANDLES, STORED_LAYER_FLAGS, STORED_LAYER_FLAG_HANDLES, STORED_LAYER_ROWS,
     STORED_NEAR_LIST, STORED_NEAR_LIST_BYTES, STORED_NEAR_LIST_HEADER_WORDS, STORED_TYPES_BUFFER, STORED_TYPES_HANDLES,
-    STORED_TYPE_GEOMETRY_BUFFER, STORED_VISIBLE, VISIBLE_CAPACITY,
+    STORED_TYPE_ATLAS, STORED_TYPE_GEOMETRY_BUFFER, STORED_VISIBLE, VISIBLE_CAPACITY,
 };
-use helio_mesh_api::{ImpostorSwitch, VgRunOffers};
+use helio_mesh_api::{ImpostorSwitch, VgRunOffers, IMPOSTOR_MAX_SLOTS, IMPOSTOR_READY};
 use wgpu::util::DeviceExt;
 
 use crate::clade_budget::{
@@ -47,7 +47,7 @@ use crate::stored_live::{StoredLive, StoredLiveValues};
 pub const CELL_CAPACITY: u32 = 65536;
 
 /// The snippets `stored_cull.wgsl` is compiled with.
-pub const STORED_CULL_SNIPPETS: [helio_core::shader::ShaderSnippet; 11] = [
+pub const STORED_CULL_SNIPPETS: [helio_core::shader::ShaderSnippet; 12] = [
     helio_foliage_api::STORED_LAYERS_SNIPPET,
     helio_mesh_api::MESH_INSTANCE_RECORD_SNIPPET,
     helio_foliage_api::STORED_SNIPPET,
@@ -59,13 +59,14 @@ pub const STORED_CULL_SNIPPETS: [helio_core::shader::ShaderSnippet; 11] = [
     helio_foliage_api::STORED_GEOMETRY_SNIPPET,
     helio_mesh_api::OWNED_COMPOSED_SNIPPET,
     CLADE_FORM_SNIPPET,
+    helio_foliage_api::STORED_ATLAS_SNIPPET,
 ];
 
 /// The half width of the band over which plants change hands between the points and the impostors, as a
 /// fraction of the handover size (the reference's +-25%).
 pub const POINT_BAND: f32 = 0.25;
 
-/// Mirrors `StoredCullUniforms` (96 bytes).
+/// Mirrors `StoredCullUniforms` (112 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct StoredCullUniforms {
@@ -94,9 +95,13 @@ pub struct StoredCullUniforms {
     /// xyz: the point the Clades' distances are measured from ([`held_eye`]), frame space, w: the error in
     /// pixels under which a Clade may draw as its proxy ([`crate::PROXY_MAX_ERROR_PIXELS`]).
     pub clade_eye: [f32; 4],
+    /// The atlas slots the impostors draw from, while plants whose type has no resident atlas are drawn as
+    /// their Clade at any size (`foliage.fill_missing_stand_ins`); 0: they are listed far and draw nothing.
+    pub stand_in_slots: u32,
+    pub _pad: [u32; 3],
 }
 
-const _: () = assert!(std::mem::size_of::<StoredCullUniforms>() == 96);
+const _: () = assert!(std::mem::size_of::<StoredCullUniforms>() == 112);
 
 /// Moves each time the cull writes its list: what reads the list and keeps its own result
 /// ([`crate::StoredExpandPass`]) redoes it then. Clones share it.
@@ -242,6 +247,8 @@ pub fn cull_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             storage_entry(22, false),
             storage_entry(23, false),
             storage_entry(24, false),
+            storage_entry(25, true),
+            storage_entry(26, true),
         ],
     })
 }
@@ -400,6 +407,8 @@ impl StoredCullBuffers {
                 entry(22, &self.work),
                 entry(23, &self.late_cells),
                 entry(24, &self.late_plants),
+                entry(25, pools[13]),
+                entry(26, pools[14]),
             ],
         })
     }
@@ -424,7 +433,7 @@ fn stage(
 
 impl StoredCullStages {
     /// Words of the stages' work buffer (`work` of the shader).
-    pub const WORK_WORDS: u32 = 20;
+    pub const WORK_WORDS: u32 = 24;
     /// Word of the cell stage's dispatch (x, y, z).
     pub const W_CELLS_DISPATCH: u32 = 0;
     /// Word counting the cells the last frame's depth hid.
@@ -446,6 +455,10 @@ impl StoredCullStages {
     pub const W_NEAR_ASKED: u32 = 15;
     /// Word of the dispatch of the stage that settles the Clades listed near.
     pub const W_SETTLE_DISPATCH: u32 = 16;
+    /// Word counting the plants in view that nothing draws (no resident atlas, no Clade in the budget), and
+    /// word counting those drawn as their Clade past the switch size for want of an atlas.
+    pub const W_MISSING: u32 = 19;
+    pub const W_FILLED: u32 = 20;
 
     /// Cells the second half holds: every cell a frame can list.
     pub const LATE_CELL_CAPACITY: u32 = CELL_CAPACITY;
@@ -455,7 +468,7 @@ impl StoredCullStages {
 
     /// The pools the stages read, in the order [`StoredCullBuffers::bind_group`] takes them (the
     /// cameras first, which are not a pool).
-    pub const POOLS: [&'static str; 13] = [
+    pub const POOLS: [&'static str; 15] = [
         "cameras",
         STORED_INSTANCES_BUFFER,
         STORED_INSTANCES_HANDLES,
@@ -469,6 +482,8 @@ impl StoredCullStages {
         helio_mesh_api::OWNED_GEOMETRY.name(),
         STORED_LAYER_ROWS.name(),
         helio_mesh_api::OWNED_COMPOSED.name(),
+        STORED_TYPE_ATLAS.name(),
+        IMPOSTOR_READY.name(),
     ];
 
     /// The buffers of a cull over a visible list of `visible_entries` entries (at most
@@ -641,6 +656,9 @@ pub struct StoredCullPass {
     rows_capped: bool,
     /// The clusters the Clades asked for and those kept, as last read back.
     clade_asked: (u32, u32),
+    /// The plants without a resident atlas, read back with them.
+    stand_ins: StandIns,
+    stats: Option<(helio_core::FrameStats, [helio_core::stats::StatSlot; 2])>,
     clade_readback: Option<(helio_core::gpu_cache::PooledBuffer, Arc<AtomicBool>, bool)>,
     clade_readbacks: helio_core::gpu_cache::ReadbackPool,
     pub layer_count: u32,
@@ -709,6 +727,13 @@ impl StoredCullPass {
         self
     }
 
+    /// Reports the plants drawn as Clades for want of an atlas and those nothing draws.
+    pub fn with_stats(mut self, stats: &helio_core::FrameStats) -> Self {
+        use helio_foliage_api::stats::{STORED_FILLED, STORED_MISSING};
+        self.stats = Some((stats.clone(), [stats.slot(STORED_FILLED), stats.slot(STORED_MISSING)]));
+        self
+    }
+
     /// The budget shared with the expansion ([`crate::StoredVgPass::with_row_budget`]).
     pub fn with_row_budget(mut self, rows: CladeRowBudget) -> Self {
         self.rows = rows;
@@ -727,17 +752,19 @@ impl StoredCullPass {
             return;
         }
         let words = {
-            let view = buffer.slice(..8).get_mapped_range();
+            let view = buffer.slice(..16).get_mapped_range();
             view.map(|bytes| {
                 let word = |i: usize| u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
-                (word(0), word(4))
+                [word(0), word(4), word(8), word(12)]
             })
             .unwrap_or_default()
         };
         buffer.unmap();
         self.clade_readback = None;
-        self.clade_asked = words;
-        self.rows.set_kept(words.1);
+        let [asked, kept, missing, filled] = words;
+        self.clade_asked = (asked, kept);
+        self.stand_ins = StandIns { missing, filled };
+        self.rows.set_kept(kept);
     }
 
     /// The second half, and with it the depth cull (`foliage.stored_cull_occlusion`): from here on the
@@ -808,6 +835,8 @@ impl StoredCullPass {
             rows: CladeRowBudget::default(),
             rows_capped: false,
             clade_asked: (0, 0),
+            stand_ins: StandIns::default(),
+            stats: None,
             clade_readback: None,
             clade_readbacks: helio_core::gpu_cache::ReadbackPool::new("Stored Foliage Clade Readback"),
             layer_count: 0,
@@ -836,6 +865,8 @@ impl RenderPass for StoredCullPass {
             STORED_LAYER_ROWS.name(),
             helio_mesh_api::OWNED_GEOMETRY.name(),
             helio_mesh_api::OWNED_COMPOSED.name(),
+            STORED_TYPE_ATLAS.name(),
+            IMPOSTOR_READY.name(),
         ];
         LIST
     }
@@ -869,7 +900,9 @@ impl RenderPass for StoredCullPass {
     }
 
     fn diagnostics(&self) -> Option<String> {
-        clade_warning(self.clade_asked, self.rows_capped)
+        let warnings = [stand_in_warning(self.stand_ins), clade_warning(self.clade_asked, self.rows_capped)];
+        let warnings: Vec<String> = warnings.into_iter().flatten().collect();
+        (!warnings.is_empty()).then(|| warnings.join("\n"))
     }
 
     /// A live setting changed since the last frame was made: a host that draws on demand draws another.
@@ -884,6 +917,10 @@ impl RenderPass for StoredCullPass {
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
         self.follow_clades();
+        if let Some((stats, [filled, missing])) = self.stats.as_ref() {
+            stats.add(*filled, u64::from(self.stand_ins.filled));
+            stats.add(*missing, u64::from(self.stand_ins.missing));
+        }
         let live = self.live.get();
         self.drawn = live;
         // Nothing waits for the second half until this frame's first half has run.
@@ -952,6 +989,8 @@ impl RenderPass for StoredCullPass {
                 let at = (clade_eye - ctx.world_origin).as_vec3();
                 [at.x, at.y, at.z, crate::stored_vg::PROXY_MAX_ERROR_PIXELS]
             },
+            stand_in_slots: if live.fill_missing_stand_ins { IMPOSTOR_MAX_SLOTS } else { 0 },
+            _pad: [0; 3],
         };
         self.frame_key = self.reuse.then(|| ListKey {
             camera_generation: ctx.camera_generation,
@@ -1033,12 +1072,13 @@ impl RenderPass for StoredCullPass {
         // The gate is open while some layer draws with virtual geometry: without one there is no Clade.
         let clades = self.vg_gate.as_ref().is_some_and(helio_mesh_api::VgRunGate::is_open);
         self.parts.stages.record(&mut encoder, group, &self.buffers, clades);
-        if !clades {
-            self.clade_asked = (0, 0);
-        } else if self.clade_readback.is_none() {
+        // Without a Clade the budget's words are the zeros they were cleared to.
+        if self.clade_readback.is_none() {
             const _: () = assert!(CLADE_KEPT == CLADE_ASKED + 1);
-            let buffer = self.clade_readbacks.get(ctx.device, 8);
+            const _: () = assert!(StoredCullStages::W_FILLED == StoredCullStages::W_MISSING + 1);
+            let buffer = self.clade_readbacks.get(ctx.device, 16);
             encoder.copy_buffer_to_buffer(&self.buffers.clade, u64::from(CLADE_ASKED) * 4, &buffer, 0, 8);
+            encoder.copy_buffer_to_buffer(&self.buffers.work, u64::from(StoredCullStages::W_MISSING) * 4, &buffer, 8, 8);
             self.clade_readback = Some((buffer, Arc::new(AtomicBool::new(false)), false));
         }
         // What was set aside waits for the second half, with what this half culled with.
@@ -1049,6 +1089,27 @@ impl RenderPass for StoredCullPass {
         }
         Ok(())
     }
+}
+
+/// The plants past the switch size whose type has no resident atlas, as last read back.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct StandIns {
+    /// Nothing draws them.
+    missing: u32,
+    /// Drawn as their Clade instead.
+    filled: u32,
+}
+
+/// The warning for a frame in which plants in view are drawn by nothing.
+fn stand_in_warning(plants: StandIns) -> Option<String> {
+    (plants.missing > 0).then(|| {
+        format!(
+            "WARNING: Plants in view are not drawn. {} plants are small enough for their stand-in, but it is not in video \
+             memory, and they have no leaf-by-leaf detail to be drawn from instead, or no room for it. They appear once their \
+             stand-ins are made or loaded. If they stay away, allow more stand-in memory or more leaf-by-leaf detail.",
+            plants.missing
+        )
+    })
 }
 
 /// The warning for a frame whose Clades asked for `asked.0` clusters and kept `asked.1`: the plants past
@@ -1176,12 +1237,14 @@ mod tests {
             ("W_RECOVERED_PLANTS", StoredCullStages::W_RECOVERED_PLANTS),
             ("W_NEAR_ASKED", StoredCullStages::W_NEAR_ASKED),
             ("W_SETTLE_DISPATCH", StoredCullStages::W_SETTLE_DISPATCH),
+            ("W_MISSING", StoredCullStages::W_MISSING),
+            ("W_FILLED", StoredCullStages::W_FILLED),
         ] {
             assert_eq!(shader_constant(name), word, "{name}");
             assert!(word < StoredCullStages::WORK_WORDS, "{name}");
         }
-        assert!(include_str!("../shaders/stored_cull.wgsl").contains("work: array<atomic<u32>, 20>"));
-        assert_eq!(StoredCullStages::WORK_WORDS, 20);
+        assert!(include_str!("../shaders/stored_cull.wgsl").contains("work: array<atomic<u32>, 24>"));
+        assert_eq!(StoredCullStages::WORK_WORDS, 24);
         // Each dispatch is three words that no counter shares.
         for dispatch in [
             StoredCullStages::W_CELLS_DISPATCH,
@@ -1198,6 +1261,8 @@ mod tests {
                 StoredCullStages::W_RECOVERED_CELLS,
                 StoredCullStages::W_RECOVERED_PLANTS,
                 StoredCullStages::W_NEAR_ASKED,
+                StoredCullStages::W_MISSING,
+                StoredCullStages::W_FILLED,
             ] {
                 assert!(!(dispatch..dispatch + 3).contains(&counter));
             }
@@ -1211,6 +1276,13 @@ mod tests {
         let bins = clade_warning((900, 500), false).expect("over the budget");
         assert!(bins.starts_with("WARNING: ") && bins.contains("cluster budget"));
         assert!(clade_warning((900, 500), true).unwrap().contains("buffer limit"));
+    }
+
+    #[test]
+    fn plants_nothing_draws_are_reported_and_filled_ones_are_not() {
+        assert_eq!(stand_in_warning(StandIns { missing: 0, filled: 40 }), None);
+        let warning = stand_in_warning(StandIns { missing: 12, filled: 40 }).expect("plants are missing");
+        assert!(warning.starts_with("WARNING: Plants in view are not drawn. 12 plants"));
     }
 
     /// The budget buffer is laid out as the shader reads it, and what is cleared each frame ends at the cut.

@@ -29,6 +29,11 @@ pub const STORED_THINNED: &str = "foliage.stored.thinned";
 pub const STORED_ROWS: &str = "foliage.stored.rows";
 /// Far plants whose type had no resident atlas (counted, drawn when it has one).
 pub const STORED_NO_ATLAS: &str = "foliage.stored.no_atlas";
+/// Plants past the switch size drawn as their Clade because their type had no resident atlas
+/// (`foliage.fill_missing_stand_ins`), and plants in view that nothing drew: no atlas, and no Clade
+/// within the budget.
+pub const STORED_FILLED: &str = "foliage.stored.filled";
+pub const STORED_MISSING: &str = "foliage.stored.missing";
 /// Plants the largest sun shadow face of the last frames listed as casters (read back a frame or two
 /// late; the last value is reported every frame).
 pub const STORED_SHADOW_PLANTS: &str = "foliage.stored.shadow_plants";

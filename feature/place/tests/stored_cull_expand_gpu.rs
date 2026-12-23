@@ -153,6 +153,8 @@ fn run_scene(
             origin: helio_pass_foliage_place::origin_of(origin),
             points: [0.0, 0.0, thin_pixels, 0.0],
             clade_eye: [0.0; 4],
+            stand_in_slots: 0,
+            _pad: [0; 3],
             view_height: 1080.0,
             switch_pixels: switch.pixels,
             dissolve_band: switch.dissolve_band,
@@ -161,6 +163,14 @@ fn run_scene(
     );
     let made = pipelines_of(device);
     let Pipelines { cull_bgl, cull_stages: stages, expand_bgl: layout, expand_stages } = made;
+    let type_atlas: Vec<StoredTypeAtlas> = atlas_keys.iter().map(|key| StoredTypeAtlas::of(*key)).collect();
+    let type_atlas = upload(device, "type atlas", &type_atlas);
+    // The meshes' `impostor_ready`: sorted by key, padded; the rock's atlas is not in it.
+    let ready = upload(
+        device,
+        "ready",
+        &[ImpostorReadyRow::new(TREE_KEY, TREE_SLOT), ImpostorReadyRow::new(1 << 100, 9), ImpostorReadyRow::PADDING],
+    );
     let cull_group = cull.bind_group(
         device,
         cull_bgl,
@@ -180,6 +190,8 @@ fn run_scene(
             &owned,
             &layer_rows,
             &composed,
+            &type_atlas,
+            &ready,
         ],
     );
     let mut encoder = device.create_command_encoder(&Default::default());
@@ -187,14 +199,6 @@ fn run_scene(
     queue.submit([encoder.finish()]);
 
     // The expansion over the cull's own list and counters.
-    let type_atlas: Vec<StoredTypeAtlas> = atlas_keys.iter().map(|key| StoredTypeAtlas::of(*key)).collect();
-    let type_atlas = upload(device, "type atlas", &type_atlas);
-    // The meshes' `impostor_ready`: sorted by key, padded; the rock's atlas is not in it.
-    let ready = upload(
-        device,
-        "ready",
-        &[ImpostorReadyRow::new(TREE_KEY, TREE_SLOT), ImpostorReadyRow::new(1 << 100, 9), ImpostorReadyRow::PADDING],
-    );
     let expand = StoredExpandBuffers::new(device, rows);
     queue.write_buffer(&expand.uniforms, 0, bytemuck::bytes_of(&helio_pass_foliage_place::StoredExpandUniforms { thin_pixels, ..expand.uniforms_in(VISIBLE_CAPACITY, false, helio_pass_foliage_place::origin_of(origin)) }));
     let group = expand.bind_group(

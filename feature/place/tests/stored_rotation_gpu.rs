@@ -369,6 +369,8 @@ fn culled(device: &wgpu::Device, queue: &wgpu::Queue, placed: Vec<PlacedInstance
         origin: [0.0; 4],
         points: [0.0, 0.25, 0.0, 0.0],
         clade_eye: [eye.x, eye.y, eye.z, helio_pass_foliage_place::PROXY_MAX_ERROR_PIXELS],
+        stand_in_slots: 0,
+        _pad: [0; 3],
         view_height: 256.0,
         switch_pixels: 0.0,
         dissolve_band: 0.0,
@@ -405,6 +407,8 @@ fn culled(device: &wgpu::Device, queue: &wgpu::Queue, placed: Vec<PlacedInstance
             &owned,
             &scene.layer_rows,
             &composed,
+            &scene.type_atlas,
+            &scene.ready,
         ],
     );
     let mut encoder = device.create_command_encoder(&Default::default());
