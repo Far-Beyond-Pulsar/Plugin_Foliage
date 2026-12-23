@@ -11,6 +11,7 @@
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use common::{read, software_device, upload};
 use glam::Vec3;
@@ -77,7 +78,7 @@ struct Grove {
     queue: wgpu::Queue,
     /// Each plant's middle, by its index.
     middles: Vec<Vec3>,
-    stages: StoredCullStages,
+    stages: &'static StoredCullStages,
     buffers: StoredCullBuffers,
     uniforms: wgpu::Buffer,
     cameras: wgpu::Buffer,
@@ -131,12 +132,16 @@ impl Grove {
         ];
         let [instances, instance_handles, cells, cell_handles, types, type_handles, flags, flag_handles, geometry, owned, rows, composed] =
             &pools;
-        let layout = cull_layout(&device);
-        let stages = cull_pipelines(&device, &layout);
+        static STAGES: OnceLock<(wgpu::BindGroupLayout, StoredCullStages)> = OnceLock::new();
+        let (layout, stages) = STAGES.get_or_init(|| {
+            let layout = cull_layout(&device);
+            let stages = cull_pipelines(&device, &layout);
+            (layout, stages)
+        });
         let buffers = StoredCullStages::buffers(&device, LIST, 1, 1);
         let group = buffers.bind_group(
             &device,
-            &layout,
+            layout,
             &uniforms,
             &StoredCullStages::open_depth(&device),
             &[

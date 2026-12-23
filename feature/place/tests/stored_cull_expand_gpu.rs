@@ -12,8 +12,7 @@ mod common;
 
 use common::{read, software_device, upload};
 use glam::Vec3;
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::OnceLock;
 use helio_core::GpuCameraUniforms;
 use helio_foliage_api::{
     PlacedInstance, StoredCounters, StoredFoliage, StoredType, StoredTypeAtlas, StoredTypeGeometry, StoredTypeGpu,
@@ -51,25 +50,15 @@ struct Pipelines {
     expand_stages: StoredExpandStages,
 }
 
-/// [`Pipelines`] for `device`, compiled once: a software adapter takes on the order of a minute to
-/// compile them, and a test that runs the scene several times would time out.
-fn pipelines_of(device: &wgpu::Device) -> Rc<Pipelines> {
-    thread_local! {
-        static MADE: RefCell<Option<(wgpu::Device, Rc<Pipelines>)>> = const { RefCell::new(None) };
-    }
-    MADE.with_borrow_mut(|made| {
-        if let Some((of, pipelines)) = made {
-            if of == device {
-                return pipelines.clone();
-            }
-        }
+/// [`Pipelines`], compiled once.
+fn pipelines_of(device: &wgpu::Device) -> &'static Pipelines {
+    static PIPELINES: OnceLock<Pipelines> = OnceLock::new();
+    PIPELINES.get_or_init(|| {
         let cull_bgl = cull_layout(device);
         let cull_stages = cull_pipelines(device, &cull_bgl);
         let expand_bgl = expand_layout(device);
         let expand_stages = expand_pipelines(device, &expand_bgl);
-        let pipelines = Rc::new(Pipelines { cull_bgl, cull_stages, expand_bgl, expand_stages });
-        *made = Some((device.clone(), pipelines.clone()));
-        pipelines
+        Pipelines { cull_bgl, cull_stages, expand_bgl, expand_stages }
     })
 }
 
@@ -176,7 +165,7 @@ fn run_scene(
         }),
     );
     let made = pipelines_of(device);
-    let Pipelines { cull_bgl, cull_stages: stages, expand_bgl: layout, expand_stages } = &*made;
+    let Pipelines { cull_bgl, cull_stages: stages, expand_bgl: layout, expand_stages } = made;
     let cull_group = cull.bind_group(
         device,
         cull_bgl,

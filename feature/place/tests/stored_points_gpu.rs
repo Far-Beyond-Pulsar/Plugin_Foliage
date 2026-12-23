@@ -14,6 +14,7 @@ use helio_pass_foliage_place::{
 };
 mod common;
 use common::{read, software_device, upload};
+use std::sync::OnceLock;
 
 const ATLAS: [u32; 4] = [1, 2, 3, 4];
 const SLOT: u32 = 3;
@@ -145,11 +146,15 @@ fn run_listed(
         0,
         bytemuck::bytes_of(&StoredPointsUniforms { screen: [WIDTH, HEIGHT], capacity: m, frame, origin: [0.0; 4] }),
     );
-    let layout = points_layout(device);
-    let stages = points_pipelines(device, &layout);
+    static STAGES: OnceLock<(wgpu::BindGroupLayout, StoredPointsStages)> = OnceLock::new();
+    let (layout, stages) = STAGES.get_or_init(|| {
+        let layout = points_layout(device);
+        let stages = points_pipelines(device, &layout);
+        (layout, stages)
+    });
     let group = buffers.bind_group(
         device,
-        &layout,
+        layout,
         &StoredPointsInputs {
             camera: &cameras,
             visible: &visible,
@@ -165,7 +170,7 @@ fn run_listed(
         },
     );
     let mut encoder = device.create_command_encoder(&Default::default());
-    record_points(&mut helio_core::CommandRecorder::from_encoder(&mut encoder), &stages, &group, &buffers);
+    record_points(&mut helio_core::CommandRecorder::from_encoder(&mut encoder), stages, &group, &buffers);
     queue.submit([encoder.finish()]);
     let pixels = u64::from(WIDTH * HEIGHT);
     Frame {

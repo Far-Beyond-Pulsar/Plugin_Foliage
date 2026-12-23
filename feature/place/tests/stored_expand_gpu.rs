@@ -14,8 +14,7 @@ use helio_pass_foliage_place::{
 };
 mod common;
 use common::{read, software_device, upload};
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::OnceLock;
 
 const ATLAS_A: [u32; 4] = [1, 2, 3, 4];
 const ATLAS_B: [u32; 4] = [9, 9, 9, 9];
@@ -138,7 +137,7 @@ fn run_full(
     let buffers = StoredExpandBuffers::new(device, capacity);
     queue.write_buffer(&buffers.uniforms, 0, bytemuck::bytes_of(&helio_pass_foliage_place::StoredExpandUniforms { thin_pixels, far_split, ..buffers.uniforms_of(VISIBLE_CAPACITY, thin) }));
     let expand = expand_of(device);
-    let (layout, stages) = &*expand;
+    let (layout, stages) = expand;
     let group = buffers.bind_group(
         device,
         layout,
@@ -155,7 +154,7 @@ fn run_full(
         },
     );
     let mut encoder = device.create_command_encoder(&Default::default());
-    record_expand(&mut helio_core::CommandRecorder::from_encoder(&mut encoder), &stages, &group, &buffers);
+    record_expand(&mut helio_core::CommandRecorder::from_encoder(&mut encoder), stages, &group, &buffers);
     queue.submit([encoder.finish()]);
 
     let words = |bytes: Vec<u8>| bytemuck::pod_collect_to_vec::<u8, u32>(&bytes);
@@ -172,24 +171,13 @@ fn run_full(
     }
 }
 
-/// The expansion's layout and stages for `device`, compiled once: a software adapter takes on the
-/// order of a minute to compile them, and a test that runs the list several times would time out.
-fn expand_of(device: &wgpu::Device) -> Rc<(wgpu::BindGroupLayout, StoredExpandStages)> {
-    type Made = Option<(wgpu::Device, Rc<(wgpu::BindGroupLayout, StoredExpandStages)>)>;
-    thread_local! {
-        static MADE: RefCell<Made> = const { RefCell::new(None) };
-    }
-    MADE.with_borrow_mut(|made| {
-        if let Some((of, stages)) = made {
-            if of == device {
-                return stages.clone();
-            }
-        }
+/// The expansion's layout and stages, compiled once.
+fn expand_of(device: &wgpu::Device) -> &'static (wgpu::BindGroupLayout, StoredExpandStages) {
+    static STAGES: OnceLock<(wgpu::BindGroupLayout, StoredExpandStages)> = OnceLock::new();
+    STAGES.get_or_init(|| {
         let layout = expand_layout(device);
         let stages = expand_pipelines(device, &layout);
-        let stages = Rc::new((layout, stages));
-        *made = Some((device.clone(), stages.clone()));
-        stages
+        (layout, stages)
     })
 }
 

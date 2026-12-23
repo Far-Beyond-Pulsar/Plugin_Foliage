@@ -3,6 +3,9 @@
 //! draw holds, where each row is placed, the hand-over flags, the row budget and the frame origin.
 //! Skipped (it says so) where the machine has no software adapter: it never takes the machine's GPU.
 
+mod common;
+
+use common::{read, software_device, upload};
 use helio_foliage_api::{
     PlacedInstance, StoredFoliage, StoredType, StoredTypeAtlas, StoredTypeGeometry, StoredTypeGpu, StoredVisible, CLASS_FAR,
     CLASS_NEAR, LAYER_VIRTUAL_GEOMETRY, STORED_NEAR_LIST_COUNT_WORD, STORED_NEAR_LIST_HEADER_WORDS, VISIBLE_CAPACITY,
@@ -12,46 +15,10 @@ use helio_mesh_api::{
     OWNED_GEOMETRY_NOT_READY,
 };
 use helio_pass_foliage_place::{
-    near_layout, near_pipelines, record_near, StoredNearBuffers, OPEN_PLANES, StoredNearInputs, NEAR_WORK_WORDS, NEAR_W_OVERFLOW, NEAR_W_PLANTS,
+    near_layout, near_pipelines, record_near, StoredNearBuffers, StoredNearStages, OPEN_PLANES, StoredNearInputs, NEAR_WORK_WORDS, NEAR_W_OVERFLOW, NEAR_W_PLANTS,
     NEAR_W_ROWS_ASKED,
 };
-use wgpu::util::DeviceExt;
-
-fn software_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let instance = wgpu::Instance::default();
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::LowPower,
-        force_fallback_adapter: true,
-        compatible_surface: None,
-        ..Default::default()
-    }))
-    .ok()?;
-    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() })).ok()
-}
-
-fn upload<T: bytemuck::Pod>(device: &wgpu::Device, label: &str, rows: &[T]) -> wgpu::Buffer {
-    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some(label),
-        contents: bytemuck::cast_slice(rows),
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-    })
-}
-
-fn read(device: &wgpu::Device, queue: &wgpu::Queue, buffer: &wgpu::Buffer, bytes: u64) -> Vec<u8> {
-    let staging = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("readback"),
-        size: bytes,
-        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let mut encoder = device.create_command_encoder(&Default::default());
-    encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, bytes);
-    queue.submit([encoder.finish()]);
-    staging.slice(..).map_async(wgpu::MapMode::Read, |result| result.expect("maps"));
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("polls");
-    let data = staging.slice(..).get_mapped_range().expect("range").to_vec();
-    data
-}
+use std::sync::OnceLock;
 
 struct Outcome {
     work: Vec<u32>,
@@ -207,11 +174,15 @@ fn run_listed(
         0,
         bytemuck::bytes_of(&buffers.uniforms_in(VISIBLE_CAPACITY, 4, [shift[0] as f32, shift[1] as f32, shift[2] as f32, 0.0], planes)),
     );
-    let layout = near_layout(device);
-    let stages = near_pipelines(device, &layout);
+    static STAGES: OnceLock<(wgpu::BindGroupLayout, StoredNearStages)> = OnceLock::new();
+    let (layout, stages) = STAGES.get_or_init(|| {
+        let layout = near_layout(device);
+        let stages = near_pipelines(device, &layout);
+        (layout, stages)
+    });
     let group = buffers.bind_group(
         device,
-        &layout,
+        layout,
         &StoredNearInputs {
             visible: &visible,
             counters: &counters,
@@ -231,7 +202,7 @@ fn run_listed(
         },
     );
     let mut encoder = device.create_command_encoder(&Default::default());
-    record_near(&mut helio_core::CommandRecorder::from_encoder(&mut encoder), &stages, &group, &buffers);
+    record_near(&mut helio_core::CommandRecorder::from_encoder(&mut encoder), stages, &group, &buffers);
     queue.submit([encoder.finish()]);
     Outcome {
         work: bytemuck::pod_collect_to_vec(&read(device, queue, &buffers.work, 4 * u64::from(NEAR_WORK_WORDS))),
