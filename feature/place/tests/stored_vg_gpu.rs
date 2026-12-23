@@ -211,6 +211,7 @@ fn pyramid(device: &wgpu::Device, queue: &wgpu::Queue, depth: f32) -> wgpu::Text
                 format: wgpu::TextureFormat::R32Float,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             bytemuck::cast_slice(&data),

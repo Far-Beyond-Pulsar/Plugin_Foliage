@@ -118,6 +118,7 @@ fn wall(device: &wgpu::Device, queue: &wgpu::Queue, distance: Option<f32>) -> wg
         format: wgpu::TextureFormat::R32Float,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let depth = distance.map_or(0.0, |metres| NEAR / metres);
     for mip in 0..mips {
