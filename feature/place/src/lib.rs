@@ -109,7 +109,7 @@ pub use stored_late::{
     STORED_LATE_HIZ, STORED_LATE_SNIPPETS, STORED_LATE_SOURCE,
 };
 pub use stored_shadow::{
-    shadow_cull_layout, shadow_cull_pipelines, stored_sun_shadows, StoredShadowParams, StoredShadowPools,
+    shadow_cull_layout, shadow_cull_pipelines, stored_sun_shadows, LIMITS_EYE_STEP, StoredShadowParams, StoredShadowPools,
     StoredShadowSource, StoredShadowStages, StoredSunShadows, JOB_STRIDE, STORED_SHADOW_SNIPPETS, STORED_SHADOW_SOURCE,
 };
 pub use stored_traced::{

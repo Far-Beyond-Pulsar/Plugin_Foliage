@@ -7,7 +7,9 @@
 struct StoredType {
     radius: f32,
     height: f32,
-    asset_slot: u32,
+    // Where its plants stop being drawn (`helio_foliage_api::pack_draw_ends`): the first at the low half's
+    // metres, all by the high half's; 0: at no distance.
+    draw_ends: u32,
     // `helio_mesh_api::INSTANCE_FLAG_*` bits every row drawn for a plant of the type carries.
     flags: u32,
 }
@@ -75,6 +77,20 @@ fn stored_rank(instance: u32) -> u32 {
     return ((h >> 22u) ^ h) & 0xffffu;
 }
 
+// No draw distance.
+const STORED_NO_END: f32 = 1e30;
+
+// The distance plant `instance` of a type is drawn to: its own place in the type's fade, by a rank that has
+// nothing to do with the one it is thinned by, so a kind thins out plant by plant and every reader leaves
+// out the same ones (`helio_foliage_api::plant_draw_end`).
+fn stored_draw_end(info: StoredType, instance: u32) -> f32 {
+    if info.draw_ends == 0u {
+        return STORED_NO_END;
+    }
+    let share = (f32(stored_rank(instance * 31337u + 5u)) + 0.5) / 65536.0;
+    return mix(f32(info.draw_ends & 0xffffu), f32(info.draw_ends >> 16u), share);
+}
+
 fn stored_depth_bin(v: StoredVisible) -> u32 {
     return (v.kind_class >> STORED_DEPTH_BIN_SHIFT) & (STORED_DEPTH_BINS - 1u);
 }
@@ -110,6 +126,24 @@ fn stored_layer_spread(layer: u32) -> f32 {
         spread = max(spread, stored_type_spread(types[handle.x + t]));
     }
     return spread;
+}
+
+// The distance past which no plant of a layer is drawn: its types' farthest end, `STORED_NO_END` as soon as
+// one has none (so a layer without draw distances reads one type).
+fn stored_layer_end(layer: u32) -> f32 {
+    let handle = type_handles[layer];
+    if handle.y > STORED_SPREAD_TYPES {
+        return STORED_NO_END;
+    }
+    var end = 0u;
+    for (var t = 0u; t < handle.y; t++) {
+        let ends = types[handle.x + t].draw_ends;
+        if ends == 0u {
+            return STORED_NO_END;
+        }
+        end = max(end, ends >> 16u);
+    }
+    return f32(end);
 }
 
 // How far a cell's plants can reach past the box of their bases, for the widest type spread `spread`: the rise

@@ -23,8 +23,8 @@ use engine_backend::scene::SharedScene;
 use engine_backend::subsystems::render::helio_renderer::RenderHostPart;
 use helio_core::{BufferHandle, SceneDerivation, SceneDerivationContext, SceneDerivationOutput};
 use helio_foliage_api::{
-    LAYER_KEEP_CLASSIC, LAYER_VIRTUAL_GEOMETRY, MAX_LAYERS, STORED_LAYER_ROWS, STORED_TYPE_ATLAS,
-    StoredTypeAtlas,
+    LAYER_KEEP_CLASSIC, LAYER_VIRTUAL_GEOMETRY, MAX_LAYERS, STORED_LAYER_ROWS, STORED_LIMITED_ROWS,
+    STORED_TYPE_ATLAS, StoredTypeAtlas, StoredTypeGpu,
 };
 use helio_mesh_api::{
     CanopyVolumeSource, CanopyVolumes, ImpostorWant, ImpostorWants, OwnedGeometryWant,
@@ -43,7 +43,19 @@ struct Layer {
     row: u32,
     /// Its object is shown (`pulsar_scene_model::shown`): it is listed for the passes that draw.
     shown: bool,
+    /// One of its types has a draw distance.
+    limited: bool,
     wants: Vec<ImpostorWant>,
+}
+
+/// Whether a shown layer has a plant with a draw distance.
+fn any_limited(layers: &[Layer]) -> bool {
+    layers.iter().any(|layer| layer.shown && layer.limited)
+}
+
+/// Where each type's plants stop being drawn.
+fn ends_of(types: &[StoredTypeGpu]) -> Vec<u32> {
+    types.iter().map(|row| row.draw_ends).collect()
 }
 
 /// The rows the passes visit: the shown layers'. A hidden layer keeps its wants (its atlases and
@@ -228,15 +240,17 @@ impl SceneDerivation for TypeAtlasPublisher {
         // With no layer to draw (none, or all hidden) the list is not published at all: every
         // stored pass is then idle or out of the graph, so nothing is dispatched or drawn.
         if listed {
-            buffers.push((
-                STORED_LAYER_ROWS.key(),
-                BufferHandle {
-                    buffer: self.layer_rows.buffer.clone(),
-                    epoch: self.layer_rows.epoch,
-                    row_bytes: 4,
-                    content_generation: self.layer_rows.generation,
-                },
-            ));
+            let rows = BufferHandle {
+                buffer: self.layer_rows.buffer.clone(),
+                epoch: self.layer_rows.epoch,
+                row_bytes: 4,
+                content_generation: self.layer_rows.generation,
+            };
+            // Said only while it is so: the cached shadows then follow the eye.
+            if any_limited(&layers) {
+                buffers.push((STORED_LIMITED_ROWS.key(), rows.clone()));
+            }
+            buffers.push((STORED_LAYER_ROWS.key(), rows));
         }
         SceneDerivationOutput {
             buffers,
@@ -284,6 +298,8 @@ fn geometry_want(kind: &helio_foliage_api::StoredType, composed: bool) -> OwnedG
 struct Held {
     key: StoredLayerKey,
     wants: Vec<ImpostorWant>,
+    /// Where each type's plants stop being drawn, as the canopy was made for.
+    ends: Vec<u32>,
     /// The layer's canopy for the ray scene, kept while the layer is hidden so it is built once.
     canopy: Arc<dyn CanopyVolumeSource>,
     shown: bool,
@@ -347,6 +363,7 @@ impl Wants {
         Arc<[helio_foliage_api::StoredCell]>,
         Arc<[helio_foliage_api::StoredInstance]>,
         bool,
+        Arc<[StoredTypeGpu]>,
     )> {
         world
             .query::<&FoliageVolume>()
@@ -365,6 +382,7 @@ impl Wants {
                     Arc::clone(&layer.cells),
                     Arc::clone(&layer.instances),
                     layer.virtual_geometry,
+                    Arc::clone(&layer.type_params),
                 )
             })
             .collect()
@@ -376,11 +394,16 @@ impl Wants {
         let bound = Self::bound(world);
         (!bound.is_empty() && near_geometry_on() != self.near)
             || bound.len() != self.held.len()
-            || bound.iter().any(|(entity, key, _, _, _, composed)| {
-                self.held
-                    .get(entity)
-                    .is_none_or(|held| held.key != *key || held.shown != is_shown(world, *entity))
-                    || self.composed.get(entity) != Some(composed)
+            || bound.iter().any(|(entity, key, _, _, _, composed, rows)| {
+                self.held.get(entity).is_none_or(|held| {
+                    held.key != *key
+                        || held.shown != is_shown(world, *entity)
+                        || !held
+                            .ends
+                            .iter()
+                            .copied()
+                            .eq(rows.iter().map(|row| row.draw_ends))
+                }) || self.composed.get(entity) != Some(composed)
             })
     }
 
@@ -429,7 +452,7 @@ impl Wants {
         let gone: Vec<Entity> = self
             .held
             .keys()
-            .filter(|entity| !bound.iter().any(|(e, _, _, _, _, _)| e == *entity))
+            .filter(|entity| !bound.iter().any(|(e, ..)| e == *entity))
             .copied()
             .collect();
         self.left_classic
@@ -450,7 +473,7 @@ impl Wants {
                 world.remove::<CanopyVolumes>(entity);
             }
         }
-        for (entity, key, types, cells, plants, composed) in bound {
+        for (entity, key, types, cells, plants, composed, rows) in bound {
             let before = self.composed.insert(entity, composed);
             let composed_changed = before != Some(composed);
             let shown = is_shown(world, entity);
@@ -467,7 +490,15 @@ impl Wants {
                 let Some(held) = self.held.get_mut(&entity) else {
                     continue;
                 };
-                if held.shown != shown {
+                let ends = ends_of(&rows);
+                let ends_changed = held.ends != ends;
+                if ends_changed {
+                    held.canopy = Arc::new(crate::canopy::StoredCanopy::new(
+                        cells, plants, &types, &ends,
+                    ));
+                    held.ends = ends;
+                }
+                if held.shown != shown || ends_changed {
                     held.shown = shown;
                     offer_canopy(world, entity, &held.canopy, shown);
                 }
@@ -487,14 +518,17 @@ impl Wants {
                 self.start_switch(world, entity);
             }
             // The layer's canopy, for the ray scene to trace when ray tracing is on (nothing is built until it asks).
-            let canopy: Arc<dyn CanopyVolumeSource> =
-                Arc::new(crate::canopy::StoredCanopy::new(cells, plants, &types));
+            let ends = ends_of(&rows);
+            let canopy: Arc<dyn CanopyVolumeSource> = Arc::new(crate::canopy::StoredCanopy::new(
+                cells, plants, &types, &ends,
+            ));
             offer_canopy(world, entity, &canopy, shown);
             self.held.insert(
                 entity,
                 Held {
                     key,
                     wants,
+                    ends,
                     canopy,
                     shown,
                 },
@@ -506,6 +540,7 @@ impl Wants {
             .map(|(entity, held)| Layer {
                 row: entity.index(),
                 shown: held.shown,
+                limited: held.ends.iter().any(|&ends| ends != 0),
                 wants: held.wants.clone(),
             })
             .collect();
@@ -831,6 +866,45 @@ mod tests {
                 "not asked for again"
             );
         }
+    }
+
+    /// Another draw distance changes what the ray scene is offered and whether the cached shadows follow the
+    /// eye, and nothing that was loaded; a hidden layer's does not count.
+    #[test]
+    fn a_draw_distance_makes_a_new_canopy_and_keeps_what_was_loaded() {
+        use pulsar_scene_model::Visibility;
+        let mut world = World::new();
+        let a = world.spawn();
+        let with = |ends: u32| {
+            let mut volume = layer(43, &["assets/tree.mesh"]);
+            volume.type_params = Arc::from([StoredTypeGpu {
+                draw_ends: ends,
+                ..Default::default()
+            }]);
+            volume
+        };
+        world.insert(a, with(0));
+        let mut wants = Wants::default();
+        assert!(!any_limited(&wants.apply(&mut world)));
+        let first = world.get::<ImpostorWants>(a).unwrap().0[0].clone();
+        let canopy = Arc::clone(&world.get::<CanopyVolumes>(a).unwrap().0);
+
+        world.insert(a, with(helio_foliage_api::pack_draw_ends(128.0, 256.0)));
+        assert!(wants.differs(&world));
+        assert!(any_limited(&wants.apply(&mut world)));
+        assert!(!wants.differs(&world));
+        let limited = Arc::clone(&world.get::<CanopyVolumes>(a).unwrap().0);
+        assert_ne!(limited.revision(), canopy.revision());
+        assert!(world.get::<ImpostorWants>(a).unwrap().0[0].is(&first));
+
+        world.insert(
+            a,
+            Visibility {
+                visible: false,
+                locked: false,
+            },
+        );
+        assert!(!any_limited(&wants.apply(&mut world)));
     }
 
     /// A layer hidden when its file arrives is loaded but not listed.

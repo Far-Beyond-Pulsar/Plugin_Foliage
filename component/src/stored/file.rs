@@ -91,23 +91,47 @@ pub fn bind(component: &mut FoliageVolume, view: &AssetView) {
 impl FoliageVolume {
     /// Lays out the types' GPU tables from `types`, `key` and what the volume chose for its plants.
     pub(crate) fn lay_out_types(&mut self) {
-        let flags = if self.receives_decals { 0 } else { helio_mesh_api::INSTANCE_FLAG_NO_DECALS };
+        let flags = if self.receives_decals {
+            0
+        } else {
+            helio_mesh_api::INSTANCE_FLAG_NO_DECALS
+        };
         self.type_params = self
             .types
             .iter()
-            .map(|t| StoredTypeGpu { radius: t.radius, height: t.height, asset_slot: u32::MAX, flags })
+            .map(|t| StoredTypeGpu {
+                radius: t.radius,
+                height: t.height,
+                draw_ends: self.draw_ends_of(&t.mesh),
+                flags,
+            })
             .collect();
         self.type_geometry = self
             .types
             .iter()
-            .map(|t| StoredTypeGeometry::new(helio_mesh_api::owned_geometry_key(&t.mesh, &t.materials)))
+            .map(|t| {
+                StoredTypeGeometry::new(helio_mesh_api::owned_geometry_key(&t.mesh, &t.materials))
+            })
             .collect();
         self.type_key = StoredLayerKey(if self.key == StoredLayerKey::default() {
             0
         } else {
-            self.key.0 ^ u128::from(flags)
+            // The rows' own choices, over the file's key: the same choices are the same table.
+            let ends = self.type_params.iter().map(|row| row.draw_ends);
+            self.key.0 ^ u128::from(flags) ^ u128::from(ends_id(ends)) << 32
         });
     }
+}
+
+/// What a type table's draw distances add to its key: 0 without any, so such a table is the file's own.
+pub(crate) fn ends_id(ends: impl Iterator<Item = u32> + Clone) -> u64 {
+    if ends.clone().all(|ends| ends == 0) {
+        return 0;
+    }
+    // FNV-1a over the words.
+    ends.fold(0xcbf2_9ce4_8422_2325, |hash: u64, ends| {
+        (hash ^ u64::from(ends)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
 }
 
 /// Hands `layer` to the component. Runs on the frame thread during a level
@@ -285,6 +309,44 @@ mod tests {
         property_written(&mut refuses, Some("receives_decals"));
         assert_eq!(refuses.type_params, takes.type_params);
         assert_eq!(refuses.type_key, takes.type_key);
+    }
+
+    /// Two volumes of one file that end their plants at different distances keep a type table each and
+    /// share the plants; an edit lays the table out again, and without a distance it is the file's.
+    #[test]
+    fn a_volumes_draw_distances_are_in_a_type_table_of_its_own() {
+        let loaded = LoadedFoliage {
+            cell_edge: 128.0,
+            types: typed(false).types,
+            cells: Arc::from([]),
+            instances: Arc::from([]),
+            kind_counts: Arc::from([0]),
+            key: 7,
+        };
+        let bound = |end: f32| {
+            let mut volume = decode(&serde_json::json!({
+                "file": "a.foliage",
+                "draw_distances": [{ "mesh": "a.mesh", "draw_distance": end }],
+            }))
+            .unwrap();
+            take(&mut volume, &loaded);
+            volume
+        };
+        let (any, mut near, far) = (bound(0.0), bound(100.0), bound(200.0));
+        assert_eq!((any.type_params[0].draw_ends, any.type_key), (0, any.key));
+        assert_eq!(
+            near.type_params[0].draw_ends,
+            helio_foliage_api::pack_draw_ends(0.0, 100.0)
+        );
+        assert!(near.type_key != any.type_key && near.type_key != far.type_key);
+        assert!(near.key == any.key && Arc::ptr_eq(&near.instances, &far.instances));
+
+        near.draw_distances.clear();
+        property_written(&mut near, Some("draw_distances"));
+        assert_eq!(
+            (&near.type_params, near.type_key),
+            (&any.type_params, any.type_key)
+        );
     }
 
     #[test]

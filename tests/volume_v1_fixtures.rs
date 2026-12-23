@@ -156,7 +156,7 @@ fn a_version_1_level_and_file_load_as_a_volume_with_the_same_rows() {
     let type_params = types.map(|(_, _, radius, height)| StoredTypeGpu {
         radius,
         height,
-        asset_slot: u32::MAX,
+        draw_ends: 0,
         flags: 0,
     });
     let type_geometry = types.map(|(mesh, materials, _, _)| {

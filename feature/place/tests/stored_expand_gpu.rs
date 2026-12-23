@@ -111,8 +111,8 @@ fn run_full(
     let counters = [plants.len() as u32, 0, 1, 1, plants.len() as u32, 1, plants.len() as u32, 0];
     let types = [
         // Takes no decals.
-        StoredTypeGpu { radius: 2.0, height: 6.0, asset_slot: u32::MAX, flags: helio_mesh_api::INSTANCE_FLAG_NO_DECALS },
-        StoredTypeGpu { radius: 1.0, height: 3.0, asset_slot: u32::MAX, flags: 0 },
+        StoredTypeGpu { radius: 2.0, height: 6.0, draw_ends: 0, flags: helio_mesh_api::INSTANCE_FLAG_NO_DECALS },
+        StoredTypeGpu { radius: 1.0, height: 3.0, draw_ends: 0, flags: 0 },
     ];
     let key = |words: [u32; 4]| words.iter().rev().fold(0u128, |all, &word| all << 32 | u128::from(word));
     let mut ready = vec![ImpostorReadyRow::new(key(ATLAS_A), slot_of_a), ImpostorReadyRow::new(key([5, 5, 5, 5]), 7)];

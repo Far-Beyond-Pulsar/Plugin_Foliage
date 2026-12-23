@@ -117,7 +117,7 @@ fn run_listed(
     let counters = upload(device, "counters", &[0u32, 0, 0, 0, 0, 0, 0, m]);
     let instances = upload(device, "instances", &layer.instances);
     let cells = upload(device, "cells", &layer.cells);
-    let types = upload(device, "types", &[StoredTypeGpu { radius: 2.0, height: 6.0, asset_slot: u32::MAX, flags: helio_mesh_api::INSTANCE_FLAG_NO_DECALS }]);
+    let types = upload(device, "types", &[StoredTypeGpu { radius: 2.0, height: 6.0, draw_ends: 0, flags: helio_mesh_api::INSTANCE_FLAG_NO_DECALS }]);
     let type_handles = upload(device, "type handles", &[[0u32, 1]]);
     let type_atlas = upload(device, "type atlas", &[StoredTypeAtlas { key: ATLAS }]);
     let key = ATLAS.iter().rev().fold(0u128, |all, &word| all << 32 | u128::from(word));

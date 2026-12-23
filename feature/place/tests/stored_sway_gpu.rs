@@ -77,7 +77,7 @@ fn rows(
     let visible = upload(device, "visible", &listed);
     let instances = upload(device, "instances", &layer.instances);
     let cells = upload(device, "cells", &layer.cells);
-    let types = upload(device, "types", &[StoredTypeGpu { radius: 2.0, height: 6.0, asset_slot: u32::MAX, flags: 0 }]);
+    let types = upload(device, "types", &[StoredTypeGpu { radius: 2.0, height: 6.0, draw_ends: 0, flags: 0 }]);
     let type_handles = upload(device, "type handles", &[[0u32, 1]]);
     let type_atlas = upload(device, "type atlas", &[StoredTypeAtlas { key: ATLAS }]);
     let ready =

@@ -21,7 +21,7 @@ use crate::stored_pass::{origin_of, pools_signature, StoredListRevision};
 use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
 use helio_foliage_api::{
     STORED_CELLS_HANDLES, STORED_COUNTERS, STORED_IMPOSTOR_ARGS, STORED_INSTANCES_BUFFER, STORED_INSTANCES_HANDLES,
-    STORED_CELLS_BUFFER, STORED_LAYER_FLAGS, STORED_LAYER_FLAG_HANDLES, STORED_LAYER_ROWS, STORED_TYPES_BUFFER, STORED_TYPES_HANDLES, STORED_TYPE_ATLAS, STORED_VISIBLE,
+    STORED_CELLS_BUFFER, STORED_LAYER_FLAGS, STORED_LAYER_FLAG_HANDLES, STORED_LAYER_ROWS, STORED_LIMITED_ROWS, STORED_TYPES_BUFFER, STORED_TYPES_HANDLES, STORED_TYPE_ATLAS, STORED_VISIBLE,
     depth_bin_of_distance, DEPTH_BINS,
 };
 use helio_mesh_api::{
@@ -558,6 +558,9 @@ pub struct StoredExpandPass {
     shadow: Arc<crate::stored_shadow::StoredShadowSource>,
     /// The sun tracer's casters (`helio_mesh_api::TracedCasterSource`), fed the same pools each frame.
     traced: Arc<crate::stored_traced::StoredTracedSource>,
+    /// The point the shadow casters measure draw distances from, while a plant has one
+    /// (`crate::stored_shadow::LIMITS_EYE_STEP`).
+    limits_eye: Option<glam::DVec3>,
     /// The shadow casters' stats: plants the busiest face listed, rows held.
     shadow_stats: Option<(helio_core::FrameStats, [helio_core::stats::StatSlot; 4])>,
 }
@@ -672,6 +675,7 @@ impl StoredExpandPass {
             shrink_after: SHRINK_AFTER_FRAMES,
             shadow: crate::stored_shadow::StoredShadowSource::new(DEFAULT_INSTANCE_CAPACITY),
             traced: crate::stored_traced::StoredTracedSource::new(1 << 20),
+            limits_eye: None,
             shadow_stats: None,
         }
     }
@@ -809,6 +813,8 @@ impl RenderPass for StoredExpandPass {
             STORED_INSTANCES_HANDLES,
             STORED_CELLS_HANDLES,
             STORED_LAYER_ROWS.name(),
+            // Whether the casters depend on where the eye is.
+            STORED_LIMITED_ROWS.name(),
             // Whether a layer's near plants are Clades, which do not lean.
             STORED_LAYER_FLAGS,
             STORED_LAYER_FLAG_HANDLES,
@@ -881,8 +887,14 @@ impl RenderPass for StoredExpandPass {
             // No layer to draw: the cull lists nothing, so its last list is not read again.
             && crate::stored_pass::lists_layers(ctx.scene_buffers);
         // The sun shadows' casters read the same pools: they are listed when the shadow drawer asks.
+        self.limits_eye = ctx.scene_buffers.get(key(STORED_LIMITED_ROWS.name())).map(|_| {
+            let [x, y, z, _] = ctx.camera_data.position_near;
+            let eye = ctx.world_origin + glam::DVec3::new(x.into(), y.into(), z.into());
+            crate::clade_budget::held_within(self.limits_eye, eye, crate::stored_shadow::LIMITS_EYE_STEP)
+        });
         let pools = if self.active {
             crate::stored_shadow::StoredShadowPools::of(ctx.scene_buffers)
+                .map(|pools| crate::stored_shadow::StoredShadowPools { limits_eye: self.limits_eye, ..pools })
         } else {
             None
         };

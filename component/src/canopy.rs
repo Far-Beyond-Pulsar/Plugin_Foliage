@@ -30,12 +30,18 @@
 //! Plants that hang, on a cliff or a ledge, reach below their bases: their cell's box spans as much
 //! below them as above, and what lies under it has all of their crowns over it.
 //!
+//! A kind with a draw distance (`FoliageVolume::draw_distances`) leaves the traced scene where it leaves the
+//! picture: the kinds that end alike are summarised together, apart from the others, and a box of theirs is as
+//! dense as the share of its plants still drawn at its distance from the eye.
+//!
 //! The summary is built the first time the ray scene asks (a level without ray tracing pays
 //! nothing) and kept; asking walks the cells in range. The fine boxes read each plant's position once.
 
 use std::sync::{Arc, OnceLock};
 
-use helio_foliage_api::{SCALE_STEPS, StoredCell, StoredForm, StoredInstance, StoredType};
+use helio_foliage_api::{
+    SCALE_STEPS, StoredCell, StoredForm, StoredInstance, StoredType, share_drawn,
+};
 use helio_mesh_api::{CanopyVolume, CanopyVolumeSource, volume_within};
 
 /// How far up a tall cell's box starts, of the way from the plants' bases to its highest point.
@@ -136,31 +142,50 @@ pub fn mean_radius(types: &[StoredType]) -> f32 {
     }
 }
 
-/// `cell`'s plants (`plants`, the layer's records), each with its share.
+/// The kinds of a layer that stop being drawn at the same distance.
+#[derive(Clone, Copy)]
+pub struct KindsEnding<'a> {
+    /// Every type of the layer.
+    pub types: &'a [StoredType],
+    /// Where each type's plants end (`helio_foliage_api::pack_draw_ends`); a type past it: at no distance.
+    pub ends: &'a [u32],
+    /// The end of the ones meant.
+    pub at: u32,
+}
+
+impl KindsEnding<'_> {
+    fn has(&self, kind: usize) -> bool {
+        self.ends.get(kind).copied().unwrap_or(0) == self.at
+    }
+}
+
+/// `cell`'s plants of `kinds` (`plants`, the layer's records), each with its share.
 fn crowns<'a>(
     cell: &StoredCell,
     plants: &'a [StoredInstance],
-    types: &'a [StoredType],
+    kinds: KindsEnding<'a>,
 ) -> impl Iterator<Item = (&'a StoredInstance, f32)> {
-    cell.records(plants).map(|plant| {
-        let scale = f32::from(plant.scale) / SCALE_STEPS;
-        let kind = types.get(usize::from(plant.kind));
-        (plant, kind.map_or(1.0, |kind| type_share(kind, scale)))
-    })
+    cell.records(plants)
+        .filter(move |plant| kinds.has(usize::from(plant.kind)))
+        .map(move |plant| {
+            let scale = f32::from(plant.scale) / SCALE_STEPS;
+            let kind = kinds.types.get(usize::from(plant.kind));
+            (plant, kind.map_or(1.0, |kind| type_share(kind, scale)))
+        })
 }
 
-/// `cell`'s fine boxes from its plants (`plants`, the layer's records), each
+/// `cell`'s fine boxes from its plants of `kinds` (`plants`, the layer's records), each
 /// plant by its share ([`canopy_share`]).
 pub fn fine_volumes(
     cell: &StoredCell,
     plants: &[StoredInstance],
-    types: &[StoredType],
+    kinds: KindsEnding<'_>,
     mean_radius: f32,
     out: &mut Vec<CanopyVolume>,
 ) {
     let n = SUBDIVISIONS;
     let mut counts = [0f32; SUBDIVISIONS * SUBDIVISIONS];
-    for (plant, share) in crowns(cell, plants, types) {
+    for (plant, share) in crowns(cell, plants, kinds) {
         let ix = (usize::from(plant.x) * n / 65536).min(n - 1);
         let iz = (usize::from(plant.z) * n / 65536).min(n - 1);
         counts[iz * n + ix] += share;
@@ -188,6 +213,16 @@ pub struct StoredCanopy {
     cells: Arc<[StoredCell]>,
     plants: Arc<[StoredInstance]>,
     types: Vec<StoredType>,
+    /// Where each type's plants end, and the distinct ends of them.
+    ends: Vec<u32>,
+    parts: Vec<Part>,
+}
+
+/// The kinds that end at one distance.
+struct Part {
+    /// `helio_foliage_api::pack_draw_ends`.
+    ends: u32,
+    /// Their crowns' mean radius.
     radius: f32,
     volumes: OnceLock<Summary>,
 }
@@ -199,50 +234,92 @@ struct Summary {
     ranges: Vec<std::ops::Range<usize>>,
 }
 
+/// `volume` with the share of its plants still drawn where it stands from `eye`; none when too few are left.
+fn still_drawn(volume: &CanopyVolume, ends: u32, eye: [f64; 3]) -> Option<CanopyVolume> {
+    if ends == 0 {
+        return Some(*volume);
+    }
+    let away = glam::DVec3::from_array(volume.center).distance(eye.into());
+    let share = share_drawn(ends, away as f32);
+    let density = volume.density * share;
+    (density >= MIN_DENSITY).then_some(CanopyVolume {
+        density,
+        crowns: volume.crowns * share,
+        ..*volume
+    })
+}
+
 impl StoredCanopy {
+    /// `ends`: where each type's plants stop being drawn (`helio_foliage_api::pack_draw_ends`), in the types'
+    /// order; a type past the slice's end is drawn at any distance.
     pub fn new(
         cells: Arc<[StoredCell]>,
         plants: Arc<[StoredInstance]>,
         types: &[StoredType],
+        ends: &[u32],
     ) -> Self {
+        let mut ends = ends.to_vec();
+        ends.resize(types.len(), 0);
+        let mut distinct = ends.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        if distinct.is_empty() {
+            distinct.push(0);
+        }
+        let parts = distinct
+            .into_iter()
+            .map(|at| {
+                let of: Vec<StoredType> = types
+                    .iter()
+                    .zip(&ends)
+                    .filter(|(_, end)| **end == at)
+                    .map(|(kind, _)| kind.clone())
+                    .collect();
+                Part {
+                    ends: at,
+                    radius: mean_radius(&of),
+                    volumes: OnceLock::new(),
+                }
+            })
+            .collect();
         Self {
             cells,
             plants,
             types: types.to_vec(),
-            radius: mean_radius(types),
-            volumes: OnceLock::new(),
+            ends,
+            parts,
         }
     }
 
-    fn summary(&self) -> &Summary {
-        self.volumes.get_or_init(|| {
+    fn summary<'a>(&self, part: &'a Part) -> &'a Summary {
+        part.volumes.get_or_init(|| {
             let started = std::time::Instant::now();
             let mut summary = Summary {
                 coarse: Vec::new(),
                 fine: Vec::new(),
                 ranges: Vec::with_capacity(self.cells.len()),
             };
-            // A layer of trees alone (whole crowns down to the smallest scale worth planting) needs no look
-            // at its plants for a cell's count.
-            let tall = self.types.iter().all(|t| type_share(t, 0.25) >= 1.0);
+            let kinds = KindsEnding {
+                types: &self.types,
+                ends: &self.ends,
+                at: part.ends,
+            };
+            // A layer of trees alone (whole crowns down to the smallest scale worth planting) that end alike needs
+            // no look at its plants for a cell's count.
+            let tall =
+                self.parts.len() == 1 && self.types.iter().all(|t| type_share(t, 0.25) >= 1.0);
             for (i, cell) in self.cells.iter().enumerate() {
                 let start = summary.fine.len();
                 let count = if tall {
                     cell.count as f32
                 } else {
-                    crowns(cell, &self.plants, &self.types)
+                    crowns(cell, &self.plants, kinds)
                         .map(|(_, share)| share)
                         .sum()
                 };
-                if let Some(volume) = cell_volume(cell, count, self.radius) {
+                if let Some(volume) = cell_volume(cell, count, part.radius) {
                     summary.coarse.push((i, volume));
-                    fine_volumes(
-                        cell,
-                        &self.plants,
-                        &self.types,
-                        self.radius,
-                        &mut summary.fine,
-                    );
+                    fine_volumes(cell, &self.plants, kinds, part.radius, &mut summary.fine);
                 }
                 summary.ranges.push(start..summary.fine.len());
             }
@@ -257,42 +334,46 @@ impl StoredCanopy {
         })
     }
 
-    /// Every cell's box, built on first use.
+    /// Every cell's box as planted, built on first use.
     pub fn volumes(&self) -> Vec<CanopyVolume> {
-        self.summary()
-            .coarse
+        self.parts
             .iter()
+            .flat_map(|part| &self.summary(part).coarse)
             .map(|(_, volume)| *volume)
             .collect()
     }
 
     /// Whether the summary has been built (nothing asked: it has not).
     pub fn built(&self) -> bool {
-        self.volumes.get().is_some()
+        self.parts.iter().any(|part| part.volumes.get().is_some())
     }
 }
 
 impl CanopyVolumeSource for StoredCanopy {
     fn revision(&self) -> u64 {
-        // A layer's cells are fixed for the component's life: a new file is a new source.
-        0
+        // A layer's cells are fixed for the component's life: a new file is a new source. So are other draw
+        // distances, and they differ here, or the ray scene would keep the old boxes until the eye moves.
+        crate::stored::ends_id(self.ends.iter().copied())
     }
 
     fn volumes_near(&self, eye: [f64; 3], radius: f32, out: &mut Vec<CanopyVolume>) {
-        out.extend(
-            self.summary()
-                .coarse
-                .iter()
-                .map(|(_, v)| *v)
-                .filter(|v| volume_within(v, eye, radius)),
-        );
+        for part in &self.parts {
+            let near = self.summary(part).coarse.iter().map(|(_, v)| v);
+            out.extend(
+                near.filter(|v| volume_within(v, eye, radius))
+                    .filter_map(|v| still_drawn(v, part.ends, eye)),
+            );
+        }
     }
 
     fn fine_volumes_near(&self, eye: [f64; 3], radius: f32, out: &mut Vec<CanopyVolume>) {
-        let summary = self.summary();
-        for (cell, volume) in &summary.coarse {
-            if volume_within(volume, eye, radius) {
-                out.extend(summary.fine[summary.ranges[*cell].clone()].iter().copied());
+        for part in &self.parts {
+            let summary = self.summary(part);
+            for (cell, volume) in &summary.coarse {
+                if volume_within(volume, eye, radius) {
+                    let fine = &summary.fine[summary.ranges[*cell].clone()];
+                    out.extend(fine.iter().filter_map(|v| still_drawn(v, part.ends, eye)));
+                }
             }
         }
     }
@@ -311,6 +392,15 @@ mod tests {
             max_y: top_y,
             top_y,
             edge: 128.0,
+        }
+    }
+
+    /// Every kind of a layer without draw distances.
+    fn all(types: &[StoredType]) -> KindsEnding<'_> {
+        KindsEnding {
+            types,
+            ends: &[],
+            at: 0,
         }
     }
 
@@ -416,6 +506,7 @@ mod tests {
                 height: 25.0,
                 ..Default::default()
             }],
+            &[],
         );
         assert!(!canopy.built(), "a level that never traces pays nothing");
         let mut near = Vec::new();
@@ -456,7 +547,7 @@ mod tests {
             edge: 128.0,
         };
         let mut fine = Vec::new();
-        fine_volumes(&c, &plants, &[], 2.0, &mut fine);
+        fine_volumes(&c, &plants, all(&[]), 2.0, &mut fine);
         assert!(!fine.is_empty());
         assert!(
             fine.iter().all(|v| v.center[0] < 64.0),
@@ -504,7 +595,7 @@ mod tests {
         };
         let (tree, grass) = (plant(4.0, 24.0), plant(1.7, 0.5));
         let volumes = |records, types: &[StoredType]| {
-            let canopy = StoredCanopy::new(Arc::from(vec![cell]), records, types);
+            let canopy = StoredCanopy::new(Arc::from(vec![cell]), records, types, &[]);
             let mut fine = Vec::new();
             canopy.fine_volumes_near([64.0, 160.0, 64.0], 500.0, &mut fine);
             (canopy.volumes(), fine)
@@ -539,7 +630,7 @@ mod tests {
         }];
         let records = [0.25, 0.45, 0.55, 1.0, 1.5, 2.0, 3.0].map(shrub);
         let c = cell([0, 0], records.len() as u32, 0.0, 6.0);
-        let shares: Vec<f32> = crowns(&c, &records, &types)
+        let shares: Vec<f32> = crowns(&c, &records, all(&types))
             .map(|(_, share)| share)
             .collect();
         assert_eq!(shares[..2], [0.0, 0.0], "ground cover");
@@ -573,6 +664,7 @@ mod tests {
             Arc::from(file.cells.clone()),
             Arc::from(file.instances),
             &types,
+            &[],
         );
         let [volume] = canopy.volumes()[..] else {
             panic!("one cell")
@@ -620,6 +712,7 @@ mod tests {
                 radius: 3.0,
                 ..Default::default()
             }],
+            &[],
         );
         let mut traced = Vec::new();
         canopy.volumes_near([64.0, 10.0, 64.0], 20_000.0, &mut traced);
@@ -627,5 +720,52 @@ mod tests {
         let mut fine = Vec::new();
         canopy.fine_volumes_near([64.0, 10.0, 64.0], 20_000.0, &mut fine);
         assert!(fine.len() > 2, "the cover grid gets the finer boxes");
+    }
+
+    /// A kind with a draw distance thins out of the traced canopy over its fade and is gone past its end; the
+    /// kinds without one keep theirs.
+    #[test]
+    fn a_kind_past_its_draw_distance_is_no_canopy() {
+        let plants: Arc<[StoredInstance]> = (0..2000u32)
+            .map(|i| StoredInstance {
+                x: (i * 7919) as u16,
+                z: (i * 104_729) as u16,
+                kind: (i % 2) as u16,
+                scale: SCALE_STEPS as u16,
+                ..Default::default()
+            })
+            .collect();
+        let tree = |radius| StoredType {
+            radius,
+            height: 20.0,
+            ..Default::default()
+        };
+        let types = [tree(4.0), tree(2.0)];
+        let cells: Arc<[StoredCell]> = Arc::from(vec![cell([0, 0], 2000, 0.0, 20.0)]);
+        let packed = helio_foliage_api::pack_draw_ends(100.0, 300.0);
+        let canopy = StoredCanopy::new(cells.clone(), plants.clone(), &types, &[0, packed]);
+        let crowns_from = |away: f64| {
+            let mut near = Vec::new();
+            let eye = [64.0, canopy.volumes()[0].center[1] + away, 64.0];
+            canopy.volumes_near(eye, 10_000.0, &mut near);
+            near.iter().map(|v| v.crowns).collect::<Vec<_>>()
+        };
+        let (large, small) = (
+            cell_volume(&cells[0], 1000.0, 4.0).unwrap().crowns,
+            cell_volume(&cells[0], 1000.0, 2.0).unwrap().crowns,
+        );
+        assert_eq!(crowns_from(50.0), [large, small]);
+        let half = crowns_from(200.0);
+        assert!(
+            half[0] == large && (half[1] / small - 0.5).abs() < 1e-3,
+            "{half:?}"
+        );
+        assert_eq!(crowns_from(300.0), [large]);
+        let mut fine = Vec::new();
+        canopy.fine_volumes_near([64.0, 400.0, 64.0], 10_000.0, &mut fine);
+        assert!(!fine.is_empty() && fine.iter().all(|v| v.half_extents[0] == 16.0 + 4.0));
+        let unlimited = StoredCanopy::new(cells, plants, &types, &[]);
+        assert_eq!(unlimited.revision(), 0);
+        assert_ne!(canopy.revision(), 0, "the ray scene gathers it anew");
     }
 }
