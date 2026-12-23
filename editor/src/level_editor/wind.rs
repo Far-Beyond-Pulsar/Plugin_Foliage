@@ -40,8 +40,8 @@ pub fn wind_menu_label() -> String {
 /// object's `WindComponent` it is, and whether it applies.
 pub fn describe_wind(object: &str, enabled: bool) -> String {
     if enabled {
-        format!("The global wind is {object}'s WindComponent.")
+        rust_i18n::t!("Foliage.Wind.Active", object = object).into_owned()
     } else {
-        format!("{object}'s WindComponent is disabled, so foliage sways in its own wind.")
+        rust_i18n::t!("Foliage.Wind.Disabled", object = object).into_owned()
     }
 }
