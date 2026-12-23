@@ -2,7 +2,7 @@
 //! impostor atlas of each type of plant, and publishes which atlas each type has.
 //!
 //! ```text
-//! file decoded (worker) -> StoredFoliageComponent bound -> types known
+//! file decoded (worker) -> FoliageVolume bound -> types known
 //! prepare_frame         one ImpostorWant a type, put on the layer's own entity
 //!                       (`helio_mesh_api::ImpostorWants`); no mesh object per plant or type
 //! meshes' host          loads the mesh, keys the atlas, loads or bakes it, holds it resident
@@ -29,7 +29,7 @@ use helio_mesh_api::{CanopyVolumeSource, CanopyVolumes, ImpostorWant, ImpostorWa
 use pulsar_scenedb::gpu::GpuMirrorHandle;
 use pulsar_scenedb::{Entity, World};
 
-use crate::stored::{StoredFoliageComponent, StoredLayerKey};
+use crate::stored::{FoliageVolume, StoredLayerKey};
 use pulsar_scene_model::shown::is_shown;
 
 /// What the type table's pool holds of one layer, and the wants of its types.
@@ -148,7 +148,7 @@ impl SceneDerivation for TypeAtlasPublisher {
         let ranges: Vec<(u32, u32)> = layers
             .iter()
             .map(|layer| {
-                StoredFoliageComponent::type_params_gpu_handle(store, layer.row)
+                FoliageVolume::type_params_gpu_handle(store, layer.row)
                     .map_or((0, 0), |handle| (handle.offset, handle.count))
             })
             .collect();
@@ -281,7 +281,7 @@ struct Wants {
 
 /// Writes the layer's flag word: virtual geometry, and whether it still draws as before.
 fn set_keep_classic(world: &mut World, entity: Entity, keep: bool) {
-    if let Some(mut layer) = world.get_mut::<StoredFoliageComponent>(entity) {
+    if let Some(mut layer) = world.get_mut::<FoliageVolume>(entity) {
         let flags = match (layer.virtual_geometry, keep) {
             (false, _) => 0,
             (true, false) => LAYER_VIRTUAL_GEOMETRY,
@@ -298,7 +298,7 @@ impl Wants {
     /// wants are let go, as with its own `enabled` off.
     fn bound(world: &World) -> Vec<(Entity, StoredLayerKey, Arc<Vec<helio_foliage_api::StoredType>>, Arc<[helio_foliage_api::StoredCell]>, Arc<[helio_foliage_api::StoredInstance]>, bool)> {
         world
-            .query::<&StoredFoliageComponent>()
+            .query::<&FoliageVolume>()
             .filter(|(entity, layer)| {
                 layer.key != StoredLayerKey::default()
                     && !layer.types.is_empty()
@@ -493,8 +493,8 @@ mod tests {
     use helio_foliage_api::StoredType;
     use helio_mesh_api::ImpostorReadyRow;
 
-    fn layer(key: u128, meshes: &[&str]) -> StoredFoliageComponent {
-        StoredFoliageComponent {
+    fn layer(key: u128, meshes: &[&str]) -> FoliageVolume {
+        FoliageVolume {
             key: StoredLayerKey(key),
             types: Arc::new(
                 meshes
@@ -564,7 +564,7 @@ mod tests {
         let mut wants = Wants::default();
         assert!(!wants.differs(&world), "no layer: nothing to do");
         // A layer whose file has not decoded yet has no types: nothing wanted.
-        world.insert(a, StoredFoliageComponent::default());
+        world.insert(a, FoliageVolume::default());
         assert!(!wants.differs(&world));
 
         world.insert(a, layer(11, &["assets/tree.mesh", "assets/rock.mesh"]));
@@ -593,7 +593,7 @@ mod tests {
         assert!(!after[0].is(&before));
 
         // A layer gone (its component removed): its wants go.
-        world.remove::<StoredFoliageComponent>(b);
+        world.remove::<FoliageVolume>(b);
         assert!(wants.differs(&world));
         wants.apply(&mut world);
         assert!(world.get::<ImpostorWants>(b).is_none());
@@ -703,7 +703,7 @@ mod tests {
         if !wants.near {
             return;
         }
-        let flags = |world: &World, e| world.get::<StoredFoliageComponent>(e).unwrap().layer_flags.clone();
+        let flags = |world: &World, e| world.get::<FoliageVolume>(e).unwrap().layer_flags.clone();
         assert_eq!(flags(&world, b), vec![LAYER_VIRTUAL_GEOMETRY], "drawn as Clades from the start");
 
         world.insert(a, on);

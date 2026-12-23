@@ -12,7 +12,7 @@
 //! mesh has loaded, its plants are tested as a capsule from the type table's envelope (radius and
 //! height), which every layer file carries.
 
-use crate::StoredFoliageComponent;
+use crate::FoliageVolume;
 use crate::stored_pick::{StoredPickGrid, cell_enter};
 use engine_backend::subsystems::render::helio_renderer::{
     InstanceInfo, PickHit, PickShape, SelectionVolume, SubObjectFns, VolumeHits, VolumeRelation,
@@ -101,10 +101,10 @@ fn plant_shape<'a>(placed: &PlacedInstance, types: &[StoredType], outlines: &'a 
 type Outlines = Vec<Option<Arc<MeshOutline>>>;
 
 /// A layer and its types' outlines.
-type Layer<'a> = (&'a StoredFoliageComponent, Outlines);
+type Layer<'a> = (&'a FoliageVolume, Outlines);
 
 fn layers(world: &World, object: Entity) -> Vec<Layer<'_>> {
-    pulsar_scene_model::attachments::enabled_components_of::<StoredFoliageComponent>(world, object)
+    pulsar_scene_model::attachments::enabled_components_of::<FoliageVolume>(world, object)
         .into_iter()
         .map(|(entity, layer)| (layer, outlines_of(world, entity, layer)))
         .collect()
@@ -112,7 +112,7 @@ fn layers(world: &World, object: Entity) -> Vec<Layer<'_>> {
 
 /// The outlines the meshes' host has written into the wants `stored_host` keeps on the layer's
 /// entity, one a type. Wants of another file (the frame a layer is rebound) are not this layer's.
-fn outlines_of(world: &World, entity: Entity, layer: &StoredFoliageComponent) -> Outlines {
+fn outlines_of(world: &World, entity: Entity, layer: &FoliageVolume) -> Outlines {
     let wants = world.get::<ImpostorWants>(entity).map(|wants| wants.0.as_slice()).unwrap_or_default();
     layer
         .types
@@ -178,7 +178,7 @@ fn pick_layer((layer, outlines): &Layer<'_>, n: usize, origin: Vec3, direction: 
 
 /// The plants whose middle (halfway up from the base) is inside the volume.
 fn stored_pick_volume(world: &World, object: Entity, volume: &SelectionVolume, limit: usize) -> VolumeHits {
-    let layers = pulsar_scene_model::attachments::enabled_components_of::<StoredFoliageComponent>(world, object);
+    let layers = pulsar_scene_model::attachments::enabled_components_of::<FoliageVolume>(world, object);
     let shown = is_shown(world, object);
     select_in(layers.iter().map(|(_, layer)| *layer).filter(|_| shown), volume, limit)
 }
@@ -193,7 +193,7 @@ fn middle_of(placed: &PlacedInstance, types: &[StoredType]) -> Vec3 {
 /// A cell wholly inside the volume is taken as one range without reading its plants; only the
 /// cells across its edges are tested plant by plant. At most `limit` plants.
 fn select_in<'a>(
-    layers: impl Iterator<Item = &'a StoredFoliageComponent>,
+    layers: impl Iterator<Item = &'a FoliageVolume>,
     volume: &SelectionVolume,
     limit: usize,
 ) -> VolumeHits {
@@ -286,9 +286,9 @@ mod tests {
     use crate::stored_pick::tests::fixture;
     use helio_mesh_api::ImpostorWant;
 
-    fn layer(cells_per_side: i32, per_cell: usize) -> StoredFoliageComponent {
+    fn layer(cells_per_side: i32, per_cell: usize) -> FoliageVolume {
         let file = fixture(cells_per_side, per_cell);
-        StoredFoliageComponent {
+        FoliageVolume {
             enabled: true,
             cells: Arc::from(file.cells.as_slice()),
             instances: Arc::from(file.instances.as_slice()),
@@ -299,7 +299,7 @@ mod tests {
     }
 
     /// The plant `index`'s base in the layer's space, from its record.
-    fn base_of(layer: &StoredFoliageComponent, index: u32) -> Vec3 {
+    fn base_of(layer: &FoliageVolume, index: u32) -> Vec3 {
         let at = layer.cells.partition_point(|c| c.first <= index) - 1;
         let p = placed_instance(&layer.cells[at], &layer.instances[index as usize], layer.cell_edge);
         Vec3::new(p.position[0] as f32, p.position[1] as f32, p.position[2] as f32)

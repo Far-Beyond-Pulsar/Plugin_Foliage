@@ -24,7 +24,7 @@
 //! `VgRun::instance_count` key, and every row past it is zero, kept so by a trim of the rows
 //! between this frame's count and the last one's (never a clear of the buffer).
 //!
-//! Virtual geometry is opt-in per layer (`StoredFoliageComponent::virtual_geometry`): the cull lists a
+//! Virtual geometry is opt-in per layer (`FoliageVolume::virtual_geometry`): the cull lists a
 //! plant near only for a layer that asked and a type whose asset is resident. This pass is a graph
 //! member, and the run's gate open, only while some layer's flag is set (`holds_rows` of the flags'
 //! column: every word zero is dead rows), so with no layer asking nothing of it is scheduled.

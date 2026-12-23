@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::{Arc, OnceLock};
 
-use crate::StoredFoliageComponent;
+use crate::FoliageVolume;
 use pulsar_scene_model::shown::is_shown;
 
 /// The cell table of one loaded layer: coordinate to index, and the layer's box.
@@ -218,7 +218,7 @@ pub fn cell_enter(cell: &StoredCell, origin: Vec3, direction: Vec3, t_in: f32, t
     Some(enter.max(0.0))
 }
 
-impl StoredFoliageComponent {
+impl FoliageVolume {
     /// The cell table, built on first use.
     pub fn pick_grid(&self) -> &StoredPickGrid {
         self.pick.get_or_init(|| StoredPickGrid::build(&self.cells))
@@ -232,7 +232,7 @@ pub fn stored_local_bounds(world: &World, object: Entity) -> Option<(Vec3, Vec3)
     if !is_shown(world, object) {
         return None;
     }
-    let layers = pulsar_scene_model::attachments::enabled_components_of::<StoredFoliageComponent>(world, object);
+    let layers = pulsar_scene_model::attachments::enabled_components_of::<FoliageVolume>(world, object);
     let mut union: Option<(Vec3, Vec3)> = None;
     for (_, layer) in layers {
         let Some((lo, hi)) = layer.pick_grid().bounds() else { continue };
@@ -247,7 +247,7 @@ pub fn stored_local_bounds(world: &World, object: Entity) -> Option<(Vec3, Vec3)
 /// A local ray against the object's stored layers' cells
 /// (`ContentGeometryRegistration::hit`): `None` without a loaded layer.
 pub fn stored_hit(world: &World, object: Entity, origin: Vec3, direction: Vec3) -> Option<Option<f32>> {
-    let layers = pulsar_scene_model::attachments::enabled_components_of::<StoredFoliageComponent>(world, object);
+    let layers = pulsar_scene_model::attachments::enabled_components_of::<FoliageVolume>(world, object);
     let mut any = false;
     let mut nearest: Option<f32> = None;
     for (_, layer) in layers {

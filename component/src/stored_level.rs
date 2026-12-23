@@ -4,7 +4,7 @@
 //! otherwise empty object) is rewritten: those objects are removed and their
 //! placements go to stored layers, one per plant category (trees, shrubs,
 //! ground cover, ...), each its own [`StoredFoliage`] file and its own
-//! `StoredFoliageComponent` object, so a category has its own settings. The
+//! `FoliageVolume` object, so a category has its own settings. The
 //! level keeps everything else (terrain, rivers, rocks, lights, whatever is
 //! not a plant).
 //!
@@ -386,7 +386,7 @@ pub fn extract(level: &mut impl LevelDoc, rules: &PlantRules, cell_edge: Option<
 }
 
 /// Appends the object that makes a level read a stored file: one empty object named for its
-/// `category` with a `StoredFoliageComponent` naming `file` (project-relative), impostors only
+/// `category` with a `FoliageVolume` naming `file` (project-relative), impostors only
 /// (`virtual_geometry` off, written explicitly). Returns the new object's id. A level converted by
 /// [`extract`] is not self-contained without one per layer.
 pub fn add_layer(level: &mut impl LevelDoc, category: &str, file: &str) -> String {
@@ -400,7 +400,7 @@ pub fn add_layer(level: &mut impl LevelDoc, category: &str, file: &str) -> Strin
         "scene_path": name, "props": {}
     });
     let component = serde_json::json!([{
-        "class_name": crate::stored::STORED_FOLIAGE_CLASS_NAME, "enabled": true,
+        "class_name": crate::stored::FOLIAGE_VOLUME_CLASS_NAME, "enabled": true,
         "data": {"file": file, "enabled": true, "virtual_geometry": false}
     }]);
     level.push_object(&id, object, component);
@@ -549,11 +549,11 @@ mod tests {
         assert_eq!(level["objects"].as_array().unwrap().len(), 4);
         assert_eq!(level["objects"][3]["name"], "Stored foliage: shrubs");
         let component = &level["components"][&second][0];
-        assert_eq!(component["class_name"], "StoredFoliageComponent");
+        assert_eq!(component["class_name"], "FoliageVolume");
         assert_eq!(component["data"]["file"], "scene/f_shrubs.foliage");
         assert_eq!(component["data"]["virtual_geometry"], false);
         // The component decodes from exactly this data.
-        let decoded: crate::stored::StoredFoliageComponent = serde_json::from_value(component["data"].clone()).unwrap();
+        let decoded: crate::stored::FoliageVolume = serde_json::from_value(component["data"].clone()).unwrap();
         assert_eq!((decoded.file.as_str(), decoded.enabled, decoded.virtual_geometry), ("scene/f_shrubs.foliage", true, false));
     }
 
