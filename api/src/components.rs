@@ -35,6 +35,7 @@ unsafe impl pulsar_scenedb::Pod for FoliageTypeRow {}
 
 /// The buffer the renderer reads [`FoliageTypeRow`]s from. Engines produce it
 /// (a SceneDB component stored under this key, or a scene derivation).
+#[cfg(feature = "gpu")]
 pub const FOLIAGE_TYPES: helio_core::BufferContract<FoliageTypeRow> =
     helio_core::BufferContract::new("foliage_types");
 
@@ -53,9 +54,11 @@ unsafe impl pulsar_scenedb::Pod for FoliageLayerRow {}
 /// (a SceneDB component stored under this key, or a scene derivation).
 /// The authored foliage source rows the type, layer and wind tables are derived from: 48
 /// words a row, the type's density first. Only foliage writes it.
+#[cfg(feature = "gpu")]
 pub const FOLIAGE_SOURCES: helio_core::BufferContract<[u32; 48]> =
     helio_core::BufferContract::new("foliage_sources");
 
+#[cfg(feature = "gpu")]
 pub const FOLIAGE_LAYERS: helio_core::BufferContract<FoliageLayerRow> =
     helio_core::BufferContract::new("foliage_layers");
 
@@ -82,6 +85,7 @@ unsafe impl pulsar_scenedb::Pod for FoliageInteractorRow {}
 
 /// The buffer the renderer reads [`FoliageInteractorRow`]s from. Engines produce it
 /// (a SceneDB component stored under this key, or a scene derivation).
+#[cfg(feature = "gpu")]
 pub const FOLIAGE_INTERACTORS: helio_core::BufferContract<FoliageInteractorRow> =
     helio_core::BufferContract::new("foliage_interactors");
 
@@ -141,6 +145,7 @@ unsafe impl pulsar_scenedb::Pod for FoliageWindRow {}
 
 /// The buffer the renderer reads [`FoliageWindRow`]s from. Engines produce it
 /// (a SceneDB component stored under this key, or a scene derivation).
+#[cfg(feature = "gpu")]
 pub const FOLIAGE_WIND: helio_core::BufferContract<FoliageWindRow> =
     helio_core::BufferContract::new("foliage_wind");
 
