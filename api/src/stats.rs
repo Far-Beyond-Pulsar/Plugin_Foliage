@@ -34,6 +34,9 @@ pub const STORED_NO_ATLAS: &str = "foliage.stored.no_atlas";
 /// within the budget.
 pub const STORED_FILLED: &str = "foliage.stored.filled";
 pub const STORED_MISSING: &str = "foliage.stored.missing";
+/// Plants inside the view left out because they are past their kind's draw distance
+/// (`FoliageVolume::draw_distances`), a cell wholly past it by its plants.
+pub const STORED_PAST_DISTANCE: &str = "foliage.stored.past_draw_distance";
 /// Plants the largest sun shadow face of the last frames listed as casters (read back a frame or two
 /// late; the last value is reported every frame).
 pub const STORED_SHADOW_PLANTS: &str = "foliage.stored.shadow_plants";

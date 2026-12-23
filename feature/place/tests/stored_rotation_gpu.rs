@@ -95,7 +95,7 @@ impl Scene {
             instance_handles: upload(device, "instance handles", &[[0u32, layer.instances.len() as u32]]),
             cells: upload(device, "cells", &layer.cells),
             cell_handles: upload(device, "cell handles", &[[0u32, layer.cells.len() as u32]]),
-            types: upload(device, "types", &[StoredTypeGpu { radius: RADIUS, height: HEIGHT, asset_slot: u32::MAX, flags: 0 }]),
+            types: upload(device, "types", &[StoredTypeGpu { radius: RADIUS, height: HEIGHT, draw_ends: 0, flags: 0 }]),
             type_handles: upload(device, "type handles", &[[0u32, 1]]),
             type_atlas: upload(device, "type atlas", &[StoredTypeAtlas { key: ATLAS }]),
             ready: upload(

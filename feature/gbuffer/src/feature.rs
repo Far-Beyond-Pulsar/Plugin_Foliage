@@ -227,6 +227,7 @@ impl Feature for FoliageFeature {
         registrar.consumes(helio_foliage_api::STORED_TYPES);
         registrar.consumes(helio_foliage_api::STORED_TYPE_ATLAS);
         registrar.consumes(helio_foliage_api::STORED_LAYER_ROWS);
+        registrar.consumes(helio_foliage_api::STORED_LIMITED_ROWS);
         registrar.consumes(helio_mesh_api::IMPOSTOR_READY);
         // Blades and tufts are placed on the GPU from the layers: no
         // acceleration structure holds them.

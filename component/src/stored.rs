@@ -7,8 +7,10 @@
 //! only takes the finished `Arc` ([`bind`] runs during `World::pump_assets`),
 //! so a level's trees never cost a frame.
 
+mod draw_distance;
 #[cfg(feature = "gpu")]
 mod file;
+pub use draw_distance::*;
 #[cfg(feature = "gpu")]
 pub use file::*;
 
@@ -64,6 +66,12 @@ pub struct FoliageVolume {
     #[property]
     #[serde(default = "enabled")]
     pub receives_decals: bool,
+
+    /// How far the plants of each kind are drawn. Their Clade, their impostor and the shadow they
+    /// cast end at the same distance. Empty: every plant is drawn at any distance.
+    #[property]
+    #[serde(default)]
+    pub draw_distances: Vec<PlantDrawDistance>,
 
     /// The file as the world resolves it: set from `file`, never saved.
     #[serde(skip)]
@@ -137,6 +145,7 @@ impl Default for FoliageVolume {
             enabled: false,
             virtual_geometry: false,
             receives_decals: true,
+            draw_distances: Vec::new(),
             asset: AssetId::ZERO,
             key: StoredLayerKey::default(),
             type_key: StoredLayerKey::default(),
@@ -221,7 +230,7 @@ fn property_written(component: &mut FoliageVolume, property: Option<&str>) {
     }
     // Without a renderer there are no tables to lay out.
     #[cfg(feature = "gpu")]
-    if property == Some("receives_decals") {
+    if matches!(property, Some("receives_decals" | "draw_distances")) {
         component.lay_out_types();
     }
 }

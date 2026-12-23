@@ -166,6 +166,8 @@ const W_SETTLE_DISPATCH: u32 = 16u;
 const W_MISSING: u32 = 19u;
 // Plants past the switch size listed near because their type has no resident atlas.
 const W_FILLED: u32 = 20u;
+// Plants in view past the distance their kind is drawn to, those of whole cells included. The first half's.
+const W_ENDED: u32 = 21u;
 
 // A bit of a `late_plants` entry's `kind_class`, above the class bits and below the depth bin: the plant
 // was decided a far point (listed from the end of the list). Taken off before the entry is listed.
@@ -374,6 +376,11 @@ fn cs_cells(
             return;
         }
     }
+    // Every plant of the cell is past its kind's draw distance.
+    if away - bounds.radius >= stored_layer_end(layer) {
+        atomicAdd(&work[W_ENDED], cell.count);
+        return;
+    }
     // A cell the last frame's depth hid is set aside for the second half, which lists it unless this
     // frame's depth hides it too. Not a cell that can hold a plant drawn with its geometry (those are
     // listed before the second half runs), and not one the list has no room for: both are listed here.
@@ -450,6 +457,11 @@ fn stored_decide(source: vec2<u32>, cell: StoredCell, index: u32, type_base: u32
         return dropped;
     }
     if cull.draw_distance > 0.0 && away - reach > cull.draw_distance {
+        return dropped;
+    }
+    // Past the distance its kind is drawn to: neither its Clade, its impostor nor its point.
+    if away >= stored_draw_end(kind_info, index) {
+        atomicAdd(&wg_ended, 1u);
         return dropped;
     }
     var class_ = CLASS_NEAR;
@@ -582,6 +594,7 @@ var<workgroup> wg_near: atomic<u32>;
 var<workgroup> wg_far: atomic<u32>;
 var<workgroup> wg_missing: atomic<u32>;
 var<workgroup> wg_filled: atomic<u32>;
+var<workgroup> wg_ended: atomic<u32>;
 var<workgroup> wg_point_base: u32;
 var<workgroup> wg_listed_base: u32;
 var<workgroup> wg_deferred_base: u32;
@@ -730,6 +743,10 @@ fn stored_tally(lane: u32, tested: u32) {
         if filled != 0u {
             atomicAdd(&work[W_FILLED], filled);
         }
+        let ended = atomicLoad(&wg_ended);
+        if ended != 0u {
+            atomicAdd(&work[W_ENDED], ended);
+        }
     }
 }
 
@@ -746,6 +763,7 @@ fn stored_cell_plants(listed_cell: u32, lane: u32, late_stage: bool) {
         atomicStore(&wg_far, 0u);
         atomicStore(&wg_missing, 0u);
         atomicStore(&wg_filled, 0u);
+        atomicStore(&wg_ended, 0u);
     }
     // A barrier too: the planes and the counters above are published.
     let count = workgroupUniformLoad(&wg_count);
@@ -900,6 +918,7 @@ fn cs_late_plants(
         atomicStore(&wg_far, 0u);
         atomicStore(&wg_missing, 0u);
         atomicStore(&wg_filled, 0u);
+        atomicStore(&wg_ended, 0u);
     }
     var decision = StoredDecision(STORED_DROPPED, StoredVisible(0u, 0u, 0u, 0u), CLADE_NONE);
     let at = workgroup_id.x * WG_SIZE + lane;

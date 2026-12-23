@@ -27,6 +27,9 @@ struct TracedParams {
     _pad0: u32,
     // The frame's world origin: plants are in world metres, the grid relative to it.
     origin: vec4<f32>,
+    // xyz: the point the plants' draw distances are measured from, frame space, w: how much farther than its
+    // own distance a plant casts (`stored_shadow.wgsl`, `ShadowCullParams`).
+    eye: vec4<f32>,
 }
 
 // The grid's cells, as its builder declares them (an atomic count while it is built).
@@ -161,6 +164,10 @@ fn cs_cells(
     if (covered.y & 0xffffu) < (covered.x & 0xffffu) {
         return;
     }
+    // Every plant of the cell is past its kind's draw distance.
+    if distance(0.5 * (low + high), params.eye.xyz) - 0.5 * distance(low, high) >= stored_layer_end(layer) + params.eye.w {
+        return;
+    }
     let slot = atomicAdd(&cell_args[3], 1u);
     if slot < params.cell_capacity {
         cell_list[slot] = vec2<u32>(layer, at);
@@ -200,6 +207,11 @@ fn cs_plants(
             continue;
         }
         let base = stored_position(record, cell, cell.edge) - params.origin.xyz;
+        // A plant past its kind's draw distance casts nothing (the sphere the cull measures it by).
+        let sphere = stored_sphere(base, stored_up(instance, cell, scale), scale, info.radius, info.height);
+        if distance(sphere.xyz, params.eye.xyz) >= stored_draw_end(info, instance) + params.eye.w {
+            continue;
+        }
         let model = stored_model(instance, cell, base);
         // The type's box in mesh space, a little wider, placed: its corners' extent across the sun and the
         // sphere around it.

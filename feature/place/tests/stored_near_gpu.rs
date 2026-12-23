@@ -125,9 +125,9 @@ fn run_listed(
     near_list: &[u32],
 ) -> Outcome {
     let types = [
-        StoredTypeGpu { radius: 2.0, height: 6.0, asset_slot: u32::MAX, flags: 0 },
+        StoredTypeGpu { radius: 2.0, height: 6.0, draw_ends: 0, flags: 0 },
         // Takes no decals.
-        StoredTypeGpu { radius: 1.0, height: 3.0, asset_slot: u32::MAX, flags: helio_mesh_api::INSTANCE_FLAG_NO_DECALS },
+        StoredTypeGpu { radius: 1.0, height: 3.0, draw_ends: 0, flags: helio_mesh_api::INSTANCE_FLAG_NO_DECALS },
     ];
     let key = |mesh: &str| owned_geometry_key(mesh, "");
     let type_geometry = [StoredTypeGeometry::new(key("a.mesh")), StoredTypeGeometry::new(key("b.mesh"))];

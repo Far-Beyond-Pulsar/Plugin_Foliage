@@ -39,7 +39,7 @@ pub const STORED_TRACED_SNIPPETS: [helio_core::shader::ShaderSnippet; 7] = [
 /// The shader as given to the shader loader.
 pub const STORED_TRACED_SOURCE: &str = include_str!("../shaders/stored_traced.wgsl");
 
-/// Mirrors `TracedParams` (32 bytes).
+/// Mirrors `TracedParams` (48 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct StoredTracedParams {
@@ -48,9 +48,10 @@ pub struct StoredTracedParams {
     pub slot_count: u32,
     pub _pad: u32,
     pub origin: [f32; 4],
+    pub eye: [f32; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<StoredTracedParams>() == 32);
+const _: () = assert!(std::mem::size_of::<StoredTracedParams>() == 48);
 
 /// The bind group layout of `stored_traced.wgsl`: the params, nine read pools, the grid's frame and dispatch
 /// words (read), the grid's counters, cells and casters, the cell list and its dispatch (written).
@@ -219,6 +220,7 @@ impl TracedCasterSource for StoredTracedSource {
             slot_count: IMPOSTOR_MAX_SLOTS,
             _pad: 0,
             origin: grid.origin,
+            eye: crate::stored_shadow::limits_eye(pools.limits_eye, grid.origin),
         };
         (grid.write)(&resources.params, 0, bytemuck::bytes_of(&params));
         let held = vec![
@@ -285,9 +287,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_parameters_are_the_shader_s_thirty_two_bytes() {
-        assert_eq!(std::mem::size_of::<StoredTracedParams>(), 32);
+    fn the_parameters_are_the_shader_s_forty_eight_bytes() {
+        assert_eq!(std::mem::size_of::<StoredTracedParams>(), 48);
         assert_eq!(std::mem::offset_of!(StoredTracedParams, origin), 16);
+        assert_eq!(std::mem::offset_of!(StoredTracedParams, eye), 32);
     }
 
     #[test]

@@ -459,6 +459,8 @@ impl StoredCullStages {
     /// word counting those drawn as their Clade past the switch size for want of an atlas.
     pub const W_MISSING: u32 = 19;
     pub const W_FILLED: u32 = 20;
+    /// Word counting the plants in view past the distance their kind is drawn to.
+    pub const W_ENDED: u32 = 21;
 
     /// Cells the second half holds: every cell a frame can list.
     pub const LATE_CELL_CAPACITY: u32 = CELL_CAPACITY;
@@ -658,7 +660,9 @@ pub struct StoredCullPass {
     clade_asked: (u32, u32),
     /// The plants without a resident atlas, read back with them.
     stand_ins: StandIns,
-    stats: Option<(helio_core::FrameStats, [helio_core::stats::StatSlot; 2])>,
+    /// The plants past their kind's draw distance, read back with them.
+    ended: u32,
+    stats: Option<(helio_core::FrameStats, [helio_core::stats::StatSlot; 3])>,
     clade_readback: Option<(helio_core::gpu_cache::PooledBuffer, Arc<AtomicBool>, bool)>,
     clade_readbacks: helio_core::gpu_cache::ReadbackPool,
     pub layer_count: u32,
@@ -727,10 +731,11 @@ impl StoredCullPass {
         self
     }
 
-    /// Reports the plants drawn as Clades for want of an atlas and those nothing draws.
+    /// Reports the plants drawn as Clades for want of an atlas, those nothing draws and those past their kind's
+    /// draw distance.
     pub fn with_stats(mut self, stats: &helio_core::FrameStats) -> Self {
-        use helio_foliage_api::stats::{STORED_FILLED, STORED_MISSING};
-        self.stats = Some((stats.clone(), [stats.slot(STORED_FILLED), stats.slot(STORED_MISSING)]));
+        use helio_foliage_api::stats::{STORED_FILLED, STORED_MISSING, STORED_PAST_DISTANCE};
+        self.stats = Some((stats.clone(), [STORED_FILLED, STORED_MISSING, STORED_PAST_DISTANCE].map(|name| stats.slot(name))));
         self
     }
 
@@ -752,18 +757,19 @@ impl StoredCullPass {
             return;
         }
         let words = {
-            let view = buffer.slice(..16).get_mapped_range();
+            let view = buffer.slice(..20).get_mapped_range();
             view.map(|bytes| {
                 let word = |i: usize| u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
-                [word(0), word(4), word(8), word(12)]
+                [word(0), word(4), word(8), word(12), word(16)]
             })
             .unwrap_or_default()
         };
         buffer.unmap();
         self.clade_readback = None;
-        let [asked, kept, missing, filled] = words;
+        let [asked, kept, missing, filled, ended] = words;
         self.clade_asked = (asked, kept);
         self.stand_ins = StandIns { missing, filled };
+        self.ended = ended;
         self.rows.set_kept(kept);
     }
 
@@ -836,6 +842,7 @@ impl StoredCullPass {
             rows_capped: false,
             clade_asked: (0, 0),
             stand_ins: StandIns::default(),
+            ended: 0,
             stats: None,
             clade_readback: None,
             clade_readbacks: helio_core::gpu_cache::ReadbackPool::new("Stored Foliage Clade Readback"),
@@ -917,9 +924,10 @@ impl RenderPass for StoredCullPass {
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
         self.follow_clades();
-        if let Some((stats, [filled, missing])) = self.stats.as_ref() {
+        if let Some((stats, [filled, missing, ended])) = self.stats.as_ref() {
             stats.add(*filled, u64::from(self.stand_ins.filled));
             stats.add(*missing, u64::from(self.stand_ins.missing));
+            stats.add(*ended, u64::from(self.ended));
         }
         let live = self.live.get();
         self.drawn = live;
@@ -1076,9 +1084,10 @@ impl RenderPass for StoredCullPass {
         if self.clade_readback.is_none() {
             const _: () = assert!(CLADE_KEPT == CLADE_ASKED + 1);
             const _: () = assert!(StoredCullStages::W_FILLED == StoredCullStages::W_MISSING + 1);
-            let buffer = self.clade_readbacks.get(ctx.device, 16);
+            const _: () = assert!(StoredCullStages::W_ENDED == StoredCullStages::W_MISSING + 2);
+            let buffer = self.clade_readbacks.get(ctx.device, 20);
             encoder.copy_buffer_to_buffer(&self.buffers.clade, u64::from(CLADE_ASKED) * 4, &buffer, 0, 8);
-            encoder.copy_buffer_to_buffer(&self.buffers.work, u64::from(StoredCullStages::W_MISSING) * 4, &buffer, 8, 8);
+            encoder.copy_buffer_to_buffer(&self.buffers.work, u64::from(StoredCullStages::W_MISSING) * 4, &buffer, 8, 12);
             self.clade_readback = Some((buffer, Arc::new(AtomicBool::new(false)), false));
         }
         // What was set aside waits for the second half, with what this half culled with.
@@ -1242,6 +1251,7 @@ mod tests {
             ("W_SETTLE_DISPATCH", StoredCullStages::W_SETTLE_DISPATCH),
             ("W_MISSING", StoredCullStages::W_MISSING),
             ("W_FILLED", StoredCullStages::W_FILLED),
+            ("W_ENDED", StoredCullStages::W_ENDED),
         ] {
             assert_eq!(shader_constant(name), word, "{name}");
             assert!(word < StoredCullStages::WORK_WORDS, "{name}");
@@ -1266,6 +1276,7 @@ mod tests {
                 StoredCullStages::W_NEAR_ASKED,
                 StoredCullStages::W_MISSING,
                 StoredCullStages::W_FILLED,
+                StoredCullStages::W_ENDED,
             ] {
                 assert!(!(dispatch..dispatch + 3).contains(&counter));
             }

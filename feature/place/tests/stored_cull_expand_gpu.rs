@@ -108,7 +108,7 @@ fn run_scene(
     let camera = GpuCameraUniforms::new(view, proj, eye, 0.1, 1000.0, 1, [0.0; 2], proj * view);
     let cameras = upload(device, "cameras", &[camera, camera]);
 
-    let types = [StoredTypeGpu { radius: 2.0, height: 6.0, asset_slot: u32::MAX, flags: 0 }; 3];
+    let types = [StoredTypeGpu { radius: 2.0, height: 6.0, draw_ends: 0, flags: 0 }; 3];
     let layer_flags = upload(device, "layer flags", &[0u32]);
     // The layer is the entity at row 100: past `MAX_LAYERS`, as a level with many entities has it.
     let handles = |handle: [u32; 2]| {

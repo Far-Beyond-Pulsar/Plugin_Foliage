@@ -141,7 +141,12 @@ pub const CLADE_EYE_STEP: f64 = 1.0;
 /// The point the Clades' distances are measured from, in world space, for an eye at `eye`: `held`, the last
 /// one, until the eye is [`CLADE_EYE_STEP`] away from it.
 pub fn held_eye(held: Option<DVec3>, eye: DVec3) -> DVec3 {
-    held.filter(|held| held.distance_squared(eye) <= CLADE_EYE_STEP * CLADE_EYE_STEP).unwrap_or(eye)
+    held_within(held, eye, CLADE_EYE_STEP)
+}
+
+/// `held`, until `eye` is more than `step` metres away from it: then `eye`.
+pub(crate) fn held_within(held: Option<DVec3>, eye: DVec3, step: f64) -> DVec3 {
+    held.filter(|held| held.distance_squared(eye) <= step * step).unwrap_or(eye)
 }
 
 #[cfg(test)]

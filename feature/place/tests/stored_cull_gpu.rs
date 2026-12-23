@@ -16,7 +16,7 @@ mod common;
 
 use common::{read, software_device, upload};
 use helio_foliage_api::{
-    PlacedInstance, StoredCounters, StoredFoliage, StoredType, StoredTypeAtlas, StoredTypeGeometry, StoredTypeGpu, StoredVisible,
+    pack_draw_ends, plant_draw_end, PlacedInstance, StoredCounters, StoredFoliage, StoredType, StoredTypeAtlas, StoredTypeGeometry, StoredTypeGpu, StoredVisible,
     CLASS_FAR, CLASS_NEAR, LAYER_KEEP_CLASSIC, LAYER_VIRTUAL_GEOMETRY, STORED_NEAR_LIST_COUNT_WORD,
     STORED_NEAR_LIST_HEADER_WORDS, STORED_NEAR_LIST_OVERFLOW_WORD,
 };
@@ -66,6 +66,8 @@ struct Setup {
     /// Whether type 0's and type 1's impostor atlases are resident, with plants that have none filled in
     /// (`foliage.fill_missing_stand_ins`); `None`: the setting is off.
     atlases: Option<[bool; 2]>,
+    /// Where type 0's and type 1's plants stop being drawn (`pack_draw_ends`).
+    draw_ends: [u32; 2],
 }
 
 impl Default for Setup {
@@ -84,6 +86,7 @@ impl Default for Setup {
             late: None,
             late_plants: StoredCullStages::LATE_PLANT_CAPACITY,
             atlases: None,
+            draw_ends: [0; 2],
         }
     }
 }
@@ -214,8 +217,8 @@ fn cull(device: &wgpu::Device, queue: &wgpu::Queue, setup: &Setup) -> Outcome {
         device,
         "types",
         &[
-            StoredTypeGpu { radius: 2.0, height: 6.0, asset_slot: u32::MAX, flags: 0 },
-            StoredTypeGpu { radius: 1.0, height: 3.0, asset_slot: u32::MAX, flags: 0 },
+            StoredTypeGpu { radius: 2.0, height: 6.0, draw_ends: setup.draw_ends[0], flags: 0 },
+            StoredTypeGpu { radius: 1.0, height: 3.0, draw_ends: setup.draw_ends[1], flags: 0 },
         ],
     );
     let type_handles = upload(device, "type handles", &[[0u32, 2]]);
@@ -326,6 +329,47 @@ fn a_layer_without_the_flag_draws_its_near_plants_with_the_classic_drawer() {
     assert_eq!(out.classes.len(), 4, "every plant is in view: {:?}", out.classes);
     assert!(out.classes.iter().all(|&(_, class)| class == CLASS_NEAR), "{:?}", out.classes);
     assert_eq!((out.counters.near, out.counters.far), (4, 0));
+}
+
+/// A plant past its kind's draw distance is in no list, whatever would have drawn it, and is counted.
+#[test]
+fn a_plant_past_its_kinds_draw_distance_is_not_listed() {
+    let Some((device, queue)) = software_device() else {
+        eprintln!("skipped: no software adapter");
+        return;
+    };
+    let plants = |out: &Outcome| out.classes.iter().map(|&(plant, _)| plant).collect::<Vec<_>>();
+    // Type 0's plants have their middles 14.2, 28.3 and 42.4 m from the eye, type 1's is not limited.
+    let ends = [pack_draw_ends(35.0, 35.0), 0];
+    for setup in [
+        Setup::default(),
+        Setup { switch_pixels: 10_000.0, ..Setup::default() },
+        Setup { flags: LAYER_VIRTUAL_GEOMETRY, placements: [100, 100], clade_budget: 1 << 19, frames: 2, ..Setup::default() },
+    ] {
+        let out = cull(&device, &queue, &Setup { draw_ends: ends, ..setup });
+        assert_eq!((plants(&out), out.word(StoredCullStages::W_ENDED)), (vec![0, 1, 3], 1));
+        assert_eq!(plants(&cull(&device, &queue, &setup)), [0, 1, 2, 3]);
+    }
+    let points = Setup { switch_pixels: 10_000.0, point_pixels: 10_000.0, draw_ends: ends, ..Setup::default() };
+    assert_eq!(cull(&device, &queue, &points).points.len(), 3);
+    // Inside the fade a plant ends where the Rust twin says.
+    for end in [30.0, 60.0, 90.0, 120.0] {
+        let fade = pack_draw_ends(5.0, end);
+        let out = cull(&device, &queue, &Setup { draw_ends: [fade; 2], ..Setup::default() });
+        let kept: Vec<u32> = (0..4u32)
+            .filter(|&plant| {
+                let (along, up) = if plant < 3 { (10.0 * (plant + 1) as f32, 1.0) } else { (40.0, -0.5) };
+                glam::Vec3::new(along, up, along).length() < plant_draw_end(fade, plant).unwrap()
+            })
+            .collect();
+        assert_eq!(plants(&out), kept, "fade 5 to {end} m");
+    }
+    // A cell with every kind past its end is left whole, its plants counted.
+    let far = Setup { offset: 700.0, draw_ends: [pack_draw_ends(0.0, 100.0); 2], ..Setup::default() };
+    let out = cull(&device, &queue, &far);
+    assert_eq!((out.counters.cells, out.counters.tested, out.word(StoredCullStages::W_ENDED)), (0, 0, 4));
+    let one_unlimited = cull(&device, &queue, &Setup { draw_ends: [far.draw_ends[0], 0], ..far });
+    assert_eq!((plants(&one_unlimited), one_unlimited.word(StoredCullStages::W_ENDED)), (vec![3], 3));
 }
 
 #[test]

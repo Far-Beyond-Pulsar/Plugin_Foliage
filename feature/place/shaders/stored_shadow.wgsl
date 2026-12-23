@@ -36,6 +36,10 @@ struct ShadowCullParams {
     _pad2: u32,
     // The frame's world origin: plants are in world metres, the faces relative to it.
     origin: vec4<f32>,
+    // xyz: the point the plants' draw distances are measured from, frame space (held, `stored_shadow.rs`),
+    // w: how much farther than its own distance a plant casts, so that none in view lacks its shadow while the
+    // point is held.
+    eye: vec4<f32>,
 }
 
 const WG_SIZE: u32 = 64u;
@@ -124,6 +128,9 @@ fn cs_cells(
             return;
         }
     }
+    if distance(center, job.eye.xyz) - radius >= stored_layer_end(layer) + job.eye.w {
+        return;
+    }
     let slot = atomicAdd(&cell_args[3], 1u);
     if slot < job.cell_capacity {
         cell_list[slot] = vec2<u32>(layer, at);
@@ -163,6 +170,10 @@ fn cs_plants(
         // The sphere the impostor expansion draws the plant by (`stored_sphere`).
         let sphere = stored_sphere(base, stored_up(instance, cell, scale), scale, info.radius, info.height);
         if !sphere_vs_frustum(sphere.xyz, sphere.w, planes) {
+            continue;
+        }
+        // A plant past its kind's draw distance casts nothing.
+        if distance(sphere.xyz, job.eye.xyz) >= stored_draw_end(info, instance) + job.eye.w {
             continue;
         }
         let slot = atomicAdd(&counters[C_VISIBLE], 1u);

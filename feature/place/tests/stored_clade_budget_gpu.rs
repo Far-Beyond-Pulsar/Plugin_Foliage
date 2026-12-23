@@ -114,7 +114,7 @@ impl Grove {
             upload(&device, "instance handles", &[[0u32, layer.instances.len() as u32]]),
             upload(&device, "cells", &layer.cells),
             upload(&device, "cell handles", &[[0u32, layer.cells.len() as u32]]),
-            upload(&device, "types", &[StoredTypeGpu { radius: 2.0, height: 6.0, asset_slot: u32::MAX, flags: 0 }]),
+            upload(&device, "types", &[StoredTypeGpu { radius: 2.0, height: 6.0, draw_ends: 0, flags: 0 }]),
             upload(&device, "type handles", &[[0u32, 1]]),
             upload(&device, "layer flags", &[LAYER_VIRTUAL_GEOMETRY]),
             upload(&device, "layer flag handles", &[[0u32, 1]]),
