@@ -35,6 +35,8 @@ const TEXEL: ImpostorThumbTexel = ImpostorThumbTexel { look: [114, 161, 81, 128]
 struct Atlas {
     views: [u32; 3],
     thumbs: Vec<ImpostorThumbTexel>,
+    /// The light its texels let through, packed (`impostor_light_through`; 0: the colour's).
+    through: u32,
 }
 
 /// The first texel of a thumb's right or upper half.
@@ -48,7 +50,7 @@ const RADIUS_3: u32 = 0x4200_0000;
 fn atlas(texel: impl Fn(u32, u32, u32) -> ImpostorThumbTexel) -> Atlas {
     let side = IMPOSTOR_THUMB_TEXELS;
     let thumbs = (0..4 * side * side).map(|i| texel(i / (side * side), i % side, i / side % side)).collect();
-    Atlas { views: [2, RADIUS_3, HALF_3], thumbs }
+    Atlas { views: [2, RADIUS_3, HALF_3], thumbs, through: 0 }
 }
 
 /// [`TEXEL`] all over every view.
@@ -125,9 +127,9 @@ fn run_listed(
     // The slot rows, then the view rows and thumbs the atlas's slot names.
     let mut means = vec![ImpostorMeanRow::default(); IMPOSTOR_MAX_SLOTS as usize];
     let mut thumbs = vec![ImpostorThumbTexel::default()];
-    if let Some(Atlas { views: [grid, mapping, half_extent], thumbs: held }) = atlas {
+    if let Some(Atlas { views: [grid, mapping, half_extent], thumbs: held, through }) = atlas {
         means[SLOT as usize].views = [IMPOSTOR_MAX_SLOTS, *grid, *mapping, *half_extent];
-        means.extend((0..grid * grid).map(|_| ImpostorMeanRow { surface: SURFACE, ..Default::default() }));
+        means.extend((0..grid * grid).map(|_| ImpostorMeanRow { surface: SURFACE, views: [*through, 0, 0, 0], ..Default::default() }));
         thumbs = held.clone();
     }
     let means = upload(device, "means", &means);
@@ -356,6 +358,32 @@ fn a_point_takes_the_look_of_the_views_facing_the_eye() {
         assert!((look[0] - SURFACE[1]).abs() < 0.01 && (look[1] - 0.5).abs() < 0.01, "{look:?}");
         // Transmission is stored over its range (`IMPOSTOR_TRANSMISSION_SCALE`, 8), which the resolve restores.
         assert!((look[2] - SURFACE[0]).abs() < 0.01 && (look[3] - SURFACE[3] / 8.0).abs() < 0.01, "{look:?}");
+    }
+}
+
+/// A pixel of a plant whose leaves give the light through its own colour and direction holds both beside the normal,
+/// as `points_resolve.wgsl` takes them out.
+#[test]
+fn a_point_carries_its_atlas_s_light_through() {
+    let Some((device, queue)) = software_device() else {
+        eprintln!("skipped: no software adapter");
+        return;
+    };
+    // Tint steps 127, 200, 30 and a directional share of 1.
+    let through = 127 | 127 << 7 | 200 << 15 | 30 << 23;
+    let own = Atlas { through, ..plain() };
+    let out = run(&device, &queue, &row(), Some(&own), 0);
+    let even = run(&device, &queue, &row(), Some(&plain()), 0);
+    assert_eq!(out.ids, even.ids);
+    let owned: Vec<usize> = (0..out.ids.len()).filter(|&i| out.ids[i] != 0).collect();
+    assert!(!owned.is_empty());
+    for i in owned {
+        let (held, plain) = (out.pixels[i], even.pixels[i]);
+        assert_eq!([held[0], held[1], held[3]], [plain[0], plain[1], plain[3]], "all else is the same");
+        assert_eq!((held[2] & 3, plain[2] & 3), (3, 1), "marked, and no decals");
+        let share = held[2] >> 3 & 31;
+        assert_eq!((held[2] >> 1 & 0x7fff_ff80) | share << 2 | share >> 3, through);
+        assert_eq!(held[2] & 4 != 0, f32::from_bits(plain[2]) < 0.0, "the normal's sign");
     }
 }
 
