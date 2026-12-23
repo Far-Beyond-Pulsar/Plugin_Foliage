@@ -5,7 +5,7 @@ use super::FoliageComponent;
 pub(crate) fn gpu_type(
     component: &FoliageComponent,
 ) -> helio_pass_foliage_place::components::FoliageTypeRow {
-    use helio_pass_foliage_place::{FoliageKind, pack_kind_and_flags};
+    use helio_pass_foliage_place::{pack_kind_and_flags, FoliageKind};
 
     let flags = (u32::from(component.rendering.two_sided)
         * helio_pass_foliage_place::FOLIAGE_FLAG_TWO_SIDED)
@@ -124,8 +124,8 @@ impl FoliageComponent {
     /// component's default colour.
     pub fn from_type(row: &helio_pass_foliage_place::GpuFoliageType) -> Self {
         use helio_pass_foliage_place::{
-            FOLIAGE_FLAG_CASTS_SHADOW, FOLIAGE_FLAG_GROUND_COLOUR,
-            FOLIAGE_FLAG_RECEIVES_INTERACTION, FOLIAGE_FLAG_TWO_SIDED, FoliageKind, unpack_unorm8,
+            unpack_unorm8, FoliageKind, FOLIAGE_FLAG_CASTS_SHADOW, FOLIAGE_FLAG_GROUND_COLOUR,
+            FOLIAGE_FLAG_RECEIVES_INTERACTION, FOLIAGE_FLAG_TWO_SIDED,
         };
         let mut component = Self::default();
         let flags = row.flags();

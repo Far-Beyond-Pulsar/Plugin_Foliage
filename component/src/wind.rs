@@ -63,4 +63,3 @@ impl Default for WindComponent {
 // The plugin's root crate registers the class (`submit_world_component!`).
 #[world_component]
 impl WindComponent {}
-

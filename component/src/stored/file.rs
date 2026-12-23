@@ -18,8 +18,10 @@ pub(crate) struct LoadedFoliage {
 
 /// Decodes a stored foliage file (the asset loader; runs on a worker).
 pub fn load(source: &str) -> Result<AssetPayload, String> {
-    let bytes = engine_fs::virtual_fs::read_file(std::path::Path::new(source)).map_err(|e| format!("reading '{source}': {e}"))?;
-    let layer = StoredFoliage::decode(&bytes).map_err(|e: StoredError| format!("'{source}': {e}"))?;
+    let bytes = engine_fs::virtual_fs::read_file(std::path::Path::new(source))
+        .map_err(|e| format!("reading '{source}': {e}"))?;
+    let layer =
+        StoredFoliage::decode(&bytes).map_err(|e: StoredError| format!("'{source}': {e}"))?;
     // The cull visits at most this many cells a layer: a larger file would lose the rest without a word.
     if layer.cells.len() as u64 > u64::from(helio_foliage_api::MAX_CELLS_PER_LAYER) {
         return Err(format!(
@@ -55,7 +57,11 @@ pub fn bind(component: &mut StoredFoliageComponent, view: &AssetView) {
         return;
     }
     let Some(layer) = view.payload::<LoadedFoliage>() else {
-        tracing::warn!("StoredFoliageComponent: '{}' is unavailable ({:?})", component.file, view.state);
+        tracing::warn!(
+            "StoredFoliageComponent: '{}' is unavailable ({:?})",
+            component.file,
+            view.state
+        );
         component.key = StoredLayerKey::default();
         component.instances = Arc::from([]);
         component.cells = Arc::from([]);
@@ -79,7 +85,12 @@ fn take(component: &mut StoredFoliageComponent, layer: &LoadedFoliage) {
     component.type_params = layer
         .types
         .iter()
-        .map(|t| StoredTypeGpu { radius: t.radius, height: t.height, asset_slot: u32::MAX, flags: 0 })
+        .map(|t| StoredTypeGpu {
+            radius: t.radius,
+            height: t.height,
+            asset_slot: u32::MAX,
+            flags: 0,
+        })
         .collect();
     component.type_geometry = layer
         .types
@@ -109,8 +120,17 @@ mod tests {
     use helio_foliage_api::{PlacedInstance, StoredType};
 
     fn typed(virtual_geometry: bool) -> StoredFoliageComponent {
-        let mut layer = StoredFoliageComponent { virtual_geometry, enabled: true, ..Default::default() };
-        layer.types = Arc::new(vec![StoredType { mesh: "a.mesh".into(), materials: String::new(), radius: 2.0, height: 5.0 }]);
+        let mut layer = StoredFoliageComponent {
+            virtual_geometry,
+            enabled: true,
+            ..Default::default()
+        };
+        layer.types = Arc::new(vec![StoredType {
+            mesh: "a.mesh".into(),
+            materials: String::new(),
+            radius: 2.0,
+            height: 5.0,
+        }]);
         layer
     }
 
@@ -118,8 +138,13 @@ mod tests {
     fn virtual_geometry_is_off_unless_a_level_says_so() {
         let off = decode(&serde_json::json!({ "file": "a.foliage" })).unwrap();
         assert!(!off.virtual_geometry);
-        assert_eq!(off.layer_flags, vec![0], "no flag reaches the GPU, so the run never joins the graph");
-        let on = decode(&serde_json::json!({ "file": "a.foliage", "virtual_geometry": true })).unwrap();
+        assert_eq!(
+            off.layer_flags,
+            vec![0],
+            "no flag reaches the GPU, so the run never joins the graph"
+        );
+        let on =
+            decode(&serde_json::json!({ "file": "a.foliage", "virtual_geometry": true })).unwrap();
         assert!(on.virtual_geometry);
         assert_eq!(on.layer_flags, vec![LAYER_VIRTUAL_GEOMETRY]);
     }
@@ -145,8 +170,20 @@ mod tests {
     fn the_loader_decodes_a_file_and_rejects_a_damaged_one() {
         let layer = StoredFoliage::build(
             128.0,
-            vec![StoredType { mesh: "a.mesh".into(), materials: String::new(), radius: 2.0, height: 5.0 }],
-            [PlacedInstance { kind: 0, position: [3.0, 1.0, 4.0], yaw_degrees: 10.0, tilt_degrees: [0.0; 2], scale: 1.0, variant: 0 }],
+            vec![StoredType {
+                mesh: "a.mesh".into(),
+                materials: String::new(),
+                radius: 2.0,
+                height: 5.0,
+            }],
+            [PlacedInstance {
+                kind: 0,
+                position: [3.0, 1.0, 4.0],
+                yaw_degrees: 10.0,
+                tilt_degrees: [0.0; 2],
+                scale: 1.0,
+                variant: 0,
+            }],
         );
         let dir = std::env::temp_dir().join(format!("stored_foliage_test_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -175,8 +212,20 @@ mod tests {
     fn binding_shares_the_loaded_arrays_instead_of_copying_them() {
         let layer = StoredFoliage::build(
             128.0,
-            vec![StoredType { mesh: "a.mesh".into(), materials: String::new(), radius: 2.0, height: 5.0 }],
-            [PlacedInstance { kind: 0, position: [3.0, 1.0, 4.0], yaw_degrees: 10.0, tilt_degrees: [0.0; 2], scale: 1.0, variant: 0 }],
+            vec![StoredType {
+                mesh: "a.mesh".into(),
+                materials: String::new(),
+                radius: 2.0,
+                height: 5.0,
+            }],
+            [PlacedInstance {
+                kind: 0,
+                position: [3.0, 1.0, 4.0],
+                yaw_degrees: 10.0,
+                tilt_degrees: [0.0; 2],
+                scale: 1.0,
+                variant: 0,
+            }],
         );
         let loaded = LoadedFoliage {
             cell_edge: layer.cell_edge,
@@ -203,6 +252,9 @@ mod tests {
         let under = source_path(root.to_str().unwrap(), "assets/f.foliage");
         assert!(std::path::Path::new(&under).starts_with(&root));
         let abs = root.join("elsewhere.foliage");
-        assert_eq!(source_path("ignored", abs.to_str().unwrap()), abs.to_string_lossy());
+        assert_eq!(
+            source_path("ignored", abs.to_str().unwrap()),
+            abs.to_string_lossy()
+        );
     }
 }
