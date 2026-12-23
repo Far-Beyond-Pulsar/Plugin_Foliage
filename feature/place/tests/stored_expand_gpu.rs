@@ -9,11 +9,13 @@ use helio_foliage_api::{
 };
 use helio_mesh_api::{GpuInstanceData, ImpostorReadyRow, IMPOSTOR_MAX_SLOTS};
 use helio_pass_foliage_place::{
-    expand_layout, expand_pipelines, record_expand, work_bytes, StoredExpandBuffers, StoredExpandInputs, OCTAVES,
-    TAIL_WORD, WORK_HEADER_WORDS, W_LISTED, W_NO_ATLAS, W_OVERFLOW, W_THINNED,
+    expand_layout, expand_pipelines, record_expand, work_bytes, StoredExpandBuffers, StoredExpandInputs,
+    StoredExpandStages, OCTAVES, TAIL_WORD, WORK_HEADER_WORDS, W_LISTED, W_NO_ATLAS, W_OVERFLOW, W_THINNED,
 };
 mod common;
 use common::{read, software_device, upload};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 const ATLAS_A: [u32; 4] = [1, 2, 3, 4];
 const ATLAS_B: [u32; 4] = [9, 9, 9, 9];
@@ -135,11 +137,11 @@ fn run_full(
 
     let buffers = StoredExpandBuffers::new(device, capacity);
     queue.write_buffer(&buffers.uniforms, 0, bytemuck::bytes_of(&helio_pass_foliage_place::StoredExpandUniforms { thin_pixels, far_split, ..buffers.uniforms_of(VISIBLE_CAPACITY, thin) }));
-    let layout = expand_layout(device);
-    let stages = expand_pipelines(device, &layout);
+    let expand = expand_of(device);
+    let (layout, stages) = &*expand;
     let group = buffers.bind_group(
         device,
-        &layout,
+        layout,
         &StoredExpandInputs {
             visible: &visible,
             counters: &counters,
@@ -169,6 +171,27 @@ fn run_full(
         )),
         visible: words(read(device, queue, &buffers.visible, 4 * u64::from(capacity))),
     }
+}
+
+/// The expansion's layout and stages for `device`, compiled once: a software adapter takes on the
+/// order of a minute to compile them, and a test that runs the list several times would time out.
+fn expand_of(device: &wgpu::Device) -> Rc<(wgpu::BindGroupLayout, StoredExpandStages)> {
+    type Made = Option<(wgpu::Device, Rc<(wgpu::BindGroupLayout, StoredExpandStages)>)>;
+    thread_local! {
+        static MADE: RefCell<Made> = const { RefCell::new(None) };
+    }
+    MADE.with_borrow_mut(|made| {
+        if let Some((of, stages)) = made {
+            if of == device {
+                return stages.clone();
+            }
+        }
+        let layout = expand_layout(device);
+        let stages = expand_pipelines(device, &layout);
+        let stages = Rc::new((layout, stages));
+        *made = Some((device.clone(), stages.clone()));
+        stages
+    })
 }
 
 /// Three plants of type 0 (two far, one near only) and one of type 1 (far): one cell.
