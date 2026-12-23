@@ -570,7 +570,6 @@ impl ShadowCasterSource for StoredShadowSource {
                     type_atlas: &expand_held[6],
                     ready: &expand_held[7],
                     wind: None,
-                    layers: None,
                 },
             );
             resources.expand_group = Some((expand_held, group));

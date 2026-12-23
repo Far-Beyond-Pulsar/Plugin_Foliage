@@ -4,6 +4,8 @@
 //! - The components: [`FoliageComponent`] (a foliage type grown over its
 //!   layer) and [`WindComponent`] (the level's global wind, at most one a
 //!   level).
+//! - [`FoliageVolume`]: plants stored one by one in a file. A level may hold
+//!   any number of them.
 //! - Their rows ([`FoliageSourceRow`], [`GlobalWindSourceRow`]): the foliage
 //!   type, layer and wind rows SceneDB derives from the authored values; the
 //!   plugin's row join places them (`helio_pass_foliage_place::scene_rows`).
@@ -45,7 +47,7 @@ pub mod wind;
 
 pub use foliage::*;
 pub use stored::{
-    STORED_FOLIAGE_ASSET_KIND, STORED_FOLIAGE_CLASS_NAME, StoredFoliageComponent, StoredLayerKey,
+    FOLIAGE_VOLUME_CLASS_NAME, FoliageVolume, STORED_FOLIAGE_ASSET_KIND, StoredLayerKey,
 };
 #[cfg(feature = "gpu")]
 pub use stored_instances::STORED_SUB_OBJECTS;

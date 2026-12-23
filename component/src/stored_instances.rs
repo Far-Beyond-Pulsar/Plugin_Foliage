@@ -12,7 +12,7 @@
 //! mesh has loaded, its plants are tested as a capsule from the type table's envelope (radius and
 //! height), which every layer file carries.
 
-use crate::StoredFoliageComponent;
+use crate::FoliageVolume;
 use crate::stored_pick::{StoredPickGrid, cell_enter};
 use engine_backend::subsystems::render::helio_renderer::{
     InstanceInfo, PickHit, PickShape, SelectionVolume, SubObjectFns, VolumeHits, VolumeRelation,
@@ -41,7 +41,12 @@ pub static STORED_SUB_OBJECTS: SubObjectFns = SubObjectFns {
 /// A plant as a ray meets it, in the layer's space.
 enum PlantShape<'a> {
     /// Its mesh's outline under the plant's pose.
-    Outline { outline: &'a MeshOutline, base: Vec3, rotation: Quat, scale: f32 },
+    Outline {
+        outline: &'a MeshOutline,
+        base: Vec3,
+        rotation: Quat,
+        scale: f32,
+    },
     /// The type table's envelope: base to base plus its height, as wide as its type's radius
     /// allows for that height.
     Envelope(PickShape),
@@ -50,7 +55,12 @@ enum PlantShape<'a> {
 impl PlantShape<'_> {
     fn ray(&self, origin: Vec3, direction: Vec3) -> Option<f32> {
         match self {
-            Self::Outline { outline, base, rotation, scale } => {
+            Self::Outline {
+                outline,
+                base,
+                rotation,
+                scale,
+            } => {
                 // Into the mesh's space; the direction is scaled with it, so the parameter stands.
                 let into = rotation.conjugate();
                 outline.ray(into * (origin - *base) / *scale, into * direction / *scale)
@@ -62,14 +72,26 @@ impl PlantShape<'_> {
     /// The box around it.
     fn bounds(&self) -> (Vec3, Vec3) {
         match self {
-            Self::Outline { outline, base, rotation, scale } => {
+            Self::Outline {
+                outline,
+                base,
+                rotation,
+                scale,
+            } => {
                 let (min, max) = outline.bounds();
                 let corners = (0..8).map(|i| {
-                    let pick = |bit: u32, low: f32, high: f32| if i & bit == 0 { low } else { high };
-                    let corner = Vec3::new(pick(1, min.x, max.x), pick(2, min.y, max.y), pick(4, min.z, max.z));
+                    let pick =
+                        |bit: u32, low: f32, high: f32| if i & bit == 0 { low } else { high };
+                    let corner = Vec3::new(
+                        pick(1, min.x, max.x),
+                        pick(2, min.y, max.y),
+                        pick(4, min.z, max.z),
+                    );
                     *base + *rotation * (corner * *scale)
                 });
-                corners.fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(low, high), p| (low.min(p), high.max(p)))
+                corners.fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(low, high), p| {
+                    (low.min(p), high.max(p))
+                })
             }
             Self::Envelope(shape) => shape.bounds(),
         }
@@ -79,32 +101,56 @@ impl PlantShape<'_> {
 /// The rotation a plant is drawn with (`stored_model` in `stored_instance.wgsl`: Rx * Ry * Rz).
 fn rotation_of(placed: &PlacedInstance) -> Quat {
     let [x, z] = placed.tilt_degrees;
-    Quat::from_euler(EulerRot::XYZ, x.to_radians(), placed.yaw_degrees.to_radians(), z.to_radians())
+    Quat::from_euler(
+        EulerRot::XYZ,
+        x.to_radians(),
+        placed.yaw_degrees.to_radians(),
+        z.to_radians(),
+    )
 }
 
-fn plant_shape<'a>(placed: &PlacedInstance, types: &[StoredType], outlines: &'a Outlines) -> Option<PlantShape<'a>> {
+fn plant_shape<'a>(
+    placed: &PlacedInstance,
+    types: &[StoredType],
+    outlines: &'a Outlines,
+) -> Option<PlantShape<'a>> {
     let kind = types.get(placed.kind as usize)?;
-    let base = Vec3::new(placed.position[0] as f32, placed.position[1] as f32, placed.position[2] as f32);
+    let base = Vec3::new(
+        placed.position[0] as f32,
+        placed.position[1] as f32,
+        placed.position[2] as f32,
+    );
     if let Some(Some(outline)) = outlines.get(placed.kind as usize) {
         // A plant of no size is drawn as a point: nothing to hit.
-        return (placed.scale > 0.0)
-            .then(|| PlantShape::Outline { outline, base, rotation: rotation_of(placed), scale: placed.scale });
+        return (placed.scale > 0.0).then(|| PlantShape::Outline {
+            outline,
+            base,
+            rotation: rotation_of(placed),
+            scale: placed.scale,
+        });
     }
     let height = kind.height * placed.scale;
     let radius = kind.radius.min(kind.height * 0.5) * placed.scale;
     // A capsule's caps add `radius` at both ends: its axis runs between them.
-    let (low, high) = (radius.min(height * 0.5), (height - radius).max(height * 0.5));
-    Some(PlantShape::Envelope(PickShape::Capsule { a: base + Vec3::Y * low, b: base + Vec3::Y * high, radius }))
+    let (low, high) = (
+        radius.min(height * 0.5),
+        (height - radius).max(height * 0.5),
+    );
+    Some(PlantShape::Envelope(PickShape::Capsule {
+        a: base + Vec3::Y * low,
+        b: base + Vec3::Y * high,
+        radius,
+    }))
 }
 
 /// Each type's mesh outline, in the type table's order; `None` until its mesh has loaded.
 type Outlines = Vec<Option<Arc<MeshOutline>>>;
 
 /// A layer and its types' outlines.
-type Layer<'a> = (&'a StoredFoliageComponent, Outlines);
+type Layer<'a> = (&'a FoliageVolume, Outlines);
 
 fn layers(world: &World, object: Entity) -> Vec<Layer<'_>> {
-    pulsar_scene_model::attachments::enabled_components_of::<StoredFoliageComponent>(world, object)
+    pulsar_scene_model::attachments::enabled_components_of::<FoliageVolume>(world, object)
         .into_iter()
         .map(|(entity, layer)| (layer, outlines_of(world, entity, layer)))
         .collect()
@@ -112,13 +158,21 @@ fn layers(world: &World, object: Entity) -> Vec<Layer<'_>> {
 
 /// The outlines the meshes' host has written into the wants `stored_host` keeps on the layer's
 /// entity, one a type. Wants of another file (the frame a layer is rebound) are not this layer's.
-fn outlines_of(world: &World, entity: Entity, layer: &StoredFoliageComponent) -> Outlines {
-    let wants = world.get::<ImpostorWants>(entity).map(|wants| wants.0.as_slice()).unwrap_or_default();
+fn outlines_of(world: &World, entity: Entity, layer: &FoliageVolume) -> Outlines {
+    let wants = world
+        .get::<ImpostorWants>(entity)
+        .map(|wants| wants.0.as_slice())
+        .unwrap_or_default();
     layer
         .types
         .iter()
         .enumerate()
-        .map(|(i, kind)| wants.get(i).filter(|want| want.mesh_asset() == kind.mesh)?.outline())
+        .map(|(i, kind)| {
+            wants
+                .get(i)
+                .filter(|want| want.mesh_asset() == kind.mesh)?
+                .outline()
+        })
         .collect()
 }
 
@@ -130,11 +184,21 @@ fn handle_of(layer: usize, index: u32) -> InstanceHandle {
 }
 
 fn split(handle: InstanceHandle) -> (usize, u32) {
-    ((handle.0 >> LAYER_SHIFT) as usize, (handle.0 & ((1 << LAYER_SHIFT) - 1)) as u32)
+    (
+        (handle.0 >> LAYER_SHIFT) as usize,
+        (handle.0 & ((1 << LAYER_SHIFT) - 1)) as u32,
+    )
 }
 
 /// The plants a local ray hits, nearest first, at most `limit`.
-fn stored_pick_ray(world: &World, object: Entity, origin: Vec3, direction: Vec3, limit: usize, out: &mut Vec<PickHit>) {
+fn stored_pick_ray(
+    world: &World,
+    object: Entity,
+    origin: Vec3,
+    direction: Vec3,
+    limit: usize,
+    out: &mut Vec<PickHit>,
+) {
     if !is_shown(world, object) {
         return;
     }
@@ -145,7 +209,13 @@ fn stored_pick_ray(world: &World, object: Entity, origin: Vec3, direction: Vec3,
     out.truncate(limit);
 }
 
-fn pick_layer((layer, outlines): &Layer<'_>, n: usize, origin: Vec3, direction: Vec3, out: &mut Vec<PickHit>) {
+fn pick_layer(
+    (layer, outlines): &Layer<'_>,
+    n: usize,
+    origin: Vec3,
+    direction: Vec3,
+    out: &mut Vec<PickHit>,
+) {
     if layer.cells.is_empty() {
         return;
     }
@@ -169,7 +239,10 @@ fn pick_layer((layer, outlines): &Layer<'_>, n: usize, origin: Vec3, direction: 
             };
             if let Some(t) = shape.ray(origin, direction) {
                 nearest = nearest.min(t);
-                out.push(PickHit { handle: handle_of(n, index), distance: t });
+                out.push(PickHit {
+                    handle: handle_of(n, index),
+                    distance: t,
+                });
             }
         }
         ControlFlow::Continue(())
@@ -177,23 +250,39 @@ fn pick_layer((layer, outlines): &Layer<'_>, n: usize, origin: Vec3, direction: 
 }
 
 /// The plants whose middle (halfway up from the base) is inside the volume.
-fn stored_pick_volume(world: &World, object: Entity, volume: &SelectionVolume, limit: usize) -> VolumeHits {
-    let layers = pulsar_scene_model::attachments::enabled_components_of::<StoredFoliageComponent>(world, object);
+fn stored_pick_volume(
+    world: &World,
+    object: Entity,
+    volume: &SelectionVolume,
+    limit: usize,
+) -> VolumeHits {
+    let layers =
+        pulsar_scene_model::attachments::enabled_components_of::<FoliageVolume>(world, object);
     let shown = is_shown(world, object);
-    select_in(layers.iter().map(|(_, layer)| *layer).filter(|_| shown), volume, limit)
+    select_in(
+        layers.iter().map(|(_, layer)| *layer).filter(|_| shown),
+        volume,
+        limit,
+    )
 }
 
 /// The point a box select takes a plant by.
 fn middle_of(placed: &PlacedInstance, types: &[StoredType]) -> Vec3 {
-    let height = types.get(placed.kind as usize).map_or(0.0, |kind| kind.height);
-    let base = Vec3::new(placed.position[0] as f32, placed.position[1] as f32, placed.position[2] as f32);
+    let height = types
+        .get(placed.kind as usize)
+        .map_or(0.0, |kind| kind.height);
+    let base = Vec3::new(
+        placed.position[0] as f32,
+        placed.position[1] as f32,
+        placed.position[2] as f32,
+    );
     base + Vec3::Y * (0.5 * height * placed.scale)
 }
 
 /// A cell wholly inside the volume is taken as one range without reading its plants; only the
 /// cells across its edges are tested plant by plant. At most `limit` plants.
 fn select_in<'a>(
-    layers: impl Iterator<Item = &'a StoredFoliageComponent>,
+    layers: impl Iterator<Item = &'a FoliageVolume>,
     volume: &SelectionVolume,
     limit: usize,
 ) -> VolumeHits {
@@ -208,7 +297,10 @@ fn select_in<'a>(
             let edge = layer.cell_edge;
             let (x, z) = (cell.coord[0] as f32 * edge, cell.coord[1] as f32 * edge);
             // Every plant's middle is in this box.
-            match volume.relation(Vec3::new(x, cell.min_y, z), Vec3::new(x + edge, cell.top_y, z + edge)) {
+            match volume.relation(
+                Vec3::new(x, cell.min_y, z),
+                Vec3::new(x + edge, cell.top_y, z + edge),
+            ) {
                 VolumeRelation::Outside => {}
                 VolumeRelation::Inside => {
                     let count = (cell.count as usize).min(limit - taken);
@@ -242,7 +334,10 @@ fn select_in<'a>(
             }
         });
     }
-    VolumeHits { set: HandleSet::from_ranges(ranges), truncated }
+    VolumeHits {
+        set: HandleSet::from_ranges(ranges),
+        truncated,
+    }
 }
 
 /// The plant behind a handle: its pose in the layer's space and a label.
@@ -254,7 +349,10 @@ fn resolve_in(layers: &[Layer<'_>], handle: InstanceHandle) -> Option<InstanceIn
     let (n, index) = split(handle);
     let (layer, outlines) = layers.get(n)?;
     // Cells are in file order, so the one holding `index` is the last that starts at or before it.
-    let at = layer.cells.partition_point(|c| c.first <= index).checked_sub(1)?;
+    let at = layer
+        .cells
+        .partition_point(|c| c.first <= index)
+        .checked_sub(1)?;
     let cell = layer.cells.get(at)?;
     if index >= cell.first + cell.count {
         return None;
@@ -277,7 +375,10 @@ fn resolve_in(layers: &[Layer<'_>], handle: InstanceHandle) -> Option<InstanceIn
 
 /// How many plants the object's layers hold.
 fn stored_count(world: &World, object: Entity) -> u64 {
-    layers(world, object).iter().map(|(layer, _)| layer.instances.len() as u64).sum()
+    layers(world, object)
+        .iter()
+        .map(|(layer, _)| layer.instances.len() as u64)
+        .sum()
 }
 
 #[cfg(test)]
@@ -286,9 +387,9 @@ mod tests {
     use crate::stored_pick::tests::fixture;
     use helio_mesh_api::ImpostorWant;
 
-    fn layer(cells_per_side: i32, per_cell: usize) -> StoredFoliageComponent {
+    fn layer(cells_per_side: i32, per_cell: usize) -> FoliageVolume {
         let file = fixture(cells_per_side, per_cell);
-        StoredFoliageComponent {
+        FoliageVolume {
             enabled: true,
             cells: Arc::from(file.cells.as_slice()),
             instances: Arc::from(file.instances.as_slice()),
@@ -299,10 +400,18 @@ mod tests {
     }
 
     /// The plant `index`'s base in the layer's space, from its record.
-    fn base_of(layer: &StoredFoliageComponent, index: u32) -> Vec3 {
+    fn base_of(layer: &FoliageVolume, index: u32) -> Vec3 {
         let at = layer.cells.partition_point(|c| c.first <= index) - 1;
-        let p = placed_instance(&layer.cells[at], &layer.instances[index as usize], layer.cell_edge);
-        Vec3::new(p.position[0] as f32, p.position[1] as f32, p.position[2] as f32)
+        let p = placed_instance(
+            &layer.cells[at],
+            &layer.instances[index as usize],
+            layer.cell_edge,
+        );
+        Vec3::new(
+            p.position[0] as f32,
+            p.position[1] as f32,
+            p.position[2] as f32,
+        )
     }
 
     #[test]
@@ -311,14 +420,30 @@ mod tests {
         let target = base_of(&layer, 19) + Vec3::Y * 4.0;
         let eye = target + Vec3::new(-30.0, 2.0, 40.0);
         let mut hits = Vec::new();
-        pick_layer(&(&layer, Vec::new()), 0, eye, (target - eye).normalize(), &mut hits);
+        pick_layer(
+            &(&layer, Vec::new()),
+            0,
+            eye,
+            (target - eye).normalize(),
+            &mut hits,
+        );
         hits.sort_by(|a, b| a.distance.total_cmp(&b.distance));
-        assert_eq!(hits.first().map(|h| split(h.handle)), Some((0, 19)), "{hits:?}");
+        assert_eq!(
+            hits.first().map(|h| split(h.handle)),
+            Some((0, 19)),
+            "{hits:?}"
+        );
         // Between two neighbours, further than a plant's radius from both.
         let (a, b) = (base_of(&layer, 19), base_of(&layer, 20));
         let between = (a + b) * 0.5 + Vec3::Y * 4.0;
         let mut none = Vec::new();
-        pick_layer(&(&layer, Vec::new()), 0, eye, (between - eye).normalize(), &mut none);
+        pick_layer(
+            &(&layer, Vec::new()),
+            0,
+            eye,
+            (between - eye).normalize(),
+            &mut none,
+        );
         assert!(none.is_empty(), "{none:?}");
     }
 
@@ -348,7 +473,9 @@ mod tests {
                 indices.extend([side, next, next + 4, side, next + 4, side + 4].map(|i| first + i));
             }
         }
-        Arc::new(MeshOutline::of_triangles(|i| positions.get(i as usize).copied(), &indices).unwrap())
+        Arc::new(
+            MeshOutline::of_triangles(|i| positions.get(i as usize).copied(), &indices).unwrap(),
+        )
     }
 
     /// Whether a ray along `direction` through the point `offset` from plant 19's base picks it.
@@ -357,7 +484,8 @@ mod tests {
         // From close by, so no other plant stands on the ray.
         let eye = base_of(layer.0, 19) + offset - direction * 5.0;
         pick_layer(layer, 0, eye, direction, &mut hits);
-        hits.iter().any(|h| split(h.handle) == (0, 19) && h.distance < 10.0)
+        hits.iter()
+            .any(|h| split(h.handle) == (0, 19) && h.distance < 10.0)
     }
 
     #[test]
@@ -370,11 +498,18 @@ mod tests {
             (Vec3::new(0.9, 8.0, 0.0), true, "the crown's side"),
             (Vec3::new(1.5, 8.0, 0.0), false, "beside the crown"),
             (Vec3::new(0.0, 3.0, 0.0), true, "the trunk"),
-            (Vec3::new(1.0, 3.0, 0.0), false, "beside the trunk, under the crown"),
+            (
+                Vec3::new(1.0, 3.0, 0.0),
+                false,
+                "beside the trunk, under the crown",
+            ),
         ] {
             assert_eq!(hits_nineteen(&meshed, offset, Vec3::Z), expected, "{what}");
             // What the type's radius alone says: all of these are the plant.
-            assert!(hits_nineteen(&envelope, offset, Vec3::Z), "{what}, before the mesh has loaded");
+            assert!(
+                hits_nineteen(&envelope, offset, Vec3::Z),
+                "{what}, before the mesh has loaded"
+            );
         }
     }
 
@@ -396,14 +531,21 @@ mod tests {
             let shape = plant_shape(&placed, &types, &outlines).unwrap();
             shape.ray(Vec3::new(x, y, -50.0), Vec3::Z).is_some()
         };
-        assert!(hit(posed(0.0, [0.0; 2], 1.0), 0.8, 8.0) && !hit(posed(90.0, [0.0; 2], 1.0), 0.8, 8.0));
+        assert!(
+            hit(posed(0.0, [0.0; 2], 1.0), 0.8, 8.0) && !hit(posed(90.0, [0.0; 2], 1.0), 0.8, 8.0)
+        );
         // Leaned 30 degrees about +z, the crown's middle (7.5 m up) stands 3.75 m towards -x.
         let leaned = posed(0.0, [0.0, 30.0], 1.0);
         assert!(hit(leaned, -3.75, 6.5) && !hit(leaned, 0.0, 8.0) && !hit(leaned, 3.75, 6.5));
-        assert!(hit(posed(0.0, [0.0; 2], 3.0), 2.7, 24.0) && !hit(posed(0.0, [0.0; 2], 3.0), 3.3, 24.0));
+        assert!(
+            hit(posed(0.0, [0.0; 2], 3.0), 2.7, 24.0) && !hit(posed(0.0, [0.0; 2], 3.0), 3.3, 24.0)
+        );
         // The box a proxy gets holds the leaned plant, crown and foot.
         let (low, high) = plant_shape(&leaned, &types, &outlines).unwrap().bounds();
-        assert!(low.x < -5.0 && high.x > 0.1 && low.y < 0.0 && high.y > 8.6, "{low} {high}");
+        assert!(
+            low.x < -5.0 && high.x > 0.1 && low.y < 0.0 && high.y > 8.6,
+            "{low} {high}"
+        );
     }
 
     /// The outlines come from the wants on the layer's own entity, a type each; a want for another
@@ -413,14 +555,24 @@ mod tests {
         let mut world = World::new();
         let entity = world.spawn();
         let mut layer = layer(1, 1);
-        let kind = |mesh: &str| StoredType { mesh: mesh.into(), ..layer.types[0].clone() };
+        let kind = |mesh: &str| StoredType {
+            mesh: mesh.into(),
+            ..layer.types[0].clone()
+        };
         layer.types = Arc::new(vec![kind("a"), kind("b"), kind("c"), kind("d")]);
-        assert_eq!(outlines_of(&world, entity, &layer), vec![None; 4], "no wants yet");
+        assert_eq!(
+            outlines_of(&world, entity, &layer),
+            vec![None; 4],
+            "no wants yet"
+        );
         let wants = ["a", "b", "other"].map(|mesh| ImpostorWant::new(mesh, ""));
         wants[0].publish_outline(Some(tree_outline()));
         wants[2].publish_outline(Some(tree_outline()));
         world.insert(entity, ImpostorWants(wants.to_vec()));
-        assert_eq!(outlines_of(&world, entity, &layer), vec![Some(tree_outline()), None, None, None]);
+        assert_eq!(
+            outlines_of(&world, entity, &layer),
+            vec![Some(tree_outline()), None, None, None]
+        );
     }
 
     /// A box select over the cells takes what testing every plant one by one takes.
@@ -453,7 +605,11 @@ mod tests {
             let expected: Vec<u64> = (0..layer.instances.len() as u32)
                 .filter(|&index| {
                     let at = layer.cells.partition_point(|c| c.first <= index) - 1;
-                    let placed = placed_instance(&layer.cells[at], &layer.instances[index as usize], layer.cell_edge);
+                    let placed = placed_instance(
+                        &layer.cells[at],
+                        &layer.instances[index as usize],
+                        layer.cell_edge,
+                    );
                     volume.contains(middle_of(&placed, &layer.types))
                 })
                 .map(|index| handle_of(0, index).0)
@@ -462,7 +618,9 @@ mod tests {
             assert_eq!(hits.set.iter().map(|h| h.0).collect::<Vec<_>>(), expected);
             assert!(!hits.truncated);
         }
-        let all = select_in(std::iter::once(&layer), &volumes[0], usize::MAX).set.len();
+        let all = select_in(std::iter::once(&layer), &volumes[0], usize::MAX)
+            .set
+            .len();
         assert_eq!(all, layer.instances.len() as u64);
     }
 
@@ -472,13 +630,30 @@ mod tests {
         let layer = layer(4, 40);
         let everywhere = SelectionVolume::new(Vec::new(), Vec3::ZERO);
         let all = layer.instances.len();
-        for (limit, expected, truncated) in [(0, 0, true), (95, 95, true), (all, all, false), (all + 1, all, false)] {
+        for (limit, expected, truncated) in [
+            (0, 0, true),
+            (95, 95, true),
+            (all, all, false),
+            (all + 1, all, false),
+        ] {
             let hits = select_in(std::iter::once(&layer), &everywhere, limit);
-            assert_eq!((hits.set.len(), hits.truncated), (expected as u64, truncated), "limit {limit}");
+            assert_eq!(
+                (hits.set.len(), hits.truncated),
+                (expected as u64, truncated),
+                "limit {limit}"
+            );
         }
         // Across cells that are only partly inside.
         let (low, high) = layer.pick_grid().bounds().expect("plants");
-        let half = SelectionVolume::new(vec![glam::Vec4::new(-1.0, 0.0, 0.0, low.x + (high.x - low.x) * 0.1)], low);
+        let half = SelectionVolume::new(
+            vec![glam::Vec4::new(
+                -1.0,
+                0.0,
+                0.0,
+                low.x + (high.x - low.x) * 0.1,
+            )],
+            low,
+        );
         let hits = select_in(std::iter::once(&layer), &half, 7);
         assert_eq!((hits.set.len(), hits.truncated), (7, true));
     }
@@ -498,15 +673,29 @@ mod tests {
             for k in 0..rays {
                 let (o, d) = ray(k as f32 / rays as f32);
                 let mut out = Vec::new();
-                pick_layer(&layer, 0, std::hint::black_box(o), std::hint::black_box(d), &mut out);
+                pick_layer(
+                    &layer,
+                    0,
+                    std::hint::black_box(o),
+                    std::hint::black_box(d),
+                    &mut out,
+                );
                 hits += u32::from(!out.is_empty());
             }
             let micros = started.elapsed().as_secs_f64() * 1e6 / f64::from(rays);
             eprintln!("per-plant pick, {name}: {micros:.1} us per ray ({hits} hits of {rays})");
             micros
         };
-        let down = time("from above, hits in the first cell or two", &|f| (Vec3::new(f * 13_000.0, 60.0, 6_000.0), Vec3::new(0.01, -1.0, 0.0).normalize()));
-        let across = time("across the layer at plant height, tests every plant on its line", &|f| (Vec3::new(-100.0, 5.0, f * 13_000.0 + 3.0), Vec3::X));
+        let down = time("from above, hits in the first cell or two", &|f| {
+            (
+                Vec3::new(f * 13_000.0, 60.0, 6_000.0),
+                Vec3::new(0.01, -1.0, 0.0).normalize(),
+            )
+        });
+        let across = time(
+            "across the layer at plant height, tests every plant on its line",
+            &|f| (Vec3::new(-100.0, 5.0, f * 13_000.0 + 3.0), Vec3::X),
+        );
         assert!(down < 2_000.0 && across < 100_000.0, "{down} {across}");
     }
 }

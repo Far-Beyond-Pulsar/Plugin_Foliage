@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use helio_pass_foliage_place::{FoliageSettings, FOLIAGE};
+use helio_pass_foliage_place::{FOLIAGE, FoliageSettings};
 use pulsar_findings::{Action, Category, Finding, Location, SettingsWindow, Severity};
 
 /// One host's findings about the settings, published when the settings change and withdrawn with it.
@@ -14,7 +14,10 @@ pub(crate) struct SettingsFindings {
 impl Default for SettingsFindings {
     fn default() -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        Self { source: format!("Foliage settings#{}", NEXT.fetch_add(1, Ordering::Relaxed)), seen: None }
+        Self {
+            source: format!("Foliage settings#{}", NEXT.fetch_add(1, Ordering::Relaxed)),
+            seen: None,
+        }
     }
 }
 
@@ -36,19 +39,27 @@ impl Drop for SettingsFindings {
 }
 
 fn finding(key: &'static str, severity: Severity, title: &str, detail: String) -> Finding {
-    Finding::new(format!("settings:{key}"), Category::Project, severity, title)
-        .detail(detail)
-        .subject(FOLIAGE.title)
-        .location(Location::Setting {
+    Finding::new(
+        format!("settings:{key}"),
+        Category::Project,
+        severity,
+        title,
+    )
+    .detail(detail)
+    .subject(FOLIAGE.title)
+    .location(Location::Setting {
+        window: SettingsWindow::Project,
+        namespace: engine_state::settings::NS_PROJECT.into(),
+        owner: FOLIAGE.key.into(),
+        key: key.into(),
+    })
+    .action(
+        "Open Foliage settings",
+        Action::OpenSettings {
             window: SettingsWindow::Project,
-            namespace: engine_state::settings::NS_PROJECT.into(),
-            owner: FOLIAGE.key.into(),
-            key: key.into(),
-        })
-        .action(
-            "Open Foliage settings",
-            Action::OpenSettings { window: SettingsWindow::Project, page: Some(FOLIAGE.title.into()) },
-        )
+            page: Some(FOLIAGE.title.into()),
+        },
+    )
 }
 
 fn findings(settings: &FoliageSettings, plants: bool) -> Vec<Finding> {
@@ -96,20 +107,60 @@ mod tests {
     use super::*;
 
     fn keys(settings: FoliageSettings, plants: bool) -> Vec<String> {
-        findings(&settings, plants).into_iter().map(|f| f.key).collect()
+        findings(&settings, plants)
+            .into_iter()
+            .map(|f| f.key)
+            .collect()
     }
 
     #[test]
     fn only_settings_that_contradict_each_other_are_reported() {
         let fine = FoliageSettings::default();
         assert!(keys(fine, true).is_empty());
-        let flat = FoliageSettings { near_geometry: false, ..fine };
-        assert!(keys(flat, false).is_empty(), "a choice, while no layer asks for more");
+        let flat = FoliageSettings {
+            near_geometry: false,
+            ..fine
+        };
+        assert!(
+            keys(flat, false).is_empty(),
+            "a choice, while no layer asks for more"
+        );
         assert_eq!(keys(flat, true), ["settings:near_geometry"]);
-        assert_eq!(keys(FoliageSettings { thin_size: 2.0, ..fine }, false), ["settings:thin_size"]);
-        assert!(keys(FoliageSettings { thin_size: 8.0, ..fine }, false).is_empty());
-        let one_step = FoliageSettings { stored_occlusion: true, impostor_depth_bands: 1, ..fine };
+        assert_eq!(
+            keys(
+                FoliageSettings {
+                    thin_size: 2.0,
+                    ..fine
+                },
+                false
+            ),
+            ["settings:thin_size"]
+        );
+        assert!(
+            keys(
+                FoliageSettings {
+                    thin_size: 8.0,
+                    ..fine
+                },
+                false
+            )
+            .is_empty()
+        );
+        let one_step = FoliageSettings {
+            stored_occlusion: true,
+            impostor_depth_bands: 1,
+            ..fine
+        };
         assert_eq!(keys(one_step, false), ["settings:stored_occlusion"]);
-        assert!(keys(FoliageSettings { enabled: false, ..one_step }, true).is_empty());
+        assert!(
+            keys(
+                FoliageSettings {
+                    enabled: false,
+                    ..one_step
+                },
+                true
+            )
+            .is_empty()
+        );
     }
 }

@@ -61,7 +61,7 @@ status = "verified"
 
 [[schema]]
 type = "GlobalWindSourceRow"
-path = "foliage_component::GlobalWindSourceRow"
+path = "foliage_component::rows::GlobalWindSourceRow"
 buffers = ["wind_sources"]
 clears_on_remove = true
 releases_var_len = false
@@ -89,7 +89,7 @@ status = "verified"
 
 [[schema]]
 type = "FoliageSourceRow"
-path = "foliage_component::FoliageSourceRow"
+path = "foliage_component::rows::FoliageSourceRow"
 buffers = ["foliage_sources"]
 clears_on_remove = true
 releases_var_len = false
@@ -205,9 +205,9 @@ status = "verified"
 
 [[site]]
 pattern = "change-cursor"
-file = "plugins/vendor/foliage/src/runtime.rs"
+file = "plugins/vendor/foliage/src/rendering.rs"
 count = 2
-owner = "plugins/vendor/foliage/src/runtime.rs (the plugin root's AnimatedContent watches)"
+owner = "plugins/vendor/foliage/src/rendering.rs (the plugin root's AnimatedContent watches)"
 disposition = "keep: the kind's own, moved with it into its plugin (plugin-migration.md Phases B and C); registered from its root crate since p19"
 target_contract = "Phase C; plugin-migration.md"
 test = "none: no test names this row; the owning plugin's suites cover its behaviour"
@@ -257,7 +257,7 @@ status = "verified"
 
 [[buffer]]
 key = "foliage_stored_cells"
-producers = ["StoredFoliageComponent"]
+producers = ["FoliageVolume"]
 consumers = ["helio-foliage-api"]
 owner = "plugins/vendor/foliage/component"
 disposition = "keep: a row of the stored-foliage GPU store; producer and consumer columns are the ones the source declares (.agents/FOLIAGE_STORED_PLAN.md)"
@@ -267,7 +267,7 @@ status = "unverified"
 
 [[buffer]]
 key = "foliage_stored_instances"
-producers = ["StoredFoliageComponent"]
+producers = ["FoliageVolume"]
 consumers = ["helio-foliage-api"]
 owner = "plugins/vendor/foliage/component"
 disposition = "keep: a row of the stored-foliage GPU store; producer and consumer columns are the ones the source declares (.agents/FOLIAGE_STORED_PLAN.md)"
@@ -277,7 +277,7 @@ status = "unverified"
 
 [[buffer]]
 key = "foliage_stored_layer_flags"
-producers = ["StoredFoliageComponent"]
+producers = ["FoliageVolume"]
 consumers = []
 owner = "plugins/vendor/foliage/component"
 disposition = "keep: a row of the stored-foliage GPU store; producer and consumer columns are the ones the source declares (.agents/FOLIAGE_STORED_PLAN.md)"
@@ -307,7 +307,7 @@ status = "unverified"
 
 [[buffer]]
 key = "foliage_stored_type_geometry"
-producers = ["StoredFoliageComponent"]
+producers = ["FoliageVolume"]
 consumers = ["helio-foliage-api"]
 owner = "plugins/vendor/foliage/component"
 disposition = "keep: a row of the stored-foliage GPU store; producer and consumer columns are the ones the source declares (.agents/FOLIAGE_STORED_PLAN.md)"
@@ -317,7 +317,7 @@ status = "unverified"
 
 [[buffer]]
 key = "foliage_stored_types"
-producers = ["StoredFoliageComponent"]
+producers = ["FoliageVolume"]
 consumers = ["helio-foliage-api"]
 owner = "plugins/vendor/foliage/component"
 disposition = "keep: a row of the stored-foliage GPU store; producer and consumer columns are the ones the source declares (.agents/FOLIAGE_STORED_PLAN.md)"
@@ -327,28 +327,28 @@ status = "unverified"
 
 [[site]]
 pattern = "asset-binding"
-file = "plugins/vendor/foliage/component/src/stored.rs"
+file = "plugins/vendor/foliage/component/src/stored/file.rs"
 count = 1
-owner = "plugins/vendor/foliage/component/src/stored.rs"
+owner = "plugins/vendor/foliage/component/src/stored/file.rs"
 disposition = "keep: the stored-foliage component's own asset binding"
 target_contract = ".agents/FOLIAGE_STORED_PLAN.md"
 test = "none: no named test covers this site"
 status = "unverified"
 
 [[class]]
-name = "StoredFoliageComponent"
+name = "FoliageVolume"
 category = "Rendering"
 world_registered = true
 own_gpu_columns = true
 owner = "foliage_component::stored"
 disposition = "render: stored foliage instances read from the level's binary file into pools of its own"
 target_contract = ".agents/FOLIAGE_STORED_PLAN.md"
-test = "none: no named test covers this class row yet"
+test = "plugins/vendor/foliage/tests/volume_v1_fixtures.rs (a_version_1_level_and_file_load_as_a_volume_with_the_same_rows)"
 status = "unverified"
 
 [[schema]]
-type = "StoredFoliageComponent"
-path = "foliage_component::stored::StoredFoliageComponent"
+type = "FoliageVolume"
+path = "foliage_component::stored::FoliageVolume"
 buffers = ["foliage_stored_cells", "foliage_stored_instances", "foliage_stored_layer_flags", "foliage_stored_type_geometry", "foliage_stored_types"]
 clears_on_remove = false
 releases_var_len = true
@@ -357,5 +357,5 @@ writer = "its own SceneDB dispatch (content-interned instance, cell, type and ge
 owner = "foliage_component::stored"
 disposition = "keep: the stored foliage's pools, read by the placement pass and the foliage api"
 target_contract = ".agents/FOLIAGE_STORED_PLAN.md"
-test = "none: no named test covers this schema row yet"
+test = "plugins/vendor/foliage/tests/volume_v1_fixtures.rs (a_version_1_level_and_file_load_as_a_volume_with_the_same_rows)"
 status = "unverified"

@@ -1,4 +1,4 @@
-//! A stored foliage layer in a level: the component that names the file, the
+//! A foliage volume's stored layer in a level: the component that names the file, the
 //! asset kind that decodes it on a SceneDB worker, and the binding that hands
 //! the decoded layer to the component.
 //!
@@ -21,7 +21,7 @@ use pulsar_scenedb::AssetId;
 use std::sync::Arc;
 
 /// The class name level files use.
-pub const STORED_FOLIAGE_CLASS_NAME: &str = "StoredFoliageComponent";
+pub const FOLIAGE_VOLUME_CLASS_NAME: &str = "FoliageVolume";
 /// The SceneDB asset kind of a stored foliage file.
 pub const STORED_FOLIAGE_ASSET_KIND: &str = "pulsar.foliage.stored";
 
@@ -30,8 +30,9 @@ pub const STORED_FOLIAGE_ASSET_KIND: &str = "pulsar.foliage.stored";
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct StoredLayerKey(pub u128);
 
-/// Plants stored one by one in a binary file (trees, bushes, rocks), drawn
-/// from their packed records without a level object each.
+/// A foliage volume: plants of the `mesh` kind (trees, bushes, rocks) stored one
+/// by one in a binary file and drawn from their packed records without a level
+/// object each.
 #[engine_class(
     category = "Rendering",
     default,
@@ -41,7 +42,7 @@ pub struct StoredLayerKey(pub u128);
     deserialize,
     scene_store
 )]
-pub struct StoredFoliageComponent {
+pub struct FoliageVolume {
     /// The foliage file, relative to the project (`assets/forest.foliage`).
     #[property]
     #[serde(default)]
@@ -117,9 +118,9 @@ fn enabled() -> bool {
 }
 
 #[world_component(decode = decode, property_written = property_written)]
-impl StoredFoliageComponent {}
+impl FoliageVolume {}
 
-impl StoredFoliageComponent {
+impl FoliageVolume {
     /// The meshes' geometry the layer asks for: `(mesh asset, materials)` of each type, keyed by
     /// `helio_mesh_api::owned_geometry_key`. Empty unless the layer draws near plants with virtual
     /// geometry (`virtual_geometry`), so a layer without it asks the meshes' host for nothing.
@@ -135,7 +136,7 @@ impl StoredFoliageComponent {
 }
 
 /// Points the component at the file `file` names; the world loads and binds it.
-fn attach(component: &mut StoredFoliageComponent) {
+fn attach(component: &mut FoliageVolume) {
     component.layer_flags = vec![if component.virtual_geometry {
         LAYER_VIRTUAL_GEOMETRY
     } else {
@@ -146,7 +147,7 @@ fn attach(component: &mut StoredFoliageComponent) {
             Some(root) => asset_of(&source_path(&root, &component.file)),
             None => {
                 tracing::warn!(
-                    "StoredFoliageComponent: no project path, cannot resolve '{}'",
+                    "FoliageVolume: no project path, cannot resolve '{}'",
                     component.file
                 );
                 AssetId::ZERO
@@ -168,14 +169,14 @@ pub fn source_path(project_root: &str, file: &str) -> String {
     abs.to_string_lossy().into_owned()
 }
 
-fn decode(data: &serde_json::Value) -> Result<StoredFoliageComponent, String> {
-    let mut component: StoredFoliageComponent = pulsar_world_registry::decode_json(data)?;
+fn decode(data: &serde_json::Value) -> Result<FoliageVolume, String> {
+    let mut component: FoliageVolume = pulsar_world_registry::decode_json(data)?;
     attach(&mut component);
     Ok(component)
 }
 
 /// A write to `file` or `enabled` (or the whole value) loads the file it now names.
-fn property_written(component: &mut StoredFoliageComponent, property: Option<&str>) {
+fn property_written(component: &mut FoliageVolume, property: Option<&str>) {
     if matches!(
         property,
         None | Some("file") | Some("enabled") | Some("virtual_geometry")

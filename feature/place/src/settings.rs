@@ -448,7 +448,7 @@ pub static FOLIAGE: Group = Group {
             NEAR,
             (0.0, 4.0, 0.1),
             0.0,
-            "How far trees and plants of foliage layers lean in the level's wind, near and far alike. 0: they stand still. Their shadows stand still, and so do layers drawn leaf by leaf",
+            "How far trees and plants of foliage layers lean in the level's wind, near and far alike. 0: they stand still. Their shadows stand still",
         )),
         advanced(display_pixels(following(far_detail(POINT_SIZES), replaces("far_point_pixels", WasUnit::RenderPixels, live(number(
             "far_point_size",

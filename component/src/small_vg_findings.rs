@@ -5,7 +5,7 @@
 //! A plant counts while its type is small, the layer has Virtual Geometry on and the meshes' host
 //! has the type's Clade resident (so it is drawn as virtual geometry, whatever the settings that
 //! led there). The plants of each type are counted by the file's loader, on its worker
-//! ([`StoredFoliageComponent::kind_counts`]); here a number is only read.
+//! ([`FoliageVolume::kind_counts`]); here a number is only read.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -18,7 +18,7 @@ use pulsar_scene_model::attachments::ComponentOwner;
 use pulsar_scene_model::shown::is_shown;
 use pulsar_scenedb::World;
 
-use crate::stored::StoredFoliageComponent;
+use crate::stored::FoliageVolume;
 
 /// How many types the finding names.
 const NAMED_TYPES: usize = 3;
@@ -83,7 +83,7 @@ impl SmallVgLayers {
 
     fn costly(world: &World) -> Vec<Costly> {
         let mut found = Vec::new();
-        for (entity, layer) in world.query::<&StoredFoliageComponent>() {
+        for (entity, layer) in world.query::<&FoliageVolume>() {
             if !layer.virtual_geometry || !layer.enabled {
                 continue;
             }
@@ -182,7 +182,7 @@ mod tests {
         let entity = world.spawn();
         world.insert(
             entity,
-            StoredFoliageComponent {
+            FoliageVolume {
                 file: "assets/meadow.foliage".into(),
                 enabled: true,
                 virtual_geometry,
@@ -242,7 +242,7 @@ mod tests {
         layers.update(&world);
         assert_eq!(layers.published.len(), 1);
         world
-            .get_mut::<StoredFoliageComponent>(entity)
+            .get_mut::<FoliageVolume>(entity)
             .unwrap()
             .virtual_geometry = false;
         layers.update(&world);
