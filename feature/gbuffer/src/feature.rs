@@ -489,9 +489,11 @@ impl Feature for FoliageFeature {
                     // Placements are tested against the last frame's depth only where the setting asks: that test
                     // has no second chance, and the run's own depth test has two passes.
                     let live = stored_live(build);
+                    let sway = stored_sway(build);
                     build.graph.add_pass(Box::new(
                         StoredVgPass::new(build.env.device, gate)
                             .with_live(live)
+                            .with_sway(sway)
                             .with_stats(build.env.stats)
                             .with_row_budget(build.env.shared(helio_pass_foliage_place::CladeRowBudget::default).clone()),
                     ));

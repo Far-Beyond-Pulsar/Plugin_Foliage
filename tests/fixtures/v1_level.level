@@ -1,0 +1,84 @@
+{
+  "version": "2.1",
+  "objects": [
+    {
+      "id": "object_1",
+      "name": "Stored foliage",
+      "object_type": "Empty",
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "visible": true,
+      "locked": false,
+      "parent": null,
+      "children": [],
+      "scene_path": "Stored foliage",
+      "props": {}
+    },
+    {
+      "id": "object_2",
+      "name": "Stored foliage near",
+      "object_type": "Empty",
+      "transform": {
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0
+        ],
+        "scale": [
+          1,
+          1,
+          1
+        ]
+      },
+      "visible": true,
+      "locked": false,
+      "parent": null,
+      "children": [],
+      "scene_path": "Stored foliage near",
+      "props": {}
+    }
+  ],
+  "components": {
+    "object_1": [
+      {
+        "class_name": "StoredFoliageComponent",
+        "enabled": true,
+        "data": {
+          "file": "assets/v1_layer.foliage",
+          "enabled": true
+        }
+      }
+    ],
+    "object_2": [
+      {
+        "class_name": "StoredFoliageComponent",
+        "enabled": true,
+        "data": {
+          "file": "assets/v1_layer.foliage",
+          "enabled": true,
+          "virtual_geometry": true
+        }
+      }
+    ]
+  }
+}

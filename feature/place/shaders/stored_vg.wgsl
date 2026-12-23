@@ -11,6 +11,8 @@
 //!use mesh_owned_composed
 //!use mesh_crown_sky
 //!use helio_foliage_clade
+//!use helio_foliage_wind
+//!use helio_foliage_stored_sway
 
 // Stored foliage near the camera as virtual-geometry instances
 // (`helio_mesh_api::VgRun::FOLIAGE`). Reads the plants the cull listed with
@@ -45,6 +47,10 @@
 // that stops at the count draw the same. Nothing is cleared whole: `cs_trim`
 // zeroes only the rows between this frame's count and the last one's.
 //
+// The plant tier of the wind: every row of a plant is leaned about its root by the same shear as its
+// impostor's (`stored_lean`), the previous transform by the previous frame's lean, and its instances
+// are marked `VG_INST_SWAYS` while the wind blows.
+//
 // A composed plant there is no job for draws as its proxy, where that is
 // resident. Rows past the capacities are dropped and counted (`work[W_OVERFLOW]`); the
 // totals asked for are in `work[W_INSTANCES]`, `work[W_OBJECTS]` and
@@ -77,6 +83,9 @@ struct VgExpandUniforms {
     // w: how far, in pixels, a placement's parts may reach past its sphere
     //    (the part rules' enlargement), allowed for in the frustum and depth tests.
     limits: vec4<f32>,
+    // The wind clock of the plants' lean (`stored_lean`): t, the previous frame's, the setting's
+    // strength (0: nothing leans), unused.
+    sway: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> cull: VgExpandUniforms;
@@ -111,6 +120,8 @@ struct VgExpandUniforms {
 @group(0) @binding(21) var<storage, read_write> run_count: array<u32>;
 // Named by the visibility snippet; the depth test here loads texels, so it is not bound.
 @group(0) @binding(22) var hiz_samp: sampler;
+// The level's wind (the foliage placement's resolved row).
+@group(0) @binding(23) var<storage, read> level_wind: Wind;
 
 var<workgroup> wg_planes: array<vec4<f32>, 5>;
 
@@ -204,7 +215,7 @@ fn pixels_per_metre(away: f32) -> f32 {
 // sphere, grown by what the part rules may enlarge its parts by, is outside the view or behind the depth
 // the last frame drew, or it is narrower than the size floor. A sphere that is not known (radius 0) is
 // never hidden. Called after `publish_frustum_planes` and a barrier.
-fn placement_hidden(placement: OwnedPlacement, plant: mat4x4<f32>, scale: f32) -> bool {
+fn placement_hidden(placement: OwnedPlacement, plant: mat4x4<f32>, scale: f32, lean: StoredLean) -> bool {
     if !(placement.sphere.w > 0.0) {
         return false;
     }
@@ -214,7 +225,11 @@ fn placement_hidden(placement: OwnedPlacement, plant: mat4x4<f32>, scale: f32) -
     if 2.0 * radius * per_metre < cull.limits.z {
         return true;
     }
-    let reach = radius + cull.limits.w / per_metre;
+    // `plant` is leaned: the shear stretches the sphere by at most the lean, and the last frame's depth
+    // saw it where it then stood. Without a lean both terms are zero.
+    let above = max(centre.y - plant[3].y, 0.0) + radius;
+    let swayed = radius * length(lean.now) + above * length(lean.now - lean.prev);
+    let reach = radius + swayed + cull.limits.w / per_metre;
     if !sphere_visible(centre, reach) {
         return true;
     }
@@ -308,17 +323,24 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
         return;
     }
 
-    let model = stored_model(record, position);
+    let upright = stored_model(record, position);
+    // The plant tier of the wind: the same lean as its impostor's (`stored_expand.wgsl`).
+    let lean = stored_lean(level_wind, stored_position(record, cell, cell.edge), cull.sway);
+    let model = stored_lean_model(upright, lean.now);
+    let previous_model = stored_lean_model(upright, lean.prev);
     let inverse = 1.0 / max(scale * scale, 1e-12);
+    let n0 = stored_lean_normal(upright[0].xyz * inverse, lean.now);
+    let n1 = stored_lean_normal(upright[1].xyz * inverse, lean.now);
+    let n2 = stored_lean_normal(upright[2].xyz * inverse, lean.now);
     for (var s = 0u; s < sections; s++) {
         var object = object_row_tinted(section_rows[section_first + s], stored_variant(record));
         object.transform = columns_of(model);
-        // No motion of its own: a plant stands still.
-        object.prev_transform = object.transform;
+        // A plant's only motion of its own is its lean.
+        object.prev_transform = columns_of(previous_model);
         object.normal_mat = array<array<f32, 4>, 3>(
-            array<f32, 4>(model[0].x * inverse, model[0].y * inverse, model[0].z * inverse, bitcast<f32>(sky.x)),
-            array<f32, 4>(model[1].x * inverse, model[1].y * inverse, model[1].z * inverse, bitcast<f32>(sky.y)),
-            array<f32, 4>(model[2].x * inverse, model[2].y * inverse, model[2].z * inverse, 0.0),
+            array<f32, 4>(n0.x, n0.y, n0.z, bitcast<f32>(sky.x)),
+            array<f32, 4>(n1.x, n1.y, n1.z, bitcast<f32>(sky.y)),
+            array<f32, 4>(n2.x, n2.y, n2.z, 0.0),
         );
         object.bounds = array<f32, 4>(sphere.x, sphere.y, sphere.z, sphere.w);
         out_objects[first + s] = object;
@@ -331,6 +353,9 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
     var flags = VG_INST_ENABLED | (sections << VG_INST_SECTION_SHIFT);
     if (class_bits & CLASS_FAR) != 0u {
         flags = flags | VG_INST_IMPOSTOR;
+    }
+    if cull.sway.z > 0.0 {
+        flags = flags | VG_INST_SWAYS;
     }
     out_instances[slot] = VgInstance(asset_slot, flags, geometry.lod_error_scale, first);
     atomicAdd(&work[W_LISTED], 1u);
@@ -353,6 +378,8 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
 
 // Placements of the workgroup's plant (0: no job).
 var<workgroup> wg_count: u32;
+// The plant's lean: this frame's (xy), the previous frame's (zw).
+var<workgroup> wg_lean: vec4<f32>;
 // This round's rows: instances and object rows asked for, and where they start.
 var<workgroup> wg_instances: atomic<u32>;
 var<workgroup> wg_objects: atomic<u32>;
@@ -377,6 +404,14 @@ fn cs_compose(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invoca
             placements = owned_composed[jobs[index].y].placement_count;
         }
         wg_count = placements;
+        // Once a plant, not once a lane.
+        var lean = StoredLean(vec2<f32>(0.0), vec2<f32>(0.0));
+        if placements != 0u {
+            let record = instances[visible[jobs[index].x].instance];
+            let cell = cells[visible[jobs[index].x].cell];
+            lean = stored_lean(level_wind, stored_position(record, cell, cell.edge), cull.sway);
+        }
+        wg_lean = vec4<f32>(lean.now, lean.prev);
         atomicStore(&wg_culled, 0u);
         atomicStore(&wg_dropped, 0u);
     }
@@ -395,12 +430,18 @@ fn cs_compose(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invoca
     let cell = cells[v.cell];
     let info = types[type_handles[v.layer].x + stored_kind(record)];
     let position = stored_position(record, cell, cell.edge) - cull.origin.xyz;
-    let plant = stored_model(record, position);
+    let upright = stored_model(record, position);
+    let lean = StoredLean(wg_lean.xy, wg_lean.zw);
+    let plant = stored_lean_model(upright, lean.now);
+    let previous_plant = stored_lean_model(upright, lean.prev);
     let scale = stored_scale(record);
     let sphere = stored_sphere(position, scale, info.radius, info.height);
     var flags = VG_INST_ENABLED | VG_INST_COMPOSED;
     if (class_bits & CLASS_FAR) != 0u {
         flags = flags | VG_INST_IMPOSTOR;
+    }
+    if cull.sway.z > 0.0 {
+        flags = flags | VG_INST_SWAYS;
     }
     // At most `MAX_PLACEMENTS / LANES` rounds.
     for (var start = 0u; start < count; start += LANES) {
@@ -414,7 +455,7 @@ fn cs_compose(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invoca
             // A placement whose prototype is not resident, or that names no section, has nothing to draw.
             keep = placement.asset_slot != OWNED_NOT_READY && sections != 0u
                 && placement.section_first + sections <= arrayLength(&section_rows);
-            if keep && placement_hidden(placement, plant, scale) {
+            if keep && placement_hidden(placement, plant, scale, lean) {
                 keep = false;
                 atomicAdd(&wg_culled, 1u);
             }
@@ -462,7 +503,7 @@ fn cs_compose(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invoca
                 for (var s = 0u; s < sections; s++) {
                     var object = object_row_tinted(section_rows[placement.section_first + s], stored_variant(record));
                     object.transform = columns_of(model);
-                    object.prev_transform = object.transform;
+                    object.prev_transform = columns_of(previous_plant * place);
                     object.normal_mat = array<array<f32, 4>, 3>(
                         array<f32, 4>(n3[0].x, n3[0].y, n3[0].z, bitcast<f32>(sky.x)),
                         array<f32, 4>(n3[1].x, n3[1].y, n3[1].z, bitcast<f32>(sky.y)),

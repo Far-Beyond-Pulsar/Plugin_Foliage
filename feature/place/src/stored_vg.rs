@@ -24,7 +24,7 @@
 //! `VgRun::instance_count` key, and every row past it is zero, kept so by a trim of the rows
 //! between this frame's count and the last one's (never a clear of the buffer).
 //!
-//! Virtual geometry is opt-in per layer (`StoredFoliageComponent::virtual_geometry`): the cull lists a
+//! Virtual geometry is opt-in per layer (`FoliageVolume::virtual_geometry`): the cull lists a
 //! plant near only for a layer that asked and a type whose asset is resident. This pass is a graph
 //! member, and the run's gate open, only while some layer's flag is set (`holds_rows` of the flags'
 //! column: every word zero is dead rows), so with no layer asking nothing of it is scheduled.
@@ -55,7 +55,7 @@ use helio_mesh_api::{
 };
 
 /// The snippets `stored_vg.wgsl` is compiled with.
-pub const STORED_VG_SNIPPETS: [helio_core::shader::ShaderSnippet; 12] = [
+pub const STORED_VG_SNIPPETS: [helio_core::shader::ShaderSnippet; 14] = [
     helio_foliage_api::STORED_LAYERS_SNIPPET,
     helio_foliage_api::STORED_SNIPPET,
     helio_foliage_api::STORED_VISIBLE_SNIPPET,
@@ -68,6 +68,8 @@ pub const STORED_VG_SNIPPETS: [helio_core::shader::ShaderSnippet; 12] = [
     helio_mesh_api::OWNED_COMPOSED_SNIPPET,
     helio_mesh_api::CROWN_SKY_SNIPPET,
     crate::clade_budget::CLADE_FORM_SNIPPET,
+    helio_foliage_api::WIND_SNIPPET,
+    helio_foliage_api::STORED_SWAY_SNIPPET,
 ];
 
 /// The shader as given to the shader loader.
@@ -122,7 +124,7 @@ const RUN_COUNT_WORDS: u64 = 4;
 const OBJECT_ROW_BYTES: u64 = std::mem::size_of::<StaticObjectRow>() as u64;
 const INSTANCE_BYTES: u64 = std::mem::size_of::<GpuVgInstance>() as u64;
 
-/// Mirrors `VgExpandUniforms` (64 bytes).
+/// Mirrors `VgExpandUniforms` (80 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct StoredVgUniforms {
@@ -142,9 +144,11 @@ pub struct StoredVgUniforms {
     /// dropped for its size), [`PROXY_MAX_ERROR_PIXELS`], [`PLACEMENT_FLOOR_PIXELS`],
     /// [`PLACEMENT_GROWTH_PIXELS`].
     pub limits: [f32; 4],
+    /// The wind clock of the plants' lean (`StoredSway::clock`); zeros: nothing leans.
+    pub sway: [f32; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<StoredVgUniforms>() == 64);
+const _: () = assert!(std::mem::size_of::<StoredVgUniforms>() == 80);
 
 /// The run's registry keys: where the instances and the object rows are published.
 const fn run_keys() -> (&'static str, &'static str) {
@@ -211,6 +215,8 @@ pub fn vg_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     // The near list, then the run's count.
     entries.push(storage_entry(20, true));
     entries.push(storage_entry(21, false));
+    // The level's wind.
+    entries.push(storage_entry(23, true));
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Stored Foliage VG BGL"),
         entries: &entries,
@@ -281,6 +287,8 @@ pub struct StoredVgBuffers {
     pub near_stand_in: wgpu::Buffer,
     /// Bound as the depth pyramid while the frame has none (`hiz_valid` is then 0).
     pub hiz_stand_in: wgpu::TextureView,
+    /// Bound as the wind while none is offered: still air.
+    pub wind_stand_in: wgpu::Buffer,
     pub instance_capacity: u32,
     pub object_capacity: u32,
     pub job_capacity: u32,
@@ -345,6 +353,7 @@ impl StoredVgBuffers {
                 storage,
             ),
             hiz_stand_in,
+            wind_stand_in: buffer("Stored Foliage VG Still Wind", crate::RESOLVED_WIND_BYTES, storage),
             instance_capacity,
             object_capacity,
             job_capacity,
@@ -373,6 +382,7 @@ impl StoredVgBuffers {
             job_capacity: self.job_capacity,
             origin,
             limits: [0.0, PROXY_MAX_ERROR_PIXELS, PLACEMENT_FLOOR_PIXELS, PLACEMENT_GROWTH_PIXELS],
+            sway: [0.0; 4],
         }
     }
 
@@ -412,6 +422,7 @@ impl StoredVgBuffers {
                 },
                 entry(20, inputs.near_list.unwrap_or(&self.near_stand_in)),
                 entry(21, &self.count),
+                entry(23, inputs.wind.unwrap_or(&self.wind_stand_in)),
             ],
         })
     }
@@ -445,6 +456,8 @@ pub struct StoredVgInputs<'a> {
     /// The cull's near list (`helio_foliage_api::STORED_NEAR_LIST`), when published; the uniforms'
     /// `near_list` says whether it is read.
     pub near_list: Option<&'a wgpu::Buffer>,
+    /// The resolved wind the plants lean in (`StoredSway::buffer`). `None`: still air.
+    pub wind: Option<&'a wgpu::Buffer>,
 }
 
 /// Records the stages over a bound group, the next stage's dispatch copied from `work` between
@@ -548,6 +561,7 @@ struct Bound {
     composed: bool,
     near_list: bool,
     hiz: Option<wgpu::TextureView>,
+    wind: wgpu::Buffer,
     group: wgpu::BindGroup,
 }
 
@@ -578,6 +592,10 @@ pub struct StoredVgPass {
     limits: RowLimits,
     /// The cull's Clade budget, lowered while the rows asked for pass `limits`.
     rows: crate::CladeRowBudget,
+    /// The wind the plants lean in (off until [`Self::with_sway`]).
+    sway: crate::StoredSway,
+    /// This frame's clock of the lean (`StoredSway::clock`); zeros: nothing leans.
+    clock: [f32; 4],
     /// Placements past [`MAX_PLACEMENTS_PER_PLANT`] of their plant, as last read back.
     cut: u32,
 }
@@ -613,8 +631,16 @@ impl StoredVgPass {
                 row_limits(limits.max_storage_buffer_binding_size, limits.max_buffer_size)
             },
             rows: crate::CladeRowBudget::default(),
+            sway: crate::StoredSway::off(device),
+            clock: [0.0; 4],
             cut: 0,
         }
+    }
+
+    /// The plants lean in `sway`'s wind, with the same lean as their impostors'.
+    pub fn with_sway(mut self, sway: crate::StoredSway) -> Self {
+        self.sway = sway;
+        self
     }
 
     /// The budget shared with the cull ([`crate::StoredCullPass::with_row_budget`]).
@@ -777,6 +803,7 @@ impl RenderPass for StoredVgPass {
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
         self.follow_totals(ctx.device);
+        self.clock = self.sway.clock(ctx.time, ctx.time_delta);
         if let Some((stats, slot)) = &self.stats {
             stats.add(*slot, u64::from(self.last_instances));
         }
@@ -860,12 +887,14 @@ impl RenderPass for StoredVgPass {
         let hiz = ctx.resource_pool.get_view_2d(helio_frame_api::depth::HIZ).cloned();
         let hiz_valid = Self::tests_depth(self.live.get().clade_placement_depth_cull, hiz.is_some(), ctx.frame_num, self.last_origin, ctx.world_origin);
         self.last_origin = Some(ctx.world_origin);
+        let wind = self.sway.buffer();
 
         // The pools can be replaced when they grow: rebuilt only then.
         let stale = self.bind_group.as_ref().is_none_or(|bound| {
             bound.composed != composed.is_some()
                 || bound.near_list != near_list.is_some()
                 || bound.hiz != hiz
+                || bound.wind != wind
                 || bound.buffers.len() != held.len()
                 || bound.buffers.iter().zip(&held).any(|(a, b)| a != b)
         });
@@ -891,6 +920,7 @@ impl RenderPass for StoredVgPass {
                     placements: composed.as_ref().map(|_| &held[13]),
                     hiz: hiz.as_ref(),
                     near_list: near_list.as_ref().map(|_| &held[after]),
+                    wind: Some(&wind),
                 },
             );
             self.bind_group = Some(Bound {
@@ -898,6 +928,7 @@ impl RenderPass for StoredVgPass {
                 composed: composed.is_some(),
                 near_list: near_list.is_some(),
                 hiz: hiz.clone(),
+                wind: wind.clone(),
                 group,
             });
         }
@@ -910,6 +941,7 @@ impl RenderPass for StoredVgPass {
         uniforms.screen_height = ctx.height;
         uniforms.hiz_mip_count = hiz_mips(ctx.width, ctx.height);
         uniforms.limits[0] = ctx.height as f32;
+        uniforms.sway = self.clock;
         ctx.queue.write_buffer(&self.buffers.uniforms, 0, bytemuck::bytes_of(&uniforms));
 
         let group = &self.bind_group.as_ref().expect("built above").group;

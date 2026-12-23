@@ -12,7 +12,7 @@ pub(crate) struct LoadedFoliage {
     pub(crate) types: Arc<Vec<StoredType>>,
     pub(crate) cells: Arc<[StoredCell]>,
     pub(crate) instances: Arc<[StoredInstance]>,
-    /// Plants of each type ([`StoredFoliageComponent::kind_counts`]).
+    /// Plants of each type ([`FoliageVolume::kind_counts`]).
     pub(crate) kind_counts: Arc<[u32]>,
     /// The content id the GPU copy is interned under.
     pub(crate) key: u128,
@@ -62,13 +62,13 @@ pub fn payload_size(payload: &AssetPayload) -> usize {
 }
 
 /// Takes in the loaded (or failed) file.
-pub fn bind(component: &mut StoredFoliageComponent, view: &AssetView) {
+pub fn bind(component: &mut FoliageVolume, view: &AssetView) {
     if view.id != component.asset {
         return;
     }
     let Some(layer) = view.payload::<LoadedFoliage>() else {
         tracing::warn!(
-            "StoredFoliageComponent: '{}' is unavailable ({:?})",
+            "FoliageVolume: '{}' is unavailable ({:?})",
             component.file,
             view.state
         );
@@ -87,7 +87,7 @@ pub fn bind(component: &mut StoredFoliageComponent, view: &AssetView) {
 
 /// Hands `layer` to the component. Runs on the frame thread during a level
 /// load: it shares the loaded arrays and does no work per plant.
-fn take(component: &mut StoredFoliageComponent, layer: &LoadedFoliage) {
+fn take(component: &mut FoliageVolume, layer: &LoadedFoliage) {
     // The key names this content: a rewritten file is a new key.
     component.key = StoredLayerKey(layer.key);
     component.instances = Arc::clone(&layer.instances);
@@ -123,7 +123,7 @@ fn content_key(file: &[u8]) -> u128 {
 /// Registers the asset kind's binding with SceneDB. The loader is the plugin
 /// root's `AssetLoaderRegistration`.
 pub fn register_binding() {
-    pulsar_scenedb::register_binding::<StoredFoliageComponent>(STORED_FOLIAGE_ASSET_KIND, bind);
+    pulsar_scenedb::register_binding::<FoliageVolume>(STORED_FOLIAGE_ASSET_KIND, bind);
 }
 
 #[cfg(test)]
@@ -131,8 +131,8 @@ mod tests {
     use super::*;
     use helio_foliage_api::{PlacedInstance, StoredType};
 
-    fn typed(virtual_geometry: bool) -> StoredFoliageComponent {
-        let mut layer = StoredFoliageComponent {
+    fn typed(virtual_geometry: bool) -> FoliageVolume {
+        let mut layer = FoliageVolume {
             virtual_geometry,
             enabled: true,
             ..Default::default()

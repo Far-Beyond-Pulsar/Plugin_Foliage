@@ -1,7 +1,8 @@
 //! The plant tier of the wind on a software adapter: one stored plant in the dissolve band, expanded
 //! into its near geometry row and its impostor row. Both lean alike, the previous transform is the
-//! previous frame's lean, and a still plant (no wind, the setting off, a layer of virtual geometry)
-//! keeps its rows bit for bit. Skipped (it says so) where the machine has no software adapter.
+//! previous frame's lean, and a still plant (no wind, the setting off)
+//! keeps its rows bit for bit. A layer of virtual geometry's impostor leans as its Clade does
+//! (`stored_vg_gpu.rs`). Skipped (it says so) where the machine has no software adapter.
 
 use helio_foliage_api::{
     size_octave, PlacedInstance, StoredFoliage, StoredType, StoredTypeAtlas, StoredTypeGeometry, StoredTypeGpu,
@@ -13,7 +14,8 @@ use helio_mesh_api::{
 };
 use helio_pass_foliage_place::{
     expand_layout, expand_pipelines, near_layout, near_pipelines, record_expand, record_near, StoredExpandBuffers,
-    StoredExpandInputs, StoredExpandUniforms, StoredNearBuffers, StoredNearInputs, StoredNearUniforms, OPEN_PLANES,
+    StoredExpandInputs, StoredExpandStages, StoredExpandUniforms, StoredNearBuffers, StoredNearInputs,
+    StoredNearStages, StoredNearUniforms, OPEN_PLANES,
 };
 mod common;
 use common::{read, software_device, upload};
@@ -21,12 +23,34 @@ use common::{read, software_device, upload};
 const ATLAS: [u32; 4] = [1, 2, 3, 4];
 const WIND_SPEED: f32 = 8.0;
 
+/// The pipelines under test, compiled once per test: a software adapter takes a minute for them.
+struct Stages {
+    expand_layout: wgpu::BindGroupLayout,
+    expand: StoredExpandStages,
+    near_layout: wgpu::BindGroupLayout,
+    near: StoredNearStages,
+}
+
+impl Stages {
+    fn new(device: &wgpu::Device) -> Self {
+        let expand_layout = expand_layout(device);
+        let near_layout = near_layout(device);
+        Self {
+            expand: expand_pipelines(device, &expand_layout),
+            near: near_pipelines(device, &near_layout),
+            expand_layout,
+            near_layout,
+        }
+    }
+}
+
 /// The near row and the impostor row of the plant under a wind of `speed` m/s, the lean's `sway`
 /// uniform (clock, previous clock, strength), in a layer of `layer_flags`. The near row is `None`
 /// where the layer's plants are not drawn as geometry.
 fn rows(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
+    stages: &Stages,
     speed: f32,
     sway: [f32; 4],
     layer_flags: u32,
@@ -57,13 +81,16 @@ fn rows(
     let types = upload(device, "types", &[StoredTypeGpu { radius: 2.0, height: 6.0, asset_slot: u32::MAX, flags: 0 }]);
     let type_handles = upload(device, "type handles", &[[0u32, 1]]);
     let type_atlas = upload(device, "type atlas", &[StoredTypeAtlas { key: ATLAS }]);
-    let ready = upload(device, "ready", &[ImpostorReadyRow { key: ATLAS, slot: 0, _pad: [0; 3] }, ImpostorReadyRow::PADDING]);
+    let ready =
+        upload(device, "ready", &[ImpostorReadyRow { key: ATLAS, slot: 0, _pad: [0; 3] }, ImpostorReadyRow::PADDING]);
     let flags = upload(device, "layer flags", &[layer_flags]);
     let flag_handles = upload(device, "layer flag handles", &[[0u32, 1]]);
     // Wind along +x: direction and speed, no gusts.
     let wind = upload(device, "wind", &[1.0f32, 0.0, 0.0, speed, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
     let row_bytes = std::mem::size_of::<GpuInstanceData>() as u64;
-    let first_row = |buffer: &wgpu::Buffer| bytemuck::pod_read_unaligned::<GpuInstanceData>(&read(device, queue, buffer, row_bytes));
+    let first_row = |buffer: &wgpu::Buffer| {
+        bytemuck::pod_read_unaligned::<GpuInstanceData>(&read(device, queue, buffer, row_bytes))
+    };
 
     let expand = StoredExpandBuffers::new(device, 4);
     queue.write_buffer(
@@ -71,11 +98,9 @@ fn rows(
         0,
         bytemuck::bytes_of(&StoredExpandUniforms { sway, ..expand.uniforms_of(VISIBLE_CAPACITY, false) }),
     );
-    let layout = expand_layout(device);
-    let stages = expand_pipelines(device, &layout);
     let group = expand.bind_group(
         device,
-        &layout,
+        &stages.expand_layout,
         &StoredExpandInputs {
             visible: &visible,
             counters: &counters,
@@ -86,11 +111,10 @@ fn rows(
             type_atlas: &type_atlas,
             ready: &ready,
             wind: Some(&wind),
-            layers: Some((&flags, &flag_handles)),
         },
     );
     let mut encoder = device.create_command_encoder(&Default::default());
-    record_expand(&mut helio_core::CommandRecorder::from_encoder(&mut encoder), &stages, &group, &expand);
+    record_expand(&mut helio_core::CommandRecorder::from_encoder(&mut encoder), &stages.expand, &group, &expand);
     queue.submit([encoder.finish()]);
     let impostor = first_row(&expand.instances);
 
@@ -117,13 +141,14 @@ fn rows(
     queue.write_buffer(
         &near.uniforms,
         0,
-        bytemuck::bytes_of(&StoredNearUniforms { sway, ..near.uniforms_in(VISIBLE_CAPACITY, 1, [0.0; 4], OPEN_PLANES) }),
+        bytemuck::bytes_of(&StoredNearUniforms {
+            sway,
+            ..near.uniforms_in(VISIBLE_CAPACITY, 1, [0.0; 4], OPEN_PLANES)
+        }),
     );
-    let layout = near_layout(device);
-    let stages = near_pipelines(device, &layout);
     let group = near.bind_group(
         device,
-        &layout,
+        &stages.near_layout,
         &StoredNearInputs {
             visible: &visible,
             counters: &counters,
@@ -143,7 +168,7 @@ fn rows(
         },
     );
     let mut encoder = device.create_command_encoder(&Default::default());
-    record_near(&mut helio_core::CommandRecorder::from_encoder(&mut encoder), &stages, &group, &near);
+    record_near(&mut helio_core::CommandRecorder::from_encoder(&mut encoder), &stages.near, &group, &near);
     queue.submit([encoder.finish()]);
     let draws: Vec<u32> = bytemuck::pod_collect_to_vec(&read(device, queue, &near.draws, 20));
     ((draws[1] == 1).then(|| first_row(&near.instances)), impostor)
@@ -163,12 +188,13 @@ fn geometry_and_impostor_lean_alike_and_move_from_the_previous_frame() {
         eprintln!("skipped: no software adapter");
         return;
     };
-    let (near, still) = rows(&device, &queue, WIND_SPEED, [0.0; 4], 0);
+    let stages = Stages::new(&device);
+    let (near, still) = rows(&device, &queue, &stages, WIND_SPEED, [0.0; 4], 0);
     let still_near = near.expect("drawn near");
     assert_rows_alike(&still_near, &still);
     assert_eq!(still.model, still.prev_model, "a still plant does not move");
 
-    let (near, leaned) = rows(&device, &queue, WIND_SPEED, [1.0, 0.9, 1.0, 0.0], 0);
+    let (near, leaned) = rows(&device, &queue, &stages, WIND_SPEED, [1.0, 0.9, 1.0, 0.0], 0);
     let near = near.expect("drawn near");
     assert_rows_alike(&near, &leaned);
     assert_ne!(leaned.model, still.model, "the wind leans the plant");
@@ -186,23 +212,24 @@ fn geometry_and_impostor_lean_alike_and_move_from_the_previous_frame() {
         }
     }
 
-    let (_, paused) = rows(&device, &queue, WIND_SPEED, [1.0, 1.0, 1.0, 0.0], 0);
+    let (_, paused) = rows(&device, &queue, &stages, WIND_SPEED, [1.0, 1.0, 1.0, 0.0], 0);
     assert_eq!(paused.model, paused.prev_model, "no time passed: the previous position is the current one");
 }
 
 #[test]
-fn without_a_wind_or_in_a_virtual_geometry_layer_rows_are_bit_for_bit_the_upright_ones() {
+fn without_a_wind_rows_are_bit_for_bit_the_upright_ones_and_a_clade_layer_s_impostor_leans() {
     let Some((device, queue)) = software_device() else {
         eprintln!("skipped: no software adapter");
         return;
     };
-    let (near, still) = rows(&device, &queue, WIND_SPEED, [0.0; 4], 0);
-    let (calm_near, calm) = rows(&device, &queue, 0.0, [1.0, 0.9, 1.0, 0.0], 0);
+    let stages = Stages::new(&device);
+    let (near, still) = rows(&device, &queue, &stages, WIND_SPEED, [0.0; 4], 0);
+    let (calm_near, calm) = rows(&device, &queue, &stages, 0.0, [1.0, 0.9, 1.0, 0.0], 0);
     assert_eq!(bytemuck::bytes_of(&calm), bytemuck::bytes_of(&still));
     assert_eq!(bytemuck::bytes_of(&calm_near.expect("drawn")), bytemuck::bytes_of(&near.expect("drawn")));
 
-    let (clade_near, clade) = rows(&device, &queue, WIND_SPEED, [1.0, 0.9, 1.0, 0.0], LAYER_VIRTUAL_GEOMETRY);
+    let (clade_near, clade) = rows(&device, &queue, &stages, WIND_SPEED, [1.0, 0.9, 1.0, 0.0], LAYER_VIRTUAL_GEOMETRY);
     assert!(clade_near.is_none(), "a Clade layer's plants are not drawn here");
-    assert_eq!(clade.model, still.model, "its impostor stands still, as its Clade does");
-    assert_eq!(clade.model, clade.prev_model);
+    let (_, classic) = rows(&device, &queue, &stages, WIND_SPEED, [1.0, 0.9, 1.0, 0.0], 0);
+    assert_eq!(bytemuck::bytes_of(&clade), bytemuck::bytes_of(&classic), "its impostor leans, as its Clade does");
 }

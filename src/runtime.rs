@@ -3,16 +3,23 @@
 
 use engine_backend::scene::level_rules::LevelSingletonRegistration;
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
-use foliage_component::{FoliageComponent, StoredFoliageComponent, WIND_CLASS_NAME, WindComponent};
+use foliage_component::{FoliageComponent, FoliageVolume, WIND_CLASS_NAME, WindComponent};
 
 /// Everything the plugin registers for a game (and the editor).
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
+    // Older editors do not know the foliage volume: the first save that adds one to a level
+    // keeps a copy of the level as it was.
+    p.add(pulsar_class::records::NewerFormatClassRegistration {
+        origin: p.origin(),
+        class_name: foliage_component::FOLIAGE_VOLUME_CLASS_NAME,
+    });
+
     // ── Component classes ───────────────────────────────────────────────────
 
     p.components()
         .class::<FoliageComponent>(ClassSpec::default())
         .class::<WindComponent>(ClassSpec::default())
-        .class::<StoredFoliageComponent>(ClassSpec::default());
+        .class::<FoliageVolume>(ClassSpec::default());
 
     // ── Level rules ─────────────────────────────────────────────────────────
 

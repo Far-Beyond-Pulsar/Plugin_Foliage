@@ -31,6 +31,8 @@ editor = ["gpu", "dep:foliage_editor", "dep:ui_level_editor"]
 plugin_editor_api = { workspace = true, optional = true }
 # The plugin gate and the registrations' collection.
 pulsar_plugins = { workspace = true }
+# The registration that keeps a level backup before the first foliage volume is saved into it.
+pulsar_class = { workspace = true }
 # The plugin's crates.
 foliage_component = { path = "component", default-features = false }
 foliage_editor = { workspace = true, optional = true }
@@ -44,9 +46,15 @@ helio-pass-foliage-place = { workspace = true, optional = true }
 ui_level_editor = { workspace = true, optional = true }
 
 [dev-dependencies]
+# The saved-level test (`tests/volume_v1_fixtures.rs`): the project path the
+# level's file resolves against.
+engine_state = { workspace = true }
+# The geometry keys that test expects of each type.
+helio-mesh-api = { workspace = true }
 # The viewport pick test (`tests/layer_pick.rs`): a stored layer to click.
 helio-foliage-api = { workspace = true }
 pulsar_scenedb = { workspace = true }
+serde_json = { workspace = true }
 # The row join suite (`tests/scene_rows.rs`): the engine's join harness.
 helio = { workspace = true }
 helio-core = { workspace = true }
