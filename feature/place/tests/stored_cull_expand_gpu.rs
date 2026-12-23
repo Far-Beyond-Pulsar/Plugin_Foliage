@@ -12,6 +12,8 @@ mod common;
 
 use common::{read, software_device, upload};
 use glam::Vec3;
+use std::cell::RefCell;
+use std::rc::Rc;
 use helio_core::GpuCameraUniforms;
 use helio_foliage_api::{
     PlacedInstance, StoredCounters, StoredFoliage, StoredType, StoredTypeAtlas, StoredTypeGeometry, StoredTypeGpu,
@@ -22,7 +24,7 @@ use helio_mesh_api::{
 };
 use helio_pass_foliage_place::{
     cull_layout, cull_pipelines, expand_layout, expand_pipelines, record_expand, work_bytes, StoredCullStages,
-    StoredCullUniforms, StoredExpandBuffers, StoredExpandInputs, CELL_CAPACITY, MAX_ENTRIES, W_LISTED, W_NO_ATLAS, W_OVERFLOW,
+    StoredCullUniforms, StoredExpandBuffers, StoredExpandInputs, StoredExpandStages, CELL_CAPACITY, MAX_ENTRIES, W_LISTED, W_NO_ATLAS, W_OVERFLOW,
 };
 
 /// Type 0 (a tree) has an atlas key and a resident atlas; type 1 (a rock) has a key whose atlas is
@@ -39,6 +41,36 @@ struct Outcome {
     work: Vec<u32>,
     args: Vec<u32>,
     instances: Vec<GpuInstanceData>,
+}
+
+/// The cull's and the expansion's layouts and stages.
+struct Pipelines {
+    cull_bgl: wgpu::BindGroupLayout,
+    cull_stages: StoredCullStages,
+    expand_bgl: wgpu::BindGroupLayout,
+    expand_stages: StoredExpandStages,
+}
+
+/// [`Pipelines`] for `device`, compiled once: a software adapter takes on the order of a minute to
+/// compile them, and a test that runs the scene several times would time out.
+fn pipelines_of(device: &wgpu::Device) -> Rc<Pipelines> {
+    thread_local! {
+        static MADE: RefCell<Option<(wgpu::Device, Rc<Pipelines>)>> = const { RefCell::new(None) };
+    }
+    MADE.with_borrow_mut(|made| {
+        if let Some((of, pipelines)) = made {
+            if of == device {
+                return pipelines.clone();
+            }
+        }
+        let cull_bgl = cull_layout(device);
+        let cull_stages = cull_pipelines(device, &cull_bgl);
+        let expand_bgl = expand_layout(device);
+        let expand_stages = expand_pipelines(device, &expand_bgl);
+        let pipelines = Rc::new(Pipelines { cull_bgl, cull_stages, expand_bgl, expand_stages });
+        *made = Some((device.clone(), pipelines.clone()));
+        pipelines
+    })
 }
 
 fn run(device: &wgpu::Device, queue: &wgpu::Queue, atlas_keys: &[Option<u128>; 3]) -> Outcome {
@@ -143,11 +175,11 @@ fn run_scene(
             draw_distance: 0.0,
         }),
     );
-    let bgl = cull_layout(device);
-    let stages = cull_pipelines(device, &bgl);
+    let made = pipelines_of(device);
+    let Pipelines { cull_bgl, cull_stages: stages, expand_bgl: layout, expand_stages } = &*made;
     let cull_group = cull.bind_group(
         device,
-        &bgl,
+        cull_bgl,
         &uniforms,
         &StoredCullStages::open_depth(device),
         &[
@@ -181,11 +213,9 @@ fn run_scene(
     );
     let expand = StoredExpandBuffers::new(device, rows);
     queue.write_buffer(&expand.uniforms, 0, bytemuck::bytes_of(&helio_pass_foliage_place::StoredExpandUniforms { thin_pixels, ..expand.uniforms_in(VISIBLE_CAPACITY, false, helio_pass_foliage_place::origin_of(origin)) }));
-    let layout = expand_layout(device);
-    let expand_stages = expand_pipelines(device, &layout);
     let group = expand.bind_group(
         device,
-        &layout,
+        layout,
         &StoredExpandInputs {
             visible: &visible,
             counters: &counters,
@@ -200,7 +230,7 @@ fn run_scene(
         },
     );
     let mut encoder = device.create_command_encoder(&Default::default());
-    record_expand(&mut helio_core::CommandRecorder::from_encoder(&mut encoder), &expand_stages, &group, &expand);
+    record_expand(&mut helio_core::CommandRecorder::from_encoder(&mut encoder), expand_stages, &group, &expand);
     queue.submit([encoder.finish()]);
 
     let words = |bytes: Vec<u8>| bytemuck::pod_collect_to_vec::<u8, u32>(&bytes);

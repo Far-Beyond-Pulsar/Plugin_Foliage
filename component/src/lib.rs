@@ -24,6 +24,7 @@
 pub mod canopy;
 pub mod foliage;
 mod settings_findings;
+mod small_vg_findings;
 pub mod stored;
 pub mod stored_host;
 pub mod stored_level;

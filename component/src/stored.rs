@@ -83,6 +83,10 @@ pub struct StoredFoliageComponent {
     #[serde(skip)]
     pub types: Arc<Vec<StoredType>>,
 
+    /// How many plants there are of each type, in the types' order: counted by the loader.
+    #[serde(skip)]
+    pub kind_counts: Arc<[u32]>,
+
     /// Edge of a cell in metres.
     #[serde(skip)]
     pub cell_edge: f32,
@@ -154,6 +158,8 @@ pub(crate) struct LoadedFoliage {
     pub(crate) types: Arc<Vec<StoredType>>,
     pub(crate) cells: Arc<[StoredCell]>,
     pub(crate) instances: Arc<[StoredInstance]>,
+    /// Plants of each type ([`StoredFoliageComponent::kind_counts`]).
+    pub(crate) kind_counts: Arc<[u32]>,
     /// The content id the GPU copy is interned under.
     pub(crate) key: u128,
 }
@@ -174,11 +180,19 @@ pub fn load(source: &str) -> Result<AssetPayload, String> {
     // The file's bytes go before the arrays are moved into their shared form, so
     // the load never holds three copies.
     drop(bytes);
+    // Counted here, on the worker, so the frame thread never walks the plants.
+    let mut kind_counts = vec![0u32; layer.types.len()];
+    for plant in &layer.instances {
+        if let Some(count) = kind_counts.get_mut(usize::from(plant.kind)) {
+            *count += 1;
+        }
+    }
     Ok(Arc::new(LoadedFoliage {
         cell_edge: layer.cell_edge,
         types: Arc::new(layer.types),
         cells: Arc::from(layer.cells),
         instances: Arc::from(layer.instances),
+        kind_counts: Arc::from(kind_counts),
         key,
     }))
 }
@@ -204,6 +218,7 @@ pub fn bind(component: &mut StoredFoliageComponent, view: &AssetView) {
         component.type_params = Arc::from([]);
         component.type_geometry = Arc::from([]);
         component.types = Arc::default();
+        component.kind_counts = Arc::from([]);
         component.pick = Arc::default();
         return;
     };
@@ -218,6 +233,7 @@ fn take(component: &mut StoredFoliageComponent, layer: &LoadedFoliage) {
     component.instances = Arc::clone(&layer.instances);
     component.cells = Arc::clone(&layer.cells);
     component.types = Arc::clone(&layer.types);
+    component.kind_counts = Arc::clone(&layer.kind_counts);
     component.type_params = layer
         .types
         .iter()
@@ -311,6 +327,7 @@ mod tests {
         assert_eq!(*loaded.types, layer.types);
         assert_eq!(loaded.cells[..], layer.cells[..]);
         assert_eq!(loaded.instances[..], layer.instances[..]);
+        assert_eq!(loaded.kind_counts[..], [1]);
         assert_eq!(loaded.key, content_key(&layer.encode()));
         assert_eq!(payload_size(&payload), 16 + 32);
 
@@ -336,6 +353,7 @@ mod tests {
             types: Arc::new(layer.types),
             cells: Arc::from(layer.cells),
             instances: Arc::from(layer.instances),
+            kind_counts: Arc::from([1]),
             key: 7,
         };
         let mut first = typed(false);
@@ -346,6 +364,7 @@ mod tests {
             assert!(Arc::ptr_eq(&bound.instances, &loaded.instances));
             assert!(Arc::ptr_eq(&bound.cells, &loaded.cells));
             assert!(Arc::ptr_eq(&bound.types, &loaded.types));
+            assert!(Arc::ptr_eq(&bound.kind_counts, &loaded.kind_counts));
             assert_eq!(bound.key, StoredLayerKey(7));
         }
     }
