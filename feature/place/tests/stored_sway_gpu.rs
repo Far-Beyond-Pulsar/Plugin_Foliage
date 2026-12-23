@@ -1,7 +1,8 @@
 //! The plant tier of the wind on a software adapter: one stored plant in the dissolve band, expanded
 //! into its near geometry row and its impostor row. Both lean alike, the previous transform is the
-//! previous frame's lean, and a still plant (no wind, the setting off, a layer of virtual geometry)
-//! keeps its rows bit for bit. Skipped (it says so) where the machine has no software adapter.
+//! previous frame's lean, and a still plant (no wind, the setting off)
+//! keeps its rows bit for bit. A layer of virtual geometry's impostor leans as its Clade does
+//! (`stored_vg_gpu.rs`). Skipped (it says so) where the machine has no software adapter.
 
 use helio_foliage_api::{
     size_octave, PlacedInstance, StoredFoliage, StoredType, StoredTypeAtlas, StoredTypeGeometry, StoredTypeGpu,
@@ -86,7 +87,6 @@ fn rows(
             type_atlas: &type_atlas,
             ready: &ready,
             wind: Some(&wind),
-            layers: Some((&flags, &flag_handles)),
         },
     );
     let mut encoder = device.create_command_encoder(&Default::default());
@@ -191,7 +191,7 @@ fn geometry_and_impostor_lean_alike_and_move_from_the_previous_frame() {
 }
 
 #[test]
-fn without_a_wind_or_in_a_virtual_geometry_layer_rows_are_bit_for_bit_the_upright_ones() {
+fn without_a_wind_rows_are_bit_for_bit_the_upright_ones_and_a_clade_layer_s_impostor_leans() {
     let Some((device, queue)) = software_device() else {
         eprintln!("skipped: no software adapter");
         return;
@@ -203,6 +203,6 @@ fn without_a_wind_or_in_a_virtual_geometry_layer_rows_are_bit_for_bit_the_uprigh
 
     let (clade_near, clade) = rows(&device, &queue, WIND_SPEED, [1.0, 0.9, 1.0, 0.0], LAYER_VIRTUAL_GEOMETRY);
     assert!(clade_near.is_none(), "a Clade layer's plants are not drawn here");
-    assert_eq!(clade.model, still.model, "its impostor stands still, as its Clade does");
-    assert_eq!(clade.model, clade.prev_model);
+    let (_, classic) = rows(&device, &queue, WIND_SPEED, [1.0, 0.9, 1.0, 0.0], 0);
+    assert_eq!(bytemuck::bytes_of(&clade), bytemuck::bytes_of(&classic), "its impostor leans, as its Clade does");
 }

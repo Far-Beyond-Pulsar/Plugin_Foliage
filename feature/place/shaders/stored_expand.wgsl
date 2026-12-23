@@ -2,7 +2,6 @@
 //!use helio_foliage_stored_visible
 //!use mesh_draw_rows
 //!use mesh_impostor_ready
-//!use helio_foliage_stored_layers
 //!use helio_foliage_wind
 //!use helio_foliage_stored_sway
 
@@ -80,10 +79,8 @@ struct ExpandUniforms {
 @group(0) @binding(10) var<storage, read_write> args: array<atomic<u32>>;
 @group(0) @binding(11) var<storage, read_write> out_instances: array<GpuInstanceData>;
 @group(0) @binding(12) var<storage, read_write> out_visible: array<u32>;
-// The level's wind (the foliage placement's resolved row) and the layers' flags.
+// The level's wind (the foliage placement's resolved row).
 @group(0) @binding(13) var<storage, read> level_wind: Wind;
-@group(0) @binding(14) var<storage, read> layer_flags: array<u32>;
-@group(0) @binding(15) var<storage, read> layer_flag_handles: array<vec2<u32>>;
 
 const WG_SIZE: u32 = 64u;
 // Workgroups a dispatch has along x (`maxComputeWorkgroupsPerDimension`'s floor).
@@ -252,12 +249,8 @@ fn instance_of(v: StoredVisible, row: u32, boost: f32) -> GpuInstanceData {
     upright[1] = vec4<f32>(upright[1].xyz * boost, 0.0);
     upright[2] = vec4<f32>(upright[2].xyz * boost, 0.0);
     let inverse = 1.0 / max(scale * scale, 1e-12);
-    // A layer of virtual geometry draws its near plants as Clades, which do not lean yet: neither does
-    // its impostor, so the two stay together.
-    var lean = StoredLean(vec2<f32>(0.0), vec2<f32>(0.0));
-    if !stored_layer_draws_vg(v.layer) {
-        lean = stored_lean(level_wind, rooted, expand.sway);
-    }
+    // The same lean as the plant's near geometry (`stored_near.wgsl`, `stored_vg.wgsl`).
+    let lean = stored_lean(level_wind, rooted, expand.sway);
     let model = stored_lean_model(upright, lean.now);
     return GpuInstanceData(
         model,
