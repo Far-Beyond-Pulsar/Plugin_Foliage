@@ -61,7 +61,7 @@ status = "verified"
 
 [[schema]]
 type = "GlobalWindSourceRow"
-path = "foliage_component::GlobalWindSourceRow"
+path = "foliage_component::rows::GlobalWindSourceRow"
 buffers = ["wind_sources"]
 clears_on_remove = true
 releases_var_len = false
@@ -89,7 +89,7 @@ status = "verified"
 
 [[schema]]
 type = "FoliageSourceRow"
-path = "foliage_component::FoliageSourceRow"
+path = "foliage_component::rows::FoliageSourceRow"
 buffers = ["foliage_sources"]
 clears_on_remove = true
 releases_var_len = false
@@ -205,9 +205,9 @@ status = "verified"
 
 [[site]]
 pattern = "change-cursor"
-file = "plugins/vendor/foliage/src/runtime.rs"
+file = "plugins/vendor/foliage/src/rendering.rs"
 count = 2
-owner = "plugins/vendor/foliage/src/runtime.rs (the plugin root's AnimatedContent watches)"
+owner = "plugins/vendor/foliage/src/rendering.rs (the plugin root's AnimatedContent watches)"
 disposition = "keep: the kind's own, moved with it into its plugin (plugin-migration.md Phases B and C); registered from its root crate since p19"
 target_contract = "Phase C; plugin-migration.md"
 test = "none: no test names this row; the owning plugin's suites cover its behaviour"
@@ -327,9 +327,9 @@ status = "unverified"
 
 [[site]]
 pattern = "asset-binding"
-file = "plugins/vendor/foliage/component/src/stored.rs"
+file = "plugins/vendor/foliage/component/src/stored/file.rs"
 count = 1
-owner = "plugins/vendor/foliage/component/src/stored.rs"
+owner = "plugins/vendor/foliage/component/src/stored/file.rs"
 disposition = "keep: the stored-foliage component's own asset binding"
 target_contract = ".agents/FOLIAGE_STORED_PLAN.md"
 test = "none: no named test covers this site"
