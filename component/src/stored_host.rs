@@ -277,6 +277,10 @@ struct Wants {
     /// The layers switched to Clades while they drew classically, which go on doing so
     /// (`LAYER_KEEP_CLASSIC`) until every plant they asked for is resident: their wants.
     switching: HashMap<Entity, Vec<OwnedGeometryWant>>,
+    /// The layers that left while they drew classically and whose entity lives on, by the file they
+    /// drew. An edit that writes the whole component leaves the layer without its file until it is
+    /// bound again: it comes back as the layer it was, not as a new one.
+    left_classic: HashMap<Entity, StoredLayerKey>,
 }
 
 /// Writes the layer's flag word: virtual geometry, and whether it still draws as before.
@@ -341,6 +345,14 @@ impl Wants {
         }
     }
 
+    /// Keeps a layer drawing classically until the plants it asks for now are resident.
+    fn start_switch(&mut self, world: &mut World, entity: Entity) {
+        if let Some(wants) = world.get::<OwnedGeometryWants>(entity).map(|wants| wants.0.clone()) {
+            self.switching.insert(entity, wants);
+            set_keep_classic(world, entity, true);
+        }
+    }
+
     /// Ends the switch of a layer that no longer needs it (gone, flipped back, another file).
     fn end_switch(&mut self, world: &mut World, entity: Entity) {
         if self.switching.remove(&entity).is_some() {
@@ -361,10 +373,14 @@ impl Wants {
             .filter(|entity| !bound.iter().any(|(e, _, _, _, _, _)| e == *entity))
             .copied()
             .collect();
+        self.left_classic.retain(|entity, _| world.is_alive(*entity));
         for entity in gone {
-            self.held.remove(&entity);
-            self.composed.remove(&entity);
-            // A layer that stops drawing mid-switch has nothing drawn to keep when it returns.
+            let held = self.held.remove(&entity);
+            let composed = self.composed.remove(&entity).unwrap_or(false);
+            let classic = !near_changed && near && (!composed || self.switching.contains_key(&entity));
+            if let Some(held) = held.filter(|_| classic && world.is_alive(entity)) {
+                self.left_classic.insert(entity, held.key);
+            }
             self.end_switch(world, entity);
             // The component goes with a removed entity; a live one still holds wants.
             if world.is_alive(entity) {
@@ -381,14 +397,10 @@ impl Wants {
                 if near_changed || composed_changed {
                     set_near(world, entity, near.then_some(&types), composed);
                     // Switched from the classic drawer to Clades: it keeps drawing until they are resident.
-                    let switched = near && !near_changed && composed && before == Some(false);
-                    let asked = world.get::<OwnedGeometryWants>(entity).map(|wants| wants.0.clone());
-                    match asked.filter(|_| switched) {
-                        Some(wants) => {
-                            self.switching.insert(entity, wants);
-                            set_keep_classic(world, entity, true);
-                        }
-                        None => self.end_switch(world, entity),
+                    if near && !near_changed && composed && before == Some(false) {
+                        self.start_switch(world, entity);
+                    } else {
+                        self.end_switch(world, entity);
                     }
                 }
                 let Some(held) = self.held.get_mut(&entity) else { continue };
@@ -398,8 +410,9 @@ impl Wants {
                 }
                 continue;
             }
-            // Another file: nothing of it was drawn before.
+            // Another file: nothing of it was drawn before. The one it left with: it was.
             self.end_switch(world, entity);
+            let resumed = self.left_classic.remove(&entity) == Some(key);
             let wants: Vec<ImpostorWant> = types
                 .iter()
                 .map(|t| ImpostorWant::new(t.mesh.clone(), t.materials.clone()))
@@ -407,6 +420,9 @@ impl Wants {
             world.insert(entity, ImpostorWants(wants.clone()));
             // The same meshes as real geometry for the near field, held resident by the meshes' host.
             set_near(world, entity, near.then_some(&types), composed);
+            if resumed && near && !near_changed && composed {
+                self.start_switch(world, entity);
+            }
             // The layer's canopy, for the ray scene to trace when ray tracing is on (nothing is built until it asks).
             let canopy: Arc<dyn CanopyVolumeSource> = Arc::new(crate::canopy::StoredCanopy::new(cells, plants, &types));
             offer_canopy(world, entity, &canopy, shown);
@@ -722,6 +738,55 @@ mod tests {
         wants.land(&mut world, &landed);
         assert_eq!(flags(&world, a), vec![LAYER_VIRTUAL_GEOMETRY]);
         assert!(wants.landed().is_empty());
+    }
+
+    /// An edit that writes the whole component (the assistant's tool, an undo) leaves the layer
+    /// without its file until it is bound again. It keeps drawing classically all the same, also when
+    /// that happens twice in a switch; another file in its place does not. Failed before: the layer
+    /// came back as a new one, and its near plants drew as impostors until every Clade was cooked.
+    #[test]
+    fn a_layer_switched_by_a_whole_write_draws_classically_until_its_clades_are_resident() {
+        let mut world = World::new();
+        let a = world.spawn();
+        let meshes = ["assets/tree.mesh", "assets/rock.mesh"];
+        let clades = |key: u128| {
+            let mut on = layer(key, &meshes);
+            on.virtual_geometry = true;
+            on.layer_flags = vec![LAYER_VIRTUAL_GEOMETRY];
+            on
+        };
+        let unbound = StoredFoliageComponent { virtual_geometry: true, ..Default::default() };
+        let flags = |world: &World| world.get::<StoredFoliageComponent>(a).unwrap().layer_flags.clone();
+        world.insert(a, layer(41, &meshes));
+        let mut wants = Wants::default();
+        wants.apply(&mut world);
+        if !wants.near {
+            return;
+        }
+        for _ in 0..2 {
+            world.insert(a, unbound.clone());
+            assert!(wants.differs(&world));
+            wants.apply(&mut world);
+            world.insert(a, clades(41));
+            assert!(wants.differs(&world));
+            wants.apply(&mut world);
+            assert_eq!(flags(&world), vec![LAYER_VIRTUAL_GEOMETRY | LAYER_KEEP_CLASSIC]);
+        }
+        for want in &world.get::<OwnedGeometryWants>(a).expect("wants").0 {
+            want.set_plant_ready(true);
+        }
+        let landed = wants.landed();
+        assert_eq!(landed, vec![a]);
+        wants.land(&mut world, &landed);
+        assert_eq!(flags(&world), vec![LAYER_VIRTUAL_GEOMETRY]);
+
+        world.insert(a, layer(41, &meshes));
+        wants.apply(&mut world);
+        world.insert(a, unbound);
+        wants.apply(&mut world);
+        world.insert(a, clades(42));
+        wants.apply(&mut world);
+        assert_eq!(flags(&world), vec![LAYER_VIRTUAL_GEOMETRY], "another file was never drawn");
     }
 
     /// The editor's component toggle (`attachments::set_enabled`) takes a layer out of the

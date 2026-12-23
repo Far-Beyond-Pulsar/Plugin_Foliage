@@ -56,9 +56,10 @@ pub use stored_cull::*;
 pub mod components;
 #[cfg(feature = "host-rows")]
 pub mod host_rows;
+pub use components::{FoliageInteractorRow, FoliageLayerRow, FoliageTypeRow, FoliageWindRow};
+#[cfg(feature = "gpu")]
 pub use components::{
-    FoliageInteractorRow, FoliageLayerRow, FoliageTypeRow, FoliageWindRow, FOLIAGE_INTERACTORS,
-    FOLIAGE_LAYERS, FOLIAGE_SOURCES, FOLIAGE_TYPES, FOLIAGE_WIND,
+    FOLIAGE_INTERACTORS, FOLIAGE_LAYERS, FOLIAGE_SOURCES, FOLIAGE_TYPES, FOLIAGE_WIND,
 };
 
 /// The buffer the level's wind source rows live in
@@ -75,6 +76,7 @@ pub const WIND: &str = include_str!("shaders/foliage_wind.wgsl");
 /// [`helio_core::shader::ShaderSnippet`] for [`WIND`]. Passed explicitly to
 /// `helio_core::shader::resolve_with`/`module_with` by any shader opting in
 /// via [`WIND_MARKER`] — `helio-core` itself never names this snippet.
+#[cfg(feature = "gpu")]
 pub const WIND_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!(WIND_MARKER, "shaders/foliage_wind.wgsl");
 
@@ -89,6 +91,7 @@ pub const COMMON_MARKER: &str = "//!use helio_foliage_common";
 pub const COMMON: &str = include_str!("shaders/foliage_common.wgsl");
 
 /// [`helio_core::shader::ShaderSnippet`] for [`COMMON`].
+#[cfg(feature = "gpu")]
 pub const COMMON_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!(COMMON_MARKER, "shaders/foliage_common.wgsl");
 
@@ -96,12 +99,14 @@ pub const COMMON_SNIPPET: helio_core::shader::ShaderSnippet =
 pub const VISIBILITY_MARKER: &str = "//!use helio_foliage_visibility";
 /// The frustum planes, sphere test and Hi-Z occlusion test that the streamed placement cull and
 /// the stored foliage cull share (what the including shader declares is in the file's header).
+#[cfg(feature = "gpu")]
 pub const VISIBILITY_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!(VISIBILITY_MARKER, "shaders/foliage_visibility.wgsl");
 
 /// Marker opting a shader into [`STORED_SNIPPET`].
 pub const STORED_MARKER: &str = "//!use helio_foliage_stored";
 /// A stored plant's record and cell and how they decode (`stored`).
+#[cfg(feature = "gpu")]
 pub const STORED_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!(STORED_MARKER, "shaders/stored_instance.wgsl");
 
@@ -110,6 +115,7 @@ pub const GROUND_MARKER: &str = "//!use helio_foliage_ground";
 /// The ground's query and answer rows ([`ground`]: `GroundQuery`,
 /// `GroundHit`, `GroundArgs`, `GROUND_NONE`, `ground_miss()`), for placement
 /// and for every ground that answers it (a voxel terrain).
+#[cfg(feature = "gpu")]
 pub const GROUND_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!(GROUND_MARKER, "shaders/foliage_ground.wgsl");
 
