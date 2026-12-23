@@ -2,6 +2,7 @@
 //!use helio_foliage_stored
 //!use helio_foliage_stored_visible
 //!use helio_foliage_stored_geometry
+//!use helio_foliage_stored_layers
 //!use helio_foliage_visibility
 //!use mesh_owned_geometry
 //!use mesh_impostor_ready
@@ -44,7 +45,8 @@
 // that stops at the count draw the same. Nothing is cleared whole: `cs_trim`
 // zeroes only the rows between this frame's count and the last one's.
 //
-// Rows past the capacities are dropped and counted (`work[W_OVERFLOW]`); the
+// A composed plant there is no job for draws as its proxy, where that is
+// resident. Rows past the capacities are dropped and counted (`work[W_OVERFLOW]`); the
 // totals asked for are in `work[W_INSTANCES]`, `work[W_OBJECTS]` and
 // `work[W_JOBS]`, which the host reads back a frame or two later to grow the
 // buffers.
@@ -272,10 +274,13 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
             let job = atomicAdd(&work[W_JOBS], 1u);
             if job < min(cull.job_capacity, arrayLength(&jobs)) {
                 jobs[job] = vec2<u32>(entry, found);
-            } else {
-                atomicAdd(&work[W_OVERFLOW], 1u);
+                return;
             }
-            return;
+            // No room to compose it: its proxy, the coarser form, until the jobs have grown.
+            if !owned_composed_has_proxy(composed) || composed.proxy_asset_slot == OWNED_NOT_READY {
+                atomicAdd(&work[W_OVERFLOW], 1u);
+                return;
+            }
         }
         asset_slot = composed.proxy_asset_slot;
         section_first = composed.proxy_section_first;

@@ -106,7 +106,7 @@ status = "verified"
 [[buffer]]
 key = "wind_sources"
 producers = ["GlobalWindSourceRow"]
-consumers = []
+consumers = ["helio-pass-ray-fog"]
 owner = "helio_component::components::environment_rows"
 disposition = "keep: the level's WindComponent, derived on every write; the environment join reads it into foliage_wind and over the wind of every water_volumes row that does not opt out (#1065)"
 target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
@@ -116,7 +116,7 @@ status = "verified"
 [[buffer]]
 key = "foliage_sources"
 producers = ["FoliageSourceRow"]
-consumers = []
+consumers = ["foliage_component", "helio-pass-foliage-place"]
 owner = "helio_component::components::environment_rows"
 disposition = "keep: FoliageComponent's type, layer and wind, derived on every write; the environment join packs them into foliage_types, foliage_layers and foliage_wind"
 target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
@@ -138,7 +138,7 @@ status = "verified"
 [[pass]]
 crate = "helio-pass-foliage-place"
 in_default_graph = false
-reads = ["foliage_interactors", "foliage_layers", "foliage_stored_layer_rows", "foliage_stored_type_atlas", "foliage_types", "foliage_wind", "impostor_mean", "impostor_ready", "owned_composed", "owned_composed_parts", "owned_geometry", "owned_geometry_sections", "owned_placements"]
+reads = ["foliage_interactors", "foliage_layers", "foliage_sources", "foliage_stored_layer_rows", "foliage_stored_type_atlas", "foliage_types", "foliage_wind", "impostor_mean", "impostor_ready", "impostor_thumbs", "owned_composed", "owned_composed_parts", "owned_geometry", "owned_geometry_sections", "owned_placements"]
 owner = "helio-presets (mapping); helio-pass-foliage-place (algorithm)"
 disposition = "keep: reads the environment join's foliage outputs, derived from FoliageComponent (Phase 4); limitations #1061-#1064"
 target_contract = "Phase 6; 03-gpu-reflection-and-rendering.md"
@@ -277,4 +277,29 @@ owner = "plugins/vendor/foliage/component/src/stored.rs"
 disposition = "keep: the stored-foliage component's own asset binding"
 target_contract = ".agents/FOLIAGE_STORED_PLAN.md"
 test = "none: no named test covers this site"
+status = "unverified"
+
+[[class]]
+name = "StoredFoliageComponent"
+category = "Rendering"
+world_registered = true
+own_gpu_columns = true
+owner = "foliage_component::stored"
+disposition = "render: stored foliage instances read from the level's binary file into pools of its own"
+target_contract = ".agents/FOLIAGE_STORED_PLAN.md"
+test = "none: no named test covers this class row yet"
+status = "unverified"
+
+[[schema]]
+type = "StoredFoliageComponent"
+path = "foliage_component::stored::StoredFoliageComponent"
+buffers = ["foliage_stored_cells", "foliage_stored_instances", "foliage_stored_layer_flags", "foliage_stored_type_geometry", "foliage_stored_types"]
+clears_on_remove = false
+releases_var_len = true
+registered = true
+writer = "its own SceneDB dispatch (content-interned instance, cell, type and geometry pools, and the layer flags), on every insert, write and replay; removal releases the pool allocations"
+owner = "foliage_component::stored"
+disposition = "keep: the stored foliage's pools, read by the placement pass and the foliage api"
+target_contract = ".agents/FOLIAGE_STORED_PLAN.md"
+test = "none: no named test covers this schema row yet"
 status = "unverified"

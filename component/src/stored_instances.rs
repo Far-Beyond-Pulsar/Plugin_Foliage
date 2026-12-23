@@ -20,6 +20,7 @@ use engine_backend::subsystems::render::helio_renderer::{
 use glam::{EulerRot, Quat, Vec3};
 use helio_foliage_api::{PlacedInstance, StoredType, placed_instance};
 use helio_mesh_api::{ImpostorWants, MeshOutline};
+use pulsar_scene_model::shown::is_shown;
 use pulsar_scene_model::{HandleSet, InstanceHandle};
 use pulsar_scenedb::{Entity, World};
 use std::ops::ControlFlow;
@@ -134,6 +135,9 @@ fn split(handle: InstanceHandle) -> (usize, u32) {
 
 /// The plants a local ray hits, nearest first, at most `limit`.
 fn stored_pick_ray(world: &World, object: Entity, origin: Vec3, direction: Vec3, limit: usize, out: &mut Vec<PickHit>) {
+    if !is_shown(world, object) {
+        return;
+    }
     for (n, layer) in layers(world, object).iter().enumerate() {
         pick_layer(layer, n, origin, direction, out);
     }
@@ -175,7 +179,8 @@ fn pick_layer((layer, outlines): &Layer<'_>, n: usize, origin: Vec3, direction: 
 /// The plants whose middle (halfway up from the base) is inside the volume.
 fn stored_pick_volume(world: &World, object: Entity, volume: &SelectionVolume, limit: usize) -> VolumeHits {
     let layers = pulsar_scene_model::attachments::enabled_components_of::<StoredFoliageComponent>(world, object);
-    select_in(layers.iter().map(|(_, layer)| *layer), volume, limit)
+    let shown = is_shown(world, object);
+    select_in(layers.iter().map(|(_, layer)| *layer).filter(|_| shown), volume, limit)
 }
 
 /// The point a box select takes a plant by.

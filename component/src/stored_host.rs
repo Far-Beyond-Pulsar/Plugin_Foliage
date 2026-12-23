@@ -22,19 +22,30 @@ use std::sync::{Arc, Mutex};
 use engine_backend::scene::SharedScene;
 use engine_backend::subsystems::render::helio_renderer::RenderHostPart;
 use helio_core::{BufferHandle, SceneDerivation, SceneDerivationContext, SceneDerivationOutput};
-use helio_foliage_api::{StoredTypeAtlas, MAX_LAYERS, STORED_LAYER_ROWS, STORED_TYPE_ATLAS};
-use helio_mesh_api::{CanopyVolumes, ImpostorWant, ImpostorWants, OwnedGeometryWant, OwnedGeometryWants};
+use helio_foliage_api::{
+    StoredTypeAtlas, LAYER_KEEP_CLASSIC, LAYER_VIRTUAL_GEOMETRY, MAX_LAYERS, STORED_LAYER_ROWS, STORED_TYPE_ATLAS,
+};
+use helio_mesh_api::{CanopyVolumeSource, CanopyVolumes, ImpostorWant, ImpostorWants, OwnedGeometryWant, OwnedGeometryWants};
 use pulsar_scenedb::gpu::GpuMirrorHandle;
 use pulsar_scenedb::{Entity, World};
 
 use crate::stored::{StoredFoliageComponent, StoredLayerKey};
+use pulsar_scene_model::shown::is_shown;
 
 /// What the type table's pool holds of one layer, and the wants of its types.
 #[derive(Clone)]
 struct Layer {
     /// The layer's row in the component's pools (its entity's index).
     row: u32,
+    /// Its object is shown (`pulsar_scene_model::shown`): it is listed for the passes that draw.
+    shown: bool,
     wants: Vec<ImpostorWant>,
+}
+
+/// The rows the passes visit: the shown layers'. A hidden layer keeps its wants (its atlases and
+/// geometry stay resident), so showing it again loads nothing.
+fn shown_rows(layers: &[Layer]) -> Vec<u32> {
+    layers.iter().filter(|layer| layer.shown).map(|layer| layer.row).collect()
 }
 
 /// The layers' wants, shared by the part that makes them and the publisher that reads them.
@@ -167,8 +178,9 @@ impl SceneDerivation for TypeAtlasPublisher {
             self.generation += 1;
             self.written = Some(signature);
         }
-        // The layers' rows, for the cull: written when the set of layers changes.
-        let layer_rows: Vec<u32> = layers.iter().map(|layer| layer.row).collect();
+        // The shown layers' rows, for the cull and the casters: written when that set changes.
+        let layer_rows = shown_rows(&layers);
+        let listed = !layer_rows.is_empty();
         if self.layer_rows.written.as_ref() != Some(&layer_rows) {
             let words = layer_row_words(&layer_rows);
             if words.len() as u32 > self.layer_rows.words {
@@ -180,17 +192,19 @@ impl SceneDerivation for TypeAtlasPublisher {
             self.layer_rows.generation += 1;
             self.layer_rows.written = Some(layer_rows);
         }
-        SceneDerivationOutput {
-            buffers: vec![(
-                STORED_TYPE_ATLAS.key(),
-                BufferHandle {
-                    buffer: self.buffer.clone(),
-                    epoch: self.epoch,
-                    row_bytes: std::mem::size_of::<StoredTypeAtlas>() as u64,
-                    content_generation: self.generation,
-                },
-            ),
-            (
+        let mut buffers = vec![(
+            STORED_TYPE_ATLAS.key(),
+            BufferHandle {
+                buffer: self.buffer.clone(),
+                epoch: self.epoch,
+                row_bytes: std::mem::size_of::<StoredTypeAtlas>() as u64,
+                content_generation: self.generation,
+            },
+        )];
+        // With no layer to draw (none, or all hidden) the list is not published at all: every
+        // stored pass is then idle or out of the graph, so nothing is dispatched or drawn.
+        if listed {
+            buffers.push((
                 STORED_LAYER_ROWS.key(),
                 BufferHandle {
                     buffer: self.layer_rows.buffer.clone(),
@@ -198,10 +212,9 @@ impl SceneDerivation for TypeAtlasPublisher {
                     row_bytes: 4,
                     content_generation: self.layer_rows.generation,
                 },
-            )],
-            flushed: Vec::new(),
-            recorded: false,
+            ));
         }
+        SceneDerivationOutput { buffers, flushed: Vec::new(), recorded: false }
     }
 }
 
@@ -234,15 +247,48 @@ fn geometry_want(kind: &helio_foliage_api::StoredType, composed: bool) -> OwnedG
     }
 }
 
+/// What is held for one layer.
+struct Held {
+    key: StoredLayerKey,
+    wants: Vec<ImpostorWant>,
+    /// The layer's canopy for the ray scene, kept while the layer is hidden so it is built once.
+    canopy: Arc<dyn CanopyVolumeSource>,
+    shown: bool,
+}
+
+/// Offers the layer's canopy to the ray scene while it is shown, and takes it back while hidden.
+fn offer_canopy(world: &mut World, entity: Entity, canopy: &Arc<dyn CanopyVolumeSource>, shown: bool) {
+    if shown {
+        world.insert(entity, CanopyVolumes(Arc::clone(canopy)));
+    } else {
+        world.remove::<CanopyVolumes>(entity);
+    }
+}
+
 /// The stored layers of a scene and the wants made for them.
 #[derive(Default)]
 struct Wants {
-    /// Each layer's entity, the file it holds and the wants of its types.
-    held: HashMap<Entity, (StoredLayerKey, Vec<ImpostorWant>)>,
+    /// Each layer's entity and what is held for it.
+    held: HashMap<Entity, Held>,
     /// Whether each layer's wants were made as composed plants (its `virtual_geometry`).
     composed: HashMap<Entity, bool>,
     /// Whether the layers' meshes were asked for as real geometry (`foliage.near_geometry`).
     near: bool,
+    /// The layers switched to Clades while they drew classically, which go on doing so
+    /// (`LAYER_KEEP_CLASSIC`) until every plant they asked for is resident: their wants.
+    switching: HashMap<Entity, Vec<OwnedGeometryWant>>,
+}
+
+/// Writes the layer's flag word: virtual geometry, and whether it still draws as before.
+fn set_keep_classic(world: &mut World, entity: Entity, keep: bool) {
+    if let Some(mut layer) = world.get_mut::<StoredFoliageComponent>(entity) {
+        let flags = match (layer.virtual_geometry, keep) {
+            (false, _) => 0,
+            (true, false) => LAYER_VIRTUAL_GEOMETRY,
+            (true, true) => LAYER_VIRTUAL_GEOMETRY | LAYER_KEEP_CLASSIC,
+        };
+        layer.layer_flags = vec![flags];
+    }
 }
 
 impl Wants {
@@ -272,7 +318,34 @@ impl Wants {
             || bound.len() != self.held.len()
             || bound
                 .iter()
-                .any(|(entity, key, _, _, _, composed)| self.held.get(entity).is_none_or(|(held, _)| held != key) || self.composed.get(entity) != Some(composed))
+                .any(|(entity, key, _, _, _, composed)| {
+                    self.held.get(entity).is_none_or(|held| held.key != *key || held.shown != is_shown(world, *entity))
+                        || self.composed.get(entity) != Some(composed)
+                })
+    }
+
+    /// The switching layers whose Clades are all resident now.
+    fn landed(&self) -> Vec<Entity> {
+        self.switching
+            .iter()
+            .filter(|(_, wants)| wants.iter().all(OwnedGeometryWant::plant_ready))
+            .map(|(entity, _)| *entity)
+            .collect()
+    }
+
+    /// Lets the `landed` layers draw their Clades.
+    fn land(&mut self, world: &mut World, landed: &[Entity]) {
+        for &entity in landed {
+            self.switching.remove(&entity);
+            set_keep_classic(world, entity, false);
+        }
+    }
+
+    /// Ends the switch of a layer that no longer needs it (gone, flipped back, another file).
+    fn end_switch(&mut self, world: &mut World, entity: Entity) {
+        if self.switching.remove(&entity).is_some() {
+            set_keep_classic(world, entity, false);
+        }
     }
 
     /// Makes the wants of new and changed layers, puts them on the layers' entities, and lets
@@ -291,6 +364,8 @@ impl Wants {
         for entity in gone {
             self.held.remove(&entity);
             self.composed.remove(&entity);
+            // A layer that stops drawing mid-switch has nothing drawn to keep when it returns.
+            self.end_switch(world, entity);
             // The component goes with a removed entity; a live one still holds wants.
             if world.is_alive(entity) {
                 world.remove::<ImpostorWants>(entity);
@@ -299,13 +374,32 @@ impl Wants {
             }
         }
         for (entity, key, types, cells, plants, composed) in bound {
-            let composed_changed = self.composed.insert(entity, composed) != Some(composed);
-            if self.held.get(&entity).is_some_and(|(held, _)| *held == key) {
+            let before = self.composed.insert(entity, composed);
+            let composed_changed = before != Some(composed);
+            let shown = is_shown(world, entity);
+            if self.held.get(&entity).is_some_and(|held| held.key == key) {
                 if near_changed || composed_changed {
                     set_near(world, entity, near.then_some(&types), composed);
+                    // Switched from the classic drawer to Clades: it keeps drawing until they are resident.
+                    let switched = near && !near_changed && composed && before == Some(false);
+                    let asked = world.get::<OwnedGeometryWants>(entity).map(|wants| wants.0.clone());
+                    match asked.filter(|_| switched) {
+                        Some(wants) => {
+                            self.switching.insert(entity, wants);
+                            set_keep_classic(world, entity, true);
+                        }
+                        None => self.end_switch(world, entity),
+                    }
+                }
+                let Some(held) = self.held.get_mut(&entity) else { continue };
+                if held.shown != shown {
+                    held.shown = shown;
+                    offer_canopy(world, entity, &held.canopy, shown);
                 }
                 continue;
             }
+            // Another file: nothing of it was drawn before.
+            self.end_switch(world, entity);
             let wants: Vec<ImpostorWant> = types
                 .iter()
                 .map(|t| ImpostorWant::new(t.mesh.clone(), t.materials.clone()))
@@ -314,13 +408,14 @@ impl Wants {
             // The same meshes as real geometry for the near field, held resident by the meshes' host.
             set_near(world, entity, near.then_some(&types), composed);
             // The layer's canopy, for the ray scene to trace when ray tracing is on (nothing is built until it asks).
-            world.insert(entity, CanopyVolumes(Arc::new(crate::canopy::StoredCanopy::new(cells, plants, &types))));
-            self.held.insert(entity, (key, wants));
+            let canopy: Arc<dyn CanopyVolumeSource> = Arc::new(crate::canopy::StoredCanopy::new(cells, plants, &types));
+            offer_canopy(world, entity, &canopy, shown);
+            self.held.insert(entity, Held { key, wants, canopy, shown });
         }
         let mut layers: Vec<Layer> = self
             .held
             .iter()
-            .map(|(entity, (_, wants))| Layer { row: entity.index(), wants: wants.clone() })
+            .map(|(entity, held)| Layer { row: entity.index(), shown: held.shown, wants: held.wants.clone() })
             .collect();
         layers.sort_by_key(|layer| layer.row);
         layers
@@ -365,6 +460,10 @@ impl RenderHostPart for FoliageHostPart {
     fn prepare_frame(&mut self, scene: &SharedScene) {
         use engine_backend::subsystems::render::helio_renderer::project_settings;
         self.findings.update(&crate::project_foliage_settings(), self.wants.composed.values().any(|on| *on));
+        let landed = self.wants.landed();
+        if !landed.is_empty() {
+            self.wants.land(&mut scene.write().world, &landed);
+        }
         {
             let store = scene.read();
             // A world with no change tracker reads revision 0: always compare.
@@ -535,6 +634,90 @@ mod tests {
         if let Some(near) = world.get::<OwnedGeometryWants>(a) {
             assert!(near.0.iter().all(OwnedGeometryWant::wants_composed));
         }
+    }
+
+    /// Hiding the object, or a parent of it, takes the layer off the passes' list and its canopy off
+    /// the ray scene, but keeps its wants, so showing it again loads nothing.
+    #[test]
+    fn a_hidden_layer_is_not_listed_and_keeps_what_it_loaded() {
+        use pulsar_scene_model::attachments::ComponentOwner;
+        use pulsar_scene_model::{Parent, Visibility};
+        let mut world = World::new();
+        let (parent, object, layer_entity) = (world.spawn(), world.spawn(), world.spawn());
+        world.insert(object, Parent(parent));
+        world.insert(layer_entity, layer(41, &["assets/tree.mesh"]));
+        world.insert(layer_entity, ComponentOwner::new(object, true));
+        let mut wants = Wants::default();
+        assert_eq!(shown_rows(&wants.apply(&mut world)), [layer_entity.index()]);
+        let first = world.get::<ImpostorWants>(layer_entity).unwrap().0[0].clone();
+        assert!(world.get::<CanopyVolumes>(layer_entity).is_some());
+
+        for hidden in [object, parent] {
+            world.insert(hidden, Visibility { visible: false, locked: false });
+            assert!(wants.differs(&world), "hiding is a change");
+            let layers = wants.apply(&mut world);
+            assert_eq!(layers.len(), 1, "still held");
+            assert!(shown_rows(&layers).is_empty(), "nothing is visited");
+            assert!(world.get::<CanopyVolumes>(layer_entity).is_none(), "nothing is traced");
+            assert!(world.get::<ImpostorWants>(layer_entity).unwrap().0[0].is(&first), "the atlas stays wanted");
+            assert!(!wants.differs(&world));
+
+            world.insert(hidden, Visibility::default());
+            assert!(wants.differs(&world), "showing is a change");
+            assert_eq!(shown_rows(&wants.apply(&mut world)), [layer_entity.index()]);
+            assert!(world.get::<CanopyVolumes>(layer_entity).is_some());
+            assert!(world.get::<ImpostorWants>(layer_entity).unwrap().0[0].is(&first), "not asked for again");
+        }
+    }
+
+    /// A layer hidden when its file arrives is loaded but not listed.
+    #[test]
+    fn a_layer_hidden_from_the_start_is_wanted_but_not_listed() {
+        use pulsar_scene_model::Visibility;
+        let mut world = World::new();
+        let a = world.spawn();
+        world.insert(a, Visibility { visible: false, locked: false });
+        world.insert(a, layer(42, &["assets/tree.mesh"]));
+        let mut wants = Wants::default();
+        let layers = wants.apply(&mut world);
+        assert_eq!(layers.len(), 1);
+        assert!(shown_rows(&layers).is_empty());
+        assert!(world.get::<ImpostorWants>(a).is_some());
+        assert!(world.get::<CanopyVolumes>(a).is_none());
+    }
+
+    /// A layer switched to Clades while it draws classically keeps doing so until every plant it
+    /// asked for is resident; a layer that was never drawn classically does not.
+    #[test]
+    fn a_layer_switched_to_clades_draws_classically_until_they_are_resident() {
+        let mut world = World::new();
+        let (a, b) = (world.spawn(), world.spawn());
+        let mut on = layer(41, &["assets/tree.mesh", "assets/rock.mesh"]);
+        on.virtual_geometry = true;
+        on.layer_flags = vec![LAYER_VIRTUAL_GEOMETRY];
+        world.insert(a, layer(41, &["assets/tree.mesh", "assets/rock.mesh"]));
+        world.insert(b, on.clone());
+        let mut wants = Wants::default();
+        wants.apply(&mut world);
+        // `foliage.near_geometry` off: nothing is drawn classically, so there is nothing to keep.
+        if !wants.near {
+            return;
+        }
+        let flags = |world: &World, e| world.get::<StoredFoliageComponent>(e).unwrap().layer_flags.clone();
+        assert_eq!(flags(&world, b), vec![LAYER_VIRTUAL_GEOMETRY], "drawn as Clades from the start");
+
+        world.insert(a, on);
+        wants.apply(&mut world);
+        assert_eq!(flags(&world, a), vec![LAYER_VIRTUAL_GEOMETRY | LAYER_KEEP_CLASSIC]);
+        let asked = world.get::<OwnedGeometryWants>(a).expect("wants").0.clone();
+        asked[0].set_plant_ready(true);
+        assert!(wants.landed().is_empty(), "one type of two is not enough");
+        asked[1].set_plant_ready(true);
+        let landed = wants.landed();
+        assert_eq!(landed, vec![a]);
+        wants.land(&mut world, &landed);
+        assert_eq!(flags(&world, a), vec![LAYER_VIRTUAL_GEOMETRY]);
+        assert!(wants.landed().is_empty());
     }
 
     /// The editor's component toggle (`attachments::set_enabled`) takes a layer out of the

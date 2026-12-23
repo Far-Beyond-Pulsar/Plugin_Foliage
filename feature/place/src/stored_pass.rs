@@ -23,7 +23,7 @@
 //! camera's motion or a moved occluder reveals is drawn in the frame it shows. The first half sets
 //! nothing aside without a second half to list it. `shaders/stored_cull.wgsl` has the rest.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bytemuck::{Pod, Zeroable};
@@ -37,14 +37,18 @@ use helio_foliage_api::{
 use helio_mesh_api::{ImpostorSwitch, VgRunOffers};
 use wgpu::util::DeviceExt;
 
-use crate::clade_budget::{clade_clusters, held_eye, CLADE_CANDIDATES, CLADE_CUT, CLADE_FORM_SNIPPET, CLADE_WORDS};
+use crate::clade_budget::{
+    clade_clusters, held_eye, CladeRowBudget, CLADE_ASKED, CLADE_CANDIDATES, CLADE_CUT, CLADE_FORM_SNIPPET, CLADE_KEPT,
+    CLADE_WORDS,
+};
 use crate::stored_live::{StoredLive, StoredLiveValues};
 
 /// Surviving cells a frame holds (two layers at `MAX_CELLS_PER_LAYER`); a 15 km forest has about 13 500 cells.
 pub const CELL_CAPACITY: u32 = 65536;
 
 /// The snippets `stored_cull.wgsl` is compiled with.
-pub const STORED_CULL_SNIPPETS: [helio_core::shader::ShaderSnippet; 9] = [
+pub const STORED_CULL_SNIPPETS: [helio_core::shader::ShaderSnippet; 10] = [
+    helio_foliage_api::STORED_LAYERS_SNIPPET,
     helio_foliage_api::STORED_SNIPPET,
     helio_foliage_api::STORED_VISIBLE_SNIPPET,
     helio_foliage_api::VISIBILITY_SNIPPET,
@@ -73,7 +77,9 @@ pub struct StoredCullUniforms {
     pub hiz_valid: u32,
     pub visible_capacity: u32,
     pub cell_capacity: u32,
-    pub _pad: u32,
+    /// The most a plant leans in the wind (metres a metre of height, `StoredSway::lean_bound`; 0:
+    /// nothing leans): the frustum tests pad their bounds by it.
+    pub sway_lean: f32,
     pub view_height: f32,
     pub switch_pixels: f32,
     pub dissolve_band: f32,
@@ -109,6 +115,12 @@ impl StoredListRevision {
 /// Dispatches of the same inputs before the list is kept: a Clade cut that moves out lets its plants in
 /// from the next list on, so the second is the first that is right.
 const SETTLE: u32 = 2;
+
+/// Whether the owner lists any stored layer to draw. It publishes no list while there is none, or
+/// every one of them is hidden.
+pub fn lists_layers(buffers: &helio_core::SceneBufferProjection) -> bool {
+    buffers.get(helio_core::BufferKey::of(STORED_LAYER_ROWS.name())).is_some()
+}
 
 /// Whether the content of the named pools changed: a signature of their allocations and contents.
 pub(crate) fn pools_signature(buffers: &helio_core::SceneBufferProjection, names: &[&'static str]) -> u64 {
@@ -622,8 +634,18 @@ pub struct StoredCullPass {
     vg_run: Option<VgRunOffers>,
     /// The point the Clades' distances are measured from, in world space ([`held_eye`]).
     clade_eye: Option<glam::DVec3>,
+    /// The most clusters the expansion's rows allow, and what this pass kept, which it follows them by.
+    rows: CladeRowBudget,
+    /// Whether the rows' limit, not the bins', sets the budget this frame.
+    rows_capped: bool,
+    /// The clusters the Clades asked for and those kept, as last read back.
+    clade_asked: (u32, u32),
+    clade_readback: Option<(helio_core::gpu_cache::PooledBuffer, Arc<AtomicBool>, bool)>,
+    clade_readbacks: helio_core::gpu_cache::ReadbackPool,
     pub layer_count: u32,
     active: bool,
+    /// The wind the plants lean in, for the bounds.
+    sway: crate::StoredSway,
 }
 
 impl StoredCullPass {
@@ -647,6 +669,12 @@ impl StoredCullPass {
             });
             self.bind_group = None;
         }
+        self
+    }
+
+    /// The plants lean in `sway`'s wind: the frustum tests pad their bounds while it blows.
+    pub fn with_sway(mut self, sway: crate::StoredSway) -> Self {
+        self.sway = sway;
         self
     }
 
@@ -678,6 +706,37 @@ impl StoredCullPass {
         self.vg_gate = Some(gate);
         self.vg_run = Some(offers);
         self
+    }
+
+    /// The budget shared with the expansion ([`crate::StoredVgPass::with_row_budget`]).
+    pub fn with_row_budget(mut self, rows: CladeRowBudget) -> Self {
+        self.rows = rows;
+        self
+    }
+
+    /// Takes the clusters asked for and kept once last frame's copy of them is mapped.
+    fn follow_clades(&mut self) {
+        let Some((buffer, ready, mapping)) = self.clade_readback.as_mut() else { return };
+        if !*mapping {
+            buffer.map_read(Arc::clone(ready));
+            *mapping = true;
+            return;
+        }
+        if !ready.load(Ordering::Acquire) {
+            return;
+        }
+        let words = {
+            let view = buffer.slice(..8).get_mapped_range();
+            view.map(|bytes| {
+                let word = |i: usize| u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
+                (word(0), word(4))
+            })
+            .unwrap_or_default()
+        };
+        buffer.unmap();
+        self.clade_readback = None;
+        self.clade_asked = words;
+        self.rows.set_kept(words.1);
     }
 
     /// The second half, and with it the depth cull (`foliage.stored_cull_occlusion`): from here on the
@@ -745,7 +804,13 @@ impl StoredCullPass {
             vg_gate: None,
             vg_run: None,
             clade_eye: None,
+            rows: CladeRowBudget::default(),
+            rows_capped: false,
+            clade_asked: (0, 0),
+            clade_readback: None,
+            clade_readbacks: helio_core::gpu_cache::ReadbackPool::new("Stored Foliage Clade Readback"),
             layer_count: 0,
+            sway: crate::StoredSway::off(device),
             active: false,
         }
     }
@@ -802,6 +867,10 @@ impl RenderPass for StoredCullPass {
         None
     }
 
+    fn diagnostics(&self) -> Option<String> {
+        clade_warning(self.clade_asked, self.rows_capped)
+    }
+
     /// A live setting changed since the last frame was made: a host that draws on demand draws another.
     fn needs_frame(&self) -> bool {
         self.live.get() != self.drawn
@@ -813,6 +882,7 @@ impl RenderPass for StoredCullPass {
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
+        self.follow_clades();
         let live = self.live.get();
         self.drawn = live;
         // Nothing waits for the second half until this frame's first half has run.
@@ -842,6 +912,9 @@ impl RenderPass for StoredCullPass {
         let clade_eye = held_eye(self.clade_eye, ctx.world_origin + glam::DVec3::new(eye[0].into(), eye[1].into(), eye[2].into()));
         self.clade_eye = Some(clade_eye);
         let capacity = self.vg_run.as_ref().map_or(0, VgRunOffers::cluster_capacity);
+        let share = clade_clusters(live.clade_max_clusters, capacity);
+        let budget = share.min(self.rows.cap());
+        self.rows_capped = budget < share;
         let max_dim = ctx.width.max(ctx.height).max(1);
         let mut uniforms = StoredCullUniforms {
             layer_count: self.layer_count,
@@ -851,7 +924,7 @@ impl RenderPass for StoredCullPass {
             hiz_valid: 0,
             visible_capacity: self.buffers.visible_capacity,
             cell_capacity: CELL_CAPACITY,
-            _pad: 0,
+            sway_lean: self.sway.lean_bound(),
             view_height: ctx.height as f32,
             switch_pixels: self.switch.pixels,
             dissolve_band: self.switch.dissolve_band,
@@ -872,7 +945,7 @@ impl RenderPass for StoredCullPass {
                 },
                 POINT_BAND,
                 live.thin_pixels,
-                clade_clusters(live.clade_max_clusters, capacity) as f32,
+                budget as f32,
             ],
             clade_eye: {
                 let at = (clade_eye - ctx.world_origin).as_vec3();
@@ -959,6 +1032,14 @@ impl RenderPass for StoredCullPass {
         // The gate is open while some layer draws with virtual geometry: without one there is no Clade.
         let clades = self.vg_gate.as_ref().is_some_and(helio_mesh_api::VgRunGate::is_open);
         self.parts.stages.record(&mut encoder, group, &self.buffers, clades);
+        if !clades {
+            self.clade_asked = (0, 0);
+        } else if self.clade_readback.is_none() {
+            const _: () = assert!(CLADE_KEPT == CLADE_ASKED + 1);
+            let buffer = self.clade_readbacks.get(ctx.device, 8);
+            encoder.copy_buffer_to_buffer(&self.buffers.clade, u64::from(CLADE_ASKED) * 4, &buffer, 0, 8);
+            self.clade_readback = Some((buffer, Arc::new(AtomicBool::new(false)), false));
+        }
         // What was set aside waits for the second half, with what this half culled with.
         if self.frame_uniforms.hiz_valid != 0 {
             if let Some(link) = self.late.as_ref() {
@@ -967,6 +1048,19 @@ impl RenderPass for StoredCullPass {
         }
         Ok(())
     }
+}
+
+/// The warning for a frame whose Clades asked for `asked.0` clusters and kept `asked.1`: the plants past
+/// the budget are not drawn as they were asked to be.
+fn clade_warning(asked: (u32, u32), rows_capped: bool) -> Option<String> {
+    (asked.0 > asked.1).then(|| {
+        let limit = if rows_capped { "the graphics device's buffer limit" } else { "the renderer's cluster budget" };
+        format!(
+            "WARNING: Plants past the Clade budget are drawn as impostors. The nearest plants are drawn as Clades up to \
+             {limit}; the rest are drawn as their impostor, or not at all where they have none. Make impostors take over \
+             at a larger size, or draw fewer plants up close."
+        )
+    })
 }
 
 /// The second half of the stored cull ([`StoredCullPass::late_pass`]): on a frame whose first half set
@@ -1107,6 +1201,15 @@ mod tests {
                 assert!(!(dispatch..dispatch + 3).contains(&counter));
             }
         }
+    }
+
+    #[test]
+    fn plants_past_the_clade_budget_are_reported_and_a_budget_that_holds_is_silent() {
+        assert_eq!(clade_warning((0, 0), false), None);
+        assert_eq!(clade_warning((500, 500), false), None);
+        let bins = clade_warning((900, 500), false).expect("over the budget");
+        assert!(bins.starts_with("WARNING: ") && bins.contains("cluster budget"));
+        assert!(clade_warning((900, 500), true).unwrap().contains("buffer limit"));
     }
 
     /// The budget buffer is laid out as the shader reads it, and what is cleared each frame ends at the cut.

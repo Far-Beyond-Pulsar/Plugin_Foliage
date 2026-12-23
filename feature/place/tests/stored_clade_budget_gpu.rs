@@ -162,7 +162,7 @@ impl Grove {
                 hiz_valid: 0,
                 visible_capacity: LIST,
                 cell_capacity: CELL_CAPACITY,
-                _pad: 0,
+                sway_lean: 0.0,
                 view_height: SCREEN as f32,
                 // Geometry at every distance: only the budget lists a plant far.
                 switch_pixels: 0.0,

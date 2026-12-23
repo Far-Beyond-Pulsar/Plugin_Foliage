@@ -281,6 +281,7 @@ fn the_stored_virtual_geometry_rows_match_the_rust() {
     assert_eq!(size("VgInstance"), std::mem::size_of::<helio_mesh_api::GpuVgInstance>());
     assert_eq!(size("VgExpandUniforms"), std::mem::size_of::<helio_pass_foliage_place::StoredVgUniforms>());
     assert_eq!(constant("LAYER_VIRTUAL_GEOMETRY"), helio_foliage_api::LAYER_VIRTUAL_GEOMETRY);
+    assert_eq!(constant("LAYER_KEEP_CLASSIC"), helio_foliage_api::LAYER_KEEP_CLASSIC);
     assert_eq!(constant("OWNED_NOT_READY"), helio_mesh_api::OWNED_GEOMETRY_NOT_READY);
     assert_eq!(constant("VG_INST_ENABLED"), helio_mesh_api::INST_ENABLED);
     assert_eq!(constant("VG_INST_CONE_CULL"), helio_mesh_api::INST_CONE_CULL);

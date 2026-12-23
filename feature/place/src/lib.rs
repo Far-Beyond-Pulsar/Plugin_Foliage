@@ -45,7 +45,7 @@
 //!
 //! # Interface with `FoliageGBufferPass`
 //!
-//! Four `Arc<wgpu::Buffer>` fields are public and are meant to be cloned into the
+//! The fields below are public and are meant to be cloned into the
 //! consumer's constructor by the graph builder, exactly as `ShadowDirtyPass` hands its
 //! buffers to `ShadowCullPass`:
 //!
@@ -57,7 +57,12 @@
 //!   [`wgpu::util::DrawIndirectArgs`] at byte offsets 0/16/32/48 in LOD order
 //!
 //! plus [`FoliagePlacePass::blades_per_tile`], which the consumer needs to recover a
-//! blade's owning tile: the arena is partitioned into equal fixed slabs, so
+//! blade's owning tile.
+//!
+//! The large ones (the arena, the visible and occurrence lists, the draws' boxes) are
+//! [`LazyBuffer`]s: made the first frame the level has foliage ([`foliage_present`]),
+//! so a view of a level without any holds none of them, and kept from then on.
+//! The arena is partitioned into equal fixed slabs, so
 //! `tile_slot = blade_index / blades_per_tile` is exact and O(1).
 
 use bytemuck::{Pod, Zeroable};
@@ -71,6 +76,7 @@ pub use helio_foliage_api::components;
 pub use helio_foliage_api::host_rows;
 pub use scene_rows::FoliageRowSources;
 mod frame_data;
+mod lazy_buffer;
 mod pass;
 mod reference;
 mod residency;
@@ -84,11 +90,13 @@ mod stored_shadow;
 mod stored_traced;
 mod stored_near;
 mod stored_vg;
+mod stored_wind;
 pub use clade_budget::{
-    clade_clusters, held_eye, CLADE_ASKED, CLADE_BINS, CLADE_BIN_DIVISOR, CLADE_CANDIDATES, CLADE_CUT, CLADE_EYE_STEP, CLADE_FORM_SNIPPET,
+    clade_clusters, held_eye, row_capped, CladeRowBudget, CLADE_ASKED, CLADE_BINS, CLADE_BIN_DIVISOR, CLADE_CANDIDATES, CLADE_CUT, CLADE_EYE_STEP, CLADE_FORM_SNIPPET,
     CLADE_KEPT, CLADE_LISTED, CLADE_WORDS,
 };
 pub use stored_live::{StoredLive, StoredLiveValues};
+pub use stored_wind::{StoredSway, StoredWind, RESOLVED_WIND_BYTES};
 pub use stored_expand::{
     dispatch_of, expand_layout, expand_pipelines, far_split, grown_rows, near_bands_of, record_expand, rows_in, work_bytes, StoredExpandBuffers,
     StoredExpandInputs, StoredExpandPass, StoredExpandStages, StoredExpandUniforms, StoredImpostorSource,
@@ -113,7 +121,7 @@ pub use stored_points::{
     STORED_POINTS_SOURCE,
 };
 pub use stored_pass::{
-    cull_layout, cull_pipelines, origin_of, StoredCullBuffers, StoredCullLatePass, StoredCullPass, StoredCullStages, StoredCullUniforms,
+    cull_layout, cull_pipelines, lists_layers, origin_of, StoredCullBuffers, StoredCullLatePass, StoredCullPass, StoredCullStages, StoredCullUniforms,
     StoredListRevision, CELL_CAPACITY,
     STORED_CULL_SNIPPETS,
 };
@@ -123,7 +131,7 @@ pub use stored_near::{
     NEAR_WORK_WORDS, ROWS_PER_PLANT, STORED_NEAR_GROUND_SNIPPETS, STORED_NEAR_GROUND_SOURCE, STORED_NEAR_SNIPPETS, STORED_NEAR_SOURCE,
 };
 pub use stored_vg::{
-    grown_capacities, record_vg, vg_layout, vg_pipelines, StoredVgBuffers, StoredVgInputs, StoredVgPass, StoredVgStages,
+    grown_capacities, record_vg, row_limits, RowLimits, MIN_JOBS, vg_layout, vg_pipelines, StoredVgBuffers, StoredVgInputs, StoredVgPass, StoredVgStages,
     StoredVgUniforms, MIN_INSTANCES, MIN_OBJECTS, STORED_VG_SNIPPETS, STORED_VG_SOURCE, VG_W_INSTANCES, VG_W_LISTED,
     PROXY_MAX_ERROR_PIXELS, VG_W_OBJECTS, VG_W_OVERFLOW, WORK_WORDS,
 };
@@ -140,6 +148,7 @@ pub use components::FOLIAGE_LAYERS;
 pub use components::FOLIAGE_TYPES;
 pub use components::FOLIAGE_WIND;
 pub use frame_data::FoliageTerrainViews;
+pub use lazy_buffer::{foliage_present, LazyBuffer};
 pub use pass::{
     FoliagePlacePass, CULL_SNIPPETS, INTERACTOR_BYTES, MAX_FOLIAGE_LAYERS, MAX_FOLIAGE_TYPES,
     PLACE_SNIPPETS,

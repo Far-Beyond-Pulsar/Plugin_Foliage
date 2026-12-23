@@ -1,25 +1,12 @@
 // What the cull and the virtual-geometry expansion share of a stored plant's
-// geometry: whether its layer draws near plants with virtual geometry, and the
-// meshes' geometry row of its type once the asset is resident. The reader
-// declares
-//   layer_flags:   array<u32>                 (`foliage_stored_layer_flags`)
-//   layer_flag_handles: array<vec2<u32>>      (its `::handles`: a layer's word)
+// geometry: the meshes' geometry row of its type once the asset is resident
+// (whether its layer draws near plants with virtual geometry is
+// `helio_foliage_stored_layers`). The reader declares
 //   type_handles:  array<vec2<u32>>           (the type table's `::handles`)
 //   type_geometry: array<StoredTypeGeometry>  (`foliage_stored_type_geometry`)
 //   owned_geometry: array<OwnedGeometry>      (`helio_mesh_api::OWNED_GEOMETRY`)
 // and includes `helio_foliage_stored_visible`, `mesh_owned_geometry` and
 // `mesh_impostor_ready`.
-
-// Whether the layer asked for virtual geometry. A layer past the column (no
-// component column yet) has not.
-fn stored_layer_draws_vg(layer: u32) -> bool {
-    if layer >= arrayLength(&layer_flag_handles) {
-        return false;
-    }
-    let handle = layer_flag_handles[layer];
-    return handle.y != 0u && handle.x < arrayLength(&layer_flags)
-        && (layer_flags[handle.x] & LAYER_VIRTUAL_GEOMETRY) != 0u;
-}
 
 // The row of `owned_geometry` of the plant's type if its asset is resident and
 // it has sections, else OWNED_NONE.

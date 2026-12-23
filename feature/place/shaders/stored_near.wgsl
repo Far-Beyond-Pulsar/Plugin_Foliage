@@ -1,6 +1,9 @@
 //!use helio_foliage_stored
 //!use helio_foliage_stored_visible
 //!use helio_foliage_stored_geometry
+//!use helio_foliage_stored_layers
+//!use helio_foliage_wind
+//!use helio_foliage_stored_sway
 //!use mesh_owned_geometry
 //!use mesh_impostor_ready
 //!use mesh_object_row
@@ -43,6 +46,9 @@ struct NearUniforms {
     origin: vec4<f32>,
     // The view's left, right, bottom, top and near planes in frame space (`helio_core::depth::frustum_planes`).
     planes: array<vec4<f32>, 5>,
+    // The wind clock of the plants' lean (`stored_lean`): t, the previous frame's, the setting's
+    // strength (0: nothing leans), unused.
+    sway: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> near: NearUniforms;
@@ -70,6 +76,8 @@ struct NearUniforms {
 @group(0) @binding(18) var<storage, read_write> out_visible: array<u32>;
 // The cull's near list: a header, then the index in `visible` of each plant listed with CLASS_NEAR.
 @group(0) @binding(19) var<storage, read> near_list: array<u32>;
+// The level's wind (the foliage placement's resolved row).
+@group(0) @binding(20) var<storage, read> level_wind: Wind;
 
 const LANES: u32 = 64u;
 const GROUPS_X: u32 = 65535u;
@@ -149,7 +157,9 @@ fn atlas_resident(layer: u32, kind: u32) -> bool {
 // no draw. The same function in the count and the fill, so they agree.
 fn section_visible(model: mat4x4<f32>, scale: f32, bounds: array<f32, 4>) -> bool {
     let center = (model * vec4<f32>(bounds[0], bounds[1], bounds[2], 1.0)).xyz;
-    let radius = bounds[3] * scale;
+    // While plants lean, a section moves by at most the lean times its height above the root.
+    let bend = select(0.0, STORED_SWAY_MAX_LEAN, near.sway.z > 0.0);
+    let radius = bounds[3] * scale + bend * max(center.y - model[3].y + bounds[3] * scale, 0.0);
     for (var i = 0u; i < 5u; i++) {
         if dot(near.planes[i].xyz, center) + near.planes[i].w < -radius {
             return false;
@@ -256,8 +266,13 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
     let cell = cells[v.cell];
     let kind = stored_kind(record);
     let info = types[type_handles[v.layer].x + kind];
-    let position = stored_position(record, cell, cell.edge) - near.origin.xyz;
-    let model = stored_model(record, position);
+    let rooted = stored_position(record, cell, cell.edge);
+    let position = rooted - near.origin.xyz;
+    let upright = stored_model(record, position);
+    // The plant tier of the wind: the same lean as its impostor's (`stored_expand.wgsl`).
+    let lean = stored_lean(level_wind, rooted, near.sway);
+    let model = stored_lean_model(upright, lean.now);
+    let previous_model = stored_lean_model(upright, lean.prev);
     let scale = stored_scale(record);
     let inverse = 1.0 / max(scale * scale, 1e-12);
     let sphere = stored_sphere(position, scale, info.radius, info.height);
@@ -274,7 +289,8 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
             continue;
         }
         let part = section_rows[row];
-        if part.index_count == 0u || !section_visible(model, scale, part.bounds) {
+        // The upright model, as the count tested it.
+        if part.index_count == 0u || !section_visible(upright, scale, part.bounds) {
             continue;
         }
         let rank = atomicAdd(&table[row * 4u + 3u], 1u);
@@ -285,11 +301,11 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
         let at = atomicLoad(&table[row * 4u + 1u]) + rank;
         out_instances[at] = GpuInstanceData(
             model,
-            vec4<f32>(model[0].xyz * inverse, 0.0),
-            vec4<f32>(model[1].xyz * inverse, 0.0),
-            vec4<f32>(model[2].xyz * inverse, 0.0),
+            vec4<f32>(stored_lean_normal(upright[0].xyz * inverse, lean.now), 0.0),
+            vec4<f32>(stored_lean_normal(upright[1].xyz * inverse, lean.now), 0.0),
+            vec4<f32>(stored_lean_normal(upright[2].xyz * inverse, lean.now), 0.0),
             sphere,
-            model,
+            previous_model,
             seed,
             part.material_slot,
             flags,

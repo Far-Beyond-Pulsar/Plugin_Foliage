@@ -42,7 +42,7 @@ use pulsar_scenedb::{Entity, World};
 use pulsar_scenedb_derive::SceneStore;
 
 /// Where the foliage components' source rows live.
-pub const FOLIAGE_SOURCES_BUFFER: &str = "foliage_sources";
+pub const FOLIAGE_SOURCES_BUFFER: &str = helio_foliage_api::FOLIAGE_SOURCES.name();
 
 /// Foliage: the foliage type row (density, size, slope and altitude ranges,
 /// LOD distances and wind response in `type_params`; the interaction
@@ -179,7 +179,7 @@ derived_row!(
 pub fn register_columns(store: &mut SceneGpuStore, device: &std::sync::Arc<wgpu::Device>) {
     FoliageSourceRow::register_gpu_columns_growable(store, 8, device);
     // A stored layer's packed plants and cells, uploaded once per file (content-interned).
-    stored::StoredFoliageComponent::register_gpu_columns_growable(store, 8, device);
+    crate::stored::StoredFoliageComponent::register_gpu_columns_growable(store, 8, device);
     GlobalWindSourceRow::register_gpu_columns_growable(store, 2, device);
 }
 

@@ -265,6 +265,10 @@ pub const STORED_LAYER_FLAG_HANDLES: &str = "foliage_stored_layer_flags::handles
 /// draw as impostors at every distance, no geometry is asked of the meshes' host for its types,
 /// and nothing of it enters the virtual-geometry run.
 pub const LAYER_VIRTUAL_GEOMETRY: u32 = 1;
+/// A bit of the layer's flags, beside [`LAYER_VIRTUAL_GEOMETRY`]: the layer was switched to virtual
+/// geometry while it drew its near plants with the classic drawer, and goes on doing so until the
+/// Clades of its types are resident. The foliage host sets and clears it.
+pub const LAYER_KEEP_CLASSIC: u32 = 2;
 
 /// The key of the geometry of each type of a layer (`helio_mesh_api::owned_geometry_key` of its
 /// mesh and materials), indexed like the type table. 16 bytes; content-interned with the file,
@@ -294,11 +298,29 @@ pub const STORED_TYPE_GEOMETRY: helio_core::BufferContract<StoredTypeGeometry> =
     helio_core::BufferContract::new("foliage_stored_type_geometry");
 pub const STORED_TYPE_GEOMETRY_BUFFER: &str = STORED_TYPE_GEOMETRY.name();
 
+/// Marker opting a shader into [`STORED_LAYERS_SNIPPET`].
+pub const STORED_LAYERS_MARKER: &str = "//!use helio_foliage_stored_layers";
+/// `stored_layer_draws_vg`: whether a layer draws its near plants with virtual geometry. The reader
+/// declares `layer_flags` and `layer_flag_handles` and includes the stored-visible snippet.
+pub const STORED_LAYERS_SNIPPET: helio_core::shader::ShaderSnippet =
+    helio_core::wgsl_snippet!(STORED_LAYERS_MARKER, "shaders/stored_layers.wgsl");
+
+/// Marker opting a shader into [`STORED_SWAY_SNIPPET`].
+pub const STORED_SWAY_MARKER: &str = "//!use helio_foliage_stored_sway";
+/// How a stored plant leans in the level's wind (`stored_lean`, `stored_lean_model`,
+/// `stored_lean_normal`). Needs [`crate::WIND_SNIPPET`].
+pub const STORED_SWAY_SNIPPET: helio_core::shader::ShaderSnippet =
+    helio_core::wgsl_snippet!(STORED_SWAY_MARKER, "shaders/stored_sway.wgsl");
+
+/// The most a stored plant leans (metres a metre of height): `STORED_SWAY_MAX_LEAN` of the sway
+/// snippet, what the stored cull pads its bounds by while a wind blows.
+pub const STORED_SWAY_MAX_LEAN: f32 = 0.08;
+
 /// Marker opting a shader into [`STORED_GEOMETRY_SNIPPET`].
 pub const STORED_GEOMETRY_MARKER: &str = "//!use helio_foliage_stored_geometry";
-/// `stored_layer_draws_vg` and `stored_ready_geometry`: whether a layer draws near plants with
-/// virtual geometry, and the meshes' geometry row of a plant's type when its asset is resident.
-/// The reader declares `layer_flags`, `type_handles`, `type_geometry` and `owned_geometry` and
+/// `stored_ready_geometry` and `stored_classic_geometry`: the meshes' geometry row of a plant's
+/// type when its asset is resident.
+/// The reader declares `type_handles`, `type_geometry` and `owned_geometry` and
 /// includes the stored-visible, `mesh_owned_geometry` and `mesh_impostor_ready` snippets.
 pub const STORED_GEOMETRY_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!(STORED_GEOMETRY_MARKER, "shaders/stored_geometry.wgsl");

@@ -20,7 +20,7 @@ use crate::stored_pass::{origin_of, pools_signature, StoredListRevision};
 use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
 use helio_foliage_api::{
     STORED_CELLS_HANDLES, STORED_COUNTERS, STORED_IMPOSTOR_ARGS, STORED_INSTANCES_BUFFER, STORED_INSTANCES_HANDLES,
-    STORED_CELLS_BUFFER, STORED_LAYER_ROWS, STORED_TYPES_BUFFER, STORED_TYPES_HANDLES, STORED_TYPE_ATLAS, STORED_VISIBLE,
+    STORED_CELLS_BUFFER, STORED_LAYER_FLAGS, STORED_LAYER_FLAG_HANDLES, STORED_LAYER_ROWS, STORED_TYPES_BUFFER, STORED_TYPES_HANDLES, STORED_TYPE_ATLAS, STORED_VISIBLE,
     depth_bin_of_distance, DEPTH_BINS,
 };
 use helio_mesh_api::{
@@ -77,7 +77,10 @@ pub fn next_rows(current: u32, wanted: u32, limit: u32, quiet: u32, shrink_after
 }
 
 /// The snippets `stored_expand.wgsl` is compiled with.
-pub const STORED_EXPAND_SNIPPETS: [helio_core::shader::ShaderSnippet; 4] = [
+pub const STORED_EXPAND_SNIPPETS: [helio_core::shader::ShaderSnippet; 7] = [
+    helio_foliage_api::STORED_LAYERS_SNIPPET,
+    helio_foliage_api::WIND_SNIPPET,
+    helio_foliage_api::STORED_SWAY_SNIPPET,
     helio_foliage_api::STORED_SNIPPET,
     helio_foliage_api::STORED_VISIBLE_SNIPPET,
     helio_mesh_api::DRAW_ROWS_SNIPPET,
@@ -131,7 +134,7 @@ pub fn near_bands_of(bands: u32, far_split: u32) -> u32 {
     }
 }
 
-/// Mirrors `ExpandUniforms` (48 bytes).
+/// Mirrors `ExpandUniforms` (64 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct StoredExpandUniforms {
@@ -149,9 +152,11 @@ pub struct StoredExpandUniforms {
     pub far_split: u32,
     /// The frame's world origin, xyz; w unused.
     pub origin: [f32; 4],
+    /// The wind clock of the plants' lean (`StoredSway::clock`); zeros: nothing leans.
+    pub sway: [f32; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<StoredExpandUniforms>() == 48);
+const _: () = assert!(std::mem::size_of::<StoredExpandUniforms>() == 64);
 
 /// Bit of [`StoredExpandUniforms::thin`]: thin the smallest plants when the rows are not enough.
 pub const THIN_FLAG: u32 = 1;
@@ -256,6 +261,7 @@ pub fn expand_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     }];
     entries.extend((1..=8).map(|binding| storage_entry(binding, true)));
     entries.extend((9..=12).map(|binding| storage_entry(binding, false)));
+    entries.extend((13..=15).map(|binding| storage_entry(binding, true)));
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Stored Foliage Expand BGL"),
         entries: &entries,
@@ -367,6 +373,8 @@ pub struct StoredExpandBuffers {
     pub instances: wgpu::Buffer,
     pub visible: wgpu::Buffer,
     pub instance_capacity: u32,
+    /// Zeros, bound for a wind or layer flags the caller has none of.
+    still: wgpu::Buffer,
 }
 
 impl StoredExpandBuffers {
@@ -381,6 +389,7 @@ impl StoredExpandBuffers {
         };
         let storage = wgpu::BufferUsages::STORAGE;
         Self {
+            still: buffer("Stored Foliage Expand Still", crate::RESOLVED_WIND_BYTES, storage),
             uniforms: buffer(
                 "Stored Foliage Expand Uniforms",
                 std::mem::size_of::<StoredExpandUniforms>() as u64,
@@ -453,6 +462,7 @@ impl StoredExpandBuffers {
             thin_pixels: 0.0,
             far_split: 0,
             origin,
+            sway: [0.0; 4],
         }
     }
     /// The bind group of the stages over the cull's list and the pools they read.
@@ -479,6 +489,9 @@ impl StoredExpandBuffers {
                 entry(10, &self.args),
                 entry(11, &self.instances),
                 entry(12, &self.visible),
+                entry(13, inputs.wind.unwrap_or(&self.still)),
+                entry(14, inputs.layers.map_or(&self.still, |(flags, _)| flags)),
+                entry(15, inputs.layers.map_or(&self.still, |(_, handles)| handles)),
             ],
         })
     }
@@ -497,6 +510,10 @@ pub struct StoredExpandInputs<'a> {
     /// Each type's atlas key, and the resident atlases' keys and slots.
     pub type_atlas: &'a wgpu::Buffer,
     pub ready: &'a wgpu::Buffer,
+    /// The resolved wind the plants lean in, and the layers' flags and their handles. `None`:
+    /// still air, and no layer of virtual geometry (the sun shadow casters stand upright).
+    pub wind: Option<&'a wgpu::Buffer>,
+    pub layers: Option<(&'a wgpu::Buffer, &'a wgpu::Buffer)>,
 }
 
 /// The stored foliage impostor expansion pass.
@@ -508,6 +525,8 @@ pub struct StoredExpandPass {
     bind_group: Option<(Vec<wgpu::Buffer>, wgpu::BindGroup)>,
     visible_capacity: u32,
     active: bool,
+    /// The wind the rows' plants lean in.
+    sway: crate::StoredSway,
     stats: Option<StoredStats>,
     /// The cull's list revision: with it, the rows are kept while the list and the tables hold.
     list: Option<StoredListRevision>,
@@ -634,6 +653,7 @@ impl StoredExpandPass {
             written_key: None,
             visible_capacity: helio_foliage_api::VISIBLE_CAPACITY,
             active: false,
+            sway: crate::StoredSway::off(device),
             stats: None,
             thin: false,
             live: crate::StoredLive::default(),
@@ -690,6 +710,12 @@ impl StoredExpandPass {
     /// Draws the far plants as rectangles past the distance `sources` holds (`impostors.far_quad_distance`).
     pub fn with_far_quads(mut self, sources: helio_mesh_api::ImpostorSources) -> Self {
         self.far_quads = Some(sources);
+        self
+    }
+
+    /// The plants lean in `sway`'s wind, their rows rewritten each frame while it blows.
+    pub fn with_sway(mut self, sway: crate::StoredSway) -> Self {
+        self.sway = sway;
         self
     }
 
@@ -760,6 +786,9 @@ impl RenderPass for StoredExpandPass {
             STORED_INSTANCES_HANDLES,
             STORED_CELLS_HANDLES,
             STORED_LAYER_ROWS.name(),
+            // Whether a layer's near plants are Clades, which do not lean.
+            STORED_LAYER_FLAGS,
+            STORED_LAYER_FLAG_HANDLES,
         ];
         LIST
     }
@@ -819,7 +848,9 @@ impl RenderPass for StoredExpandPass {
             IMPOSTOR_READY.name(),
         ]
         .iter()
-        .all(|name| ctx.scene_buffers.get(key(name)).is_some());
+        .all(|name| ctx.scene_buffers.get(key(name)).is_some())
+            // No layer to draw: the cull lists nothing, so its last list is not read again.
+            && crate::stored_pass::lists_layers(ctx.scene_buffers);
         // The sun shadows' casters read the same pools: they are listed when the shadow drawer asks.
         let pools = if self.active {
             crate::stored_shadow::StoredShadowPools::of(ctx.scene_buffers)
@@ -844,6 +875,7 @@ impl RenderPass for StoredExpandPass {
             let mut uniforms = StoredExpandUniforms {
                 thin_pixels: self.live.get().thin_pixels,
                 far_split: self.far_split,
+                sway: self.sway.clock(ctx.time, ctx.time_delta),
                 ..self.buffers.uniforms_banded(
                     self.visible_capacity,
                     self.thin,
@@ -882,6 +914,10 @@ impl RenderPass for StoredExpandPass {
         ) else {
             return Ok(());
         };
+        // The layers' flags, where the frame has them (zeros: no layer draws virtual geometry).
+        let still = &self.buffers.still;
+        let layer_flags = pool(STORED_LAYER_FLAGS).unwrap_or_else(|| still.clone());
+        let layer_flag_handles = pool(STORED_LAYER_FLAG_HANDLES).unwrap_or_else(|| still.clone());
         // The pools can be replaced when they grow: rebuilt only then.
         let held = vec![
             visible.clone(),
@@ -892,6 +928,9 @@ impl RenderPass for StoredExpandPass {
             type_handles,
             type_atlas,
             ready,
+            self.sway.buffer(),
+            layer_flags,
+            layer_flag_handles,
         ];
         let stale = self
             .bind_group
@@ -911,6 +950,8 @@ impl RenderPass for StoredExpandPass {
                     type_handles: &held[5],
                     type_atlas: &held[6],
                     ready: &held[7],
+                    wind: Some(&held[8]),
+                    layers: Some((&held[9], &held[10])),
                 },
             );
             self.bind_group = Some((held, group));

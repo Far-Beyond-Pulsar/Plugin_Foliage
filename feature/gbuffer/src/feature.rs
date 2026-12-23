@@ -8,7 +8,7 @@ use helio_feature_api::{missing, pass_node, Feature, FeatureRegistrar, NodeBuild
 use helio_frame_api::{FrameNode, Phase};
 use helio_pass_foliage_place::{
     FoliagePlacePass, FoliageRange, FoliageSettings, OfferedGrounds, StoredCullPass, StoredExpandPass, StoredLive,
-    DEFAULT_INSTANCE_CAPACITY,
+    StoredSway, StoredWind, DEFAULT_INSTANCE_CAPACITY,
 };
 use helio_pass_foliage_place::StoredVgPass;
 
@@ -48,10 +48,10 @@ pub fn foliage_passes(
     );
     let mut draw = FoliageGBufferPass::new(
         device,
-        Arc::clone(&place.blade_arena),
+        place.blade_arena.clone(),
         Arc::clone(&place.tile_table),
         Arc::clone(&place.tile_frames),
-        Arc::clone(&place.visible_blades),
+        place.visible_blades.clone(),
         Arc::clone(&place.foliage_indirect),
         Arc::clone(&place.bands_buffer),
         Arc::clone(&place.interactors),
@@ -63,17 +63,17 @@ pub fn foliage_passes(
     draw.blade_transmission = settings.blade_transmission;
     let mut occurrences = FoliageGBufferPass::new_portal_occurrences(
         device,
-        Arc::clone(&place.blade_arena),
+        place.blade_arena.clone(),
         Arc::clone(&place.tile_table),
         Arc::clone(&place.tile_frames),
-        Arc::clone(&place.occurrence_blades),
+        place.occurrence_blades.clone(),
         Arc::clone(&place.occurrence_indirect),
         Arc::clone(&place.bands_buffer),
         Arc::clone(&place.interactors),
         Arc::clone(&place.wind),
         view,
         OccurrenceInputs {
-            chains: Arc::clone(&place.occurrence_chains),
+            chains: place.occurrence_chains.clone(),
             chain_views: Arc::clone(&place.chain_views),
         },
     );
@@ -136,6 +136,14 @@ fn stored_live(build: &NodeBuild<'_, '_>) -> StoredLive {
         .unwrap_or_else(|| StoredLive::fixed(&stored_settings(build).0, build.env.frame.render_scale()))
 }
 
+/// The level's wind as the stored passes lean their plants in it (`foliage.stored_sway`; the
+/// placement resolves it and offers it, whichever node runs first).
+fn stored_sway(build: &mut NodeBuild<'_, '_>) -> StoredSway {
+    let strength = stored_settings(build).0.stored_sway;
+    let wind = build.env.shared(StoredWind::default).clone();
+    StoredSway::new(build.env.device, wind, strength)
+}
+
 /// The impostor expansion of the stored plants, where `in_phase` says this node is the one that builds
 /// it (see [`stored_settings`]).
 fn add_stored_expand(build: &mut NodeBuild<'_, '_>, in_phase: bool) -> Result<(), String> {
@@ -149,6 +157,7 @@ fn add_stored_expand(build: &mut NodeBuild<'_, '_>, in_phase: bool) -> Result<()
         .with_bands(settings.impostor_depth_bands, settings.impostor_row_shrink_frames)
         .with_cost(build.env.device, settings.impostor_band_balance, settings.stored_fast_workgroups)
         .with_stats(build.env.stats);
+    let pass = pass.with_sway(stored_sway(build));
     let pass = if settings.stored_reuse_lists {
         pass.with_list_revision(build.env.shared(helio_pass_foliage_place::StoredListRevision::default).clone())
     } else {
@@ -209,6 +218,7 @@ impl Feature for FoliageFeature {
 
     fn register(&self, registrar: &mut FeatureRegistrar<'_>) {
         registrar.consumes(helio_foliage_api::FOLIAGE_TYPES);
+        registrar.consumes(helio_foliage_api::FOLIAGE_SOURCES);
         registrar.consumes(helio_foliage_api::FOLIAGE_WIND);
         registrar.consumes(helio_foliage_api::FOLIAGE_LAYERS);
         registrar.consumes(helio_foliage_api::FOLIAGE_INTERACTORS);
@@ -260,12 +270,15 @@ impl Feature for FoliageFeature {
                     }
                     // The boxes and the draw share placement's buffers: made here,
                     // they wait for the Foliage Boxes and Foliage GBuffer nodes.
-                    let passes = foliage_passes(
+                    let mut passes = foliage_passes(
                         build.env.device,
                         &settings,
                         build.env.stats,
                         helio_frame_api::view::view_of(build.env),
                     );
+                    if settings.stored_sway > 0.0 {
+                        passes.place.set_stored_wind(build.env.shared(StoredWind::default).clone());
+                    }
                     build.graph.add_pass(Box::new(passes.place));
                     let pending = build.env.shared(PendingFoliage::default);
                     pending.boxes = Some(passes.boxes);
@@ -296,9 +309,12 @@ impl Feature for FoliageFeature {
                         .setting::<helio_mesh_api::ImpostorSwitch>()
                         .copied()
                         .unwrap_or_default();
+                    let sway = stored_sway(build);
                     let mut cull =
                         StoredCullPass::new(build.env.device, switch, 0.0)
+                        .with_sway(sway)
                         .with_live(stored_live(build))
+                        .with_row_budget(build.env.shared(helio_pass_foliage_place::CladeRowBudget::default).clone())
                         // The run is built after this node: it answers through the offers what its bins hold.
                         .with_vg_run(
                             build.env.shared(StoredVgGate::default).0.clone(),
@@ -433,7 +449,8 @@ impl Feature for FoliageFeature {
                         settings.near_max_plants,
                         settings.near_hashed_alpha,
                         settings.near_ground_conform,
-                    );
+                    )
+                    .with_sway(stored_sway(build));
                     let pass = if settings.stored_reuse_lists {
                         pass.with_list_revision(build.env.shared(helio_pass_foliage_place::StoredListRevision::default).clone())
                     } else {
@@ -473,7 +490,10 @@ impl Feature for FoliageFeature {
                     // has no second chance, and the run's own depth test has two passes.
                     let live = stored_live(build);
                     build.graph.add_pass(Box::new(
-                        StoredVgPass::new(build.env.device, gate).with_live(live).with_stats(build.env.stats),
+                        StoredVgPass::new(build.env.device, gate)
+                            .with_live(live)
+                            .with_stats(build.env.stats)
+                            .with_row_budget(build.env.shared(helio_pass_foliage_place::CladeRowBudget::default).clone()),
                     ));
                     Ok(())
                 },

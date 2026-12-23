@@ -2,6 +2,9 @@
 //!use helio_foliage_stored_visible
 //!use mesh_draw_rows
 //!use mesh_impostor_ready
+//!use helio_foliage_stored_layers
+//!use helio_foliage_wind
+//!use helio_foliage_stored_sway
 
 // Stored foliage as impostor instances. Reads the plants the cull listed
 // (`stored_cull.wgsl`) whose class has CLASS_FAR, finds the atlas slot of each
@@ -55,6 +58,9 @@ struct ExpandUniforms {
     far_split: u32,
     // The frame's world origin: rows are frame-relative like every other drawer's.
     origin: vec4<f32>,
+    // The wind clock of the plants' lean (`stored_lean`): t, the previous frame's, the setting's
+    // strength (0: nothing leans), unused.
+    sway: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> expand: ExpandUniforms;
@@ -74,6 +80,10 @@ struct ExpandUniforms {
 @group(0) @binding(10) var<storage, read_write> args: array<atomic<u32>>;
 @group(0) @binding(11) var<storage, read_write> out_instances: array<GpuInstanceData>;
 @group(0) @binding(12) var<storage, read_write> out_visible: array<u32>;
+// The level's wind (the foliage placement's resolved row) and the layers' flags.
+@group(0) @binding(13) var<storage, read> level_wind: Wind;
+@group(0) @binding(14) var<storage, read> layer_flags: array<u32>;
+@group(0) @binding(15) var<storage, read> layer_flag_handles: array<vec2<u32>>;
 
 const WG_SIZE: u32 = 64u;
 // Workgroups a dispatch has along x (`maxComputeWorkgroupsPerDimension`'s floor).
@@ -227,26 +237,35 @@ fn boost_of(v: StoredVisible) -> f32 {
 }
 
 // A plant as the impostor drawer reads an instance: placed like its record, `boost` times
-// wider, the normal matrix the inverse transpose of the uniform scale and rotation, the
-// bounding sphere the cull's (`stored_sphere`), no previous transform of its own.
+// wider, leaned in the wind as its geometry is (`stored_lean`), the normal matrix the inverse
+// transpose, the bounding sphere the cull's (`stored_sphere`, upright: it keys the dissolve), the
+// previous transform the previous frame's lean.
 fn instance_of(v: StoredVisible, row: u32, boost: f32) -> GpuInstanceData {
     let record = instances[v.instance];
     let cell = cells[v.cell];
     let info = types[type_handles[v.layer].x + stored_kind(record)];
-    let position = stored_position(record, cell, cell.edge) - expand.origin.xyz;
-    var model = stored_model(record, position);
+    let rooted = stored_position(record, cell, cell.edge);
+    let position = rooted - expand.origin.xyz;
+    var upright = stored_model(record, position);
     let scale = stored_scale(record) * boost;
-    model[0] = vec4<f32>(model[0].xyz * boost, 0.0);
-    model[1] = vec4<f32>(model[1].xyz * boost, 0.0);
-    model[2] = vec4<f32>(model[2].xyz * boost, 0.0);
+    upright[0] = vec4<f32>(upright[0].xyz * boost, 0.0);
+    upright[1] = vec4<f32>(upright[1].xyz * boost, 0.0);
+    upright[2] = vec4<f32>(upright[2].xyz * boost, 0.0);
     let inverse = 1.0 / max(scale * scale, 1e-12);
+    // A layer of virtual geometry draws its near plants as Clades, which do not lean yet: neither does
+    // its impostor, so the two stay together.
+    var lean = StoredLean(vec2<f32>(0.0), vec2<f32>(0.0));
+    if !stored_layer_draws_vg(v.layer) {
+        lean = stored_lean(level_wind, rooted, expand.sway);
+    }
+    let model = stored_lean_model(upright, lean.now);
     return GpuInstanceData(
         model,
-        vec4<f32>(model[0].xyz * inverse, 0.0),
-        vec4<f32>(model[1].xyz * inverse, 0.0),
-        vec4<f32>(model[2].xyz * inverse, 0.0),
+        vec4<f32>(stored_lean_normal(upright[0].xyz * inverse, lean.now), 0.0),
+        vec4<f32>(stored_lean_normal(upright[1].xyz * inverse, lean.now), 0.0),
+        vec4<f32>(stored_lean_normal(upright[2].xyz * inverse, lean.now), 0.0),
         stored_sphere(position, scale, info.radius, info.height),
-        model,
+        stored_lean_model(upright, lean.prev),
         // The tint seed of the plant (the record's variant; 0 is untinted): `impostor_tree_tint`.
         stored_variant(record),
         0u,

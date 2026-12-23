@@ -13,7 +13,7 @@ use helio_mesh_api::{
     INST_SECTION_SHIFT, OWNED_GEOMETRY_NOT_READY,
 };
 use helio_pass_foliage_place::{
-    record_vg, vg_layout, vg_pipelines, StoredVgBuffers, StoredVgInputs, StoredVgStages, MIN_INSTANCES, MIN_OBJECTS, VG_W_INSTANCES, VG_W_LISTED, VG_W_OBJECTS,
+    record_vg, vg_layout, vg_pipelines, StoredVgBuffers, StoredVgInputs, StoredVgStages, MIN_INSTANCES, MIN_JOBS, MIN_OBJECTS, VG_W_INSTANCES, VG_W_LISTED, VG_W_OBJECTS,
     VG_W_OVERFLOW, WORK_WORDS,
 };
 use wgpu::util::DeviceExt;
@@ -175,6 +175,8 @@ struct Setup {
     hiz: Option<f32>,
     /// The cull's near list: the entries of the visible list it names.
     near_list: Option<Vec<u32>>,
+    /// Composed plants a frame has jobs for.
+    jobs: u32,
 }
 
 impl Default for Setup {
@@ -188,6 +190,7 @@ impl Default for Setup {
             view_height: 0,
             hiz: None,
             near_list: None,
+            jobs: MIN_JOBS,
         }
     }
 }
@@ -324,7 +327,7 @@ impl<'a> Rig<'a> {
             upload(device, "near list", &words)
         });
 
-        let buffers = StoredVgBuffers::new(device, setup.instance_capacity, setup.object_capacity);
+        let buffers = StoredVgBuffers::with_jobs(device, setup.instance_capacity, setup.object_capacity, setup.jobs);
         let mut uniforms = buffers.uniforms_in(VISIBLE_CAPACITY, [shift[0] as f32, shift[1] as f32, shift[2] as f32, 0.0]);
         uniforms.near_list = u32::from(near_list.is_some());
         uniforms.hiz_valid = u32::from(hiz.is_some());
@@ -699,6 +702,28 @@ fn a_plant_under_the_proxy_size_writes_one_instance() {
 
 /// A placement narrower than the size floor is not written; with no view height nothing is decided
 /// by a size, and it is.
+/// A composed plant there is no job for draws as its proxy, the coarser form, rather than not at all;
+/// without a resident proxy it is counted as dropped.
+#[test]
+fn a_plant_without_a_compose_job_draws_as_its_proxy() {
+    let Some((device, queue)) = software_device() else {
+        eprintln!("skipped: no software adapter");
+        return;
+    };
+    const PROXY: u32 = 21;
+    // 100 m of error: by size neither plant draws as its proxy.
+    let setup = |proxy| Setup { placements: composed_placements(), proxy, view_height: VIEW_HEIGHT, jobs: 1, ..Default::default() };
+    let out = run(&device, &queue, &setup(Some((PROXY, 100.0, 1.0e6))));
+    assert_eq!((out.word(W_JOBS), out.word(W_PROXIES), out.word(VG_W_OVERFLOW)), (2, 1, 0));
+    assert_eq!(out.word(VG_W_INSTANCES), 3, "one plant's two placements and the other's proxy");
+    assert_eq!(out.enabled().iter().filter(|i| i.asset_slot == PROXY && i.flags & INST_COMPOSED == 0).count(), 1);
+    out.assert_packed();
+
+    let without = run(&device, &queue, &setup(None));
+    assert_eq!((without.word(W_JOBS), without.word(W_PROXIES), without.word(VG_W_OVERFLOW)), (2, 0, 1));
+    assert_eq!(without.word(VG_W_INSTANCES), 2);
+}
+
 #[test]
 fn a_placement_under_the_size_floor_writes_no_row() {
     let Some((device, queue)) = software_device() else {
