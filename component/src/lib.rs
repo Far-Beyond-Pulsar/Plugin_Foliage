@@ -35,14 +35,16 @@ pub mod stored;
 #[cfg(feature = "gpu")]
 pub mod stored_host;
 #[cfg(feature = "gpu")]
-pub mod stored_level;
-#[cfg(feature = "gpu")]
 pub mod stored_instances;
+#[cfg(feature = "gpu")]
+pub mod stored_level;
 pub mod stored_pick;
 pub mod wind;
 
 pub use foliage::*;
-pub use stored::{StoredFoliageComponent, StoredLayerKey, STORED_FOLIAGE_ASSET_KIND, STORED_FOLIAGE_CLASS_NAME};
+pub use stored::{
+    STORED_FOLIAGE_ASSET_KIND, STORED_FOLIAGE_CLASS_NAME, StoredFoliageComponent, StoredLayerKey,
+};
 #[cfg(feature = "gpu")]
 pub use stored_instances::STORED_SUB_OBJECTS;
 pub use stored_pick::{StoredPickGrid, stored_hit, stored_local_bounds, stored_pick_shape};
@@ -73,4 +75,3 @@ pub fn level_wind(world: &World) -> Option<(Entity, Entity)> {
         pulsar_scene_model::attachments::owner_of(world, instance)?,
     ))
 }
-

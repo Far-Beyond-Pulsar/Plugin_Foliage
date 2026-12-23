@@ -44,9 +44,13 @@ pub const STORED_NEAR_LIST_OVERFLOW_WORD: u32 = 1;
 /// those than it holds pixels, and a frame with more counts the rest as overflow.
 pub const STORED_NEAR_LIST_CAPACITY: u32 = 1 << 20;
 /// Bytes of [`STORED_NEAR_LIST`]: the header and every entry.
-pub const STORED_NEAR_LIST_BYTES: u64 = (STORED_NEAR_LIST_HEADER_WORDS as u64 + STORED_NEAR_LIST_CAPACITY as u64) * 4;
+pub const STORED_NEAR_LIST_BYTES: u64 =
+    (STORED_NEAR_LIST_HEADER_WORDS as u64 + STORED_NEAR_LIST_CAPACITY as u64) * 4;
 
-const _: () = assert!(STORED_NEAR_LIST_COUNT_WORD < STORED_NEAR_LIST_HEADER_WORDS && STORED_NEAR_LIST_OVERFLOW_WORD < STORED_NEAR_LIST_HEADER_WORDS);
+const _: () = assert!(
+    STORED_NEAR_LIST_COUNT_WORD < STORED_NEAR_LIST_HEADER_WORDS
+        && STORED_NEAR_LIST_OVERFLOW_WORD < STORED_NEAR_LIST_HEADER_WORDS
+);
 const _: () = assert!(STORED_NEAR_LIST_CAPACITY <= VISIBLE_CAPACITY);
 
 /// The component's per-type table ([`StoredTypeGpu`]): its pool, and `::handles` for the
@@ -219,7 +223,14 @@ impl StoredTypeAtlas {
     /// lists it); all zero for a type with none.
     pub fn of(key: Option<u128>) -> Self {
         let key = key.unwrap_or(0);
-        Self { key: [key as u32, (key >> 32) as u32, (key >> 64) as u32, (key >> 96) as u32] }
+        Self {
+            key: [
+                key as u32,
+                (key >> 32) as u32,
+                (key >> 64) as u32,
+                (key >> 96) as u32,
+            ],
+        }
     }
 }
 
@@ -298,7 +309,14 @@ unsafe impl pulsar_scenedb::Pod for StoredTypeGeometry {}
 impl StoredTypeGeometry {
     /// The row of the geometry key `key`.
     pub fn new(key: u128) -> Self {
-        Self { key: [key as u32, (key >> 32) as u32, (key >> 64) as u32, (key >> 96) as u32] }
+        Self {
+            key: [
+                key as u32,
+                (key >> 32) as u32,
+                (key >> 64) as u32,
+                (key >> 96) as u32,
+            ],
+        }
     }
 }
 
@@ -366,15 +384,38 @@ mod tests {
         let source = include_str!("shaders/stored_visible.wgsl");
         let constant = |name: &str| -> u32 {
             let declared = format!("const {name}: u32 = ");
-            let at = source.find(&declared).unwrap_or_else(|| panic!("no {name}")) + declared.len();
-            let digits: String = source[at..].chars().take_while(char::is_ascii_digit).collect();
-            assert!(source[at + digits.len()..].starts_with("u;"), "{name} is a u32 literal");
-            digits.parse().unwrap_or_else(|_| panic!("{name} has no value"))
+            let at = source
+                .find(&declared)
+                .unwrap_or_else(|| panic!("no {name}"))
+                + declared.len();
+            let digits: String = source[at..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            assert!(
+                source[at + digits.len()..].starts_with("u;"),
+                "{name} is a u32 literal"
+            );
+            digits
+                .parse()
+                .unwrap_or_else(|_| panic!("{name} has no value"))
         };
-        assert_eq!(constant("STORED_NEAR_LIST_HEADER_WORDS"), STORED_NEAR_LIST_HEADER_WORDS);
-        assert_eq!(constant("STORED_NEAR_LIST_COUNT_WORD"), STORED_NEAR_LIST_COUNT_WORD);
-        assert_eq!(constant("STORED_NEAR_LIST_OVERFLOW_WORD"), STORED_NEAR_LIST_OVERFLOW_WORD);
-        assert_eq!(constant("STORED_NEAR_LIST_CAPACITY"), STORED_NEAR_LIST_CAPACITY);
+        assert_eq!(
+            constant("STORED_NEAR_LIST_HEADER_WORDS"),
+            STORED_NEAR_LIST_HEADER_WORDS
+        );
+        assert_eq!(
+            constant("STORED_NEAR_LIST_COUNT_WORD"),
+            STORED_NEAR_LIST_COUNT_WORD
+        );
+        assert_eq!(
+            constant("STORED_NEAR_LIST_OVERFLOW_WORD"),
+            STORED_NEAR_LIST_OVERFLOW_WORD
+        );
+        assert_eq!(
+            constant("STORED_NEAR_LIST_CAPACITY"),
+            STORED_NEAR_LIST_CAPACITY
+        );
         assert_eq!(STORED_NEAR_LIST_BYTES, 4 * 1024 * 1024 + 16);
     }
 }

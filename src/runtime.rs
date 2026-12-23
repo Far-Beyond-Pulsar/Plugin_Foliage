@@ -1,8 +1,8 @@
 //! What the foliage plugin registers for a game (and the editor): every
 //! runtime contribution, grouped by the engine seam it plugs into.
 
-use engine_backend::scene::{ClassSpec, ComponentsBuilder};
 use engine_backend::scene::level_rules::LevelSingletonRegistration;
+use engine_backend::scene::{ClassSpec, ComponentsBuilder};
 use foliage_component::{FoliageComponent, StoredFoliageComponent, WIND_CLASS_NAME, WindComponent};
 
 /// Everything the plugin registers for a game (and the editor).

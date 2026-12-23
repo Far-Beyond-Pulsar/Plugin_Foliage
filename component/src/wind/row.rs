@@ -2,7 +2,6 @@
 
 use super::*;
 
-
 impl WindComponent {
     /// The foliage passes' wind row: direction (normalised), speed and
     /// gusts. Its wind clock is zero (the passes read the frame clock); its

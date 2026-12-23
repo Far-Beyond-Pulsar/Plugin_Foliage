@@ -13,7 +13,10 @@ mod file;
 pub use file::*;
 
 use engine_class_derive::{engine_class, world_component};
-use helio_foliage_api::{LAYER_VIRTUAL_GEOMETRY, StoredCell, StoredInstance, StoredType, StoredTypeGeometry, StoredTypeGpu};
+use helio_foliage_api::{
+    LAYER_VIRTUAL_GEOMETRY, StoredCell, StoredInstance, StoredType, StoredTypeGeometry,
+    StoredTypeGpu,
+};
 use pulsar_scenedb::AssetId;
 use std::sync::Arc;
 
@@ -29,7 +32,15 @@ pub struct StoredLayerKey(pub u128);
 
 /// Plants stored one by one in a binary file (trees, bushes, rocks), drawn
 /// from their packed records without a level object each.
-#[engine_class(category = "Rendering", default, clone, debug, serialize, deserialize, scene_store)]
+#[engine_class(
+    category = "Rendering",
+    default,
+    clone,
+    debug,
+    serialize,
+    deserialize,
+    scene_store
+)]
 pub struct StoredFoliageComponent {
     /// The foliage file, relative to the project (`assets/forest.foliage`).
     #[property]
@@ -112,18 +123,28 @@ impl StoredFoliageComponent {
         if !self.virtual_geometry || !self.enabled {
             return Vec::new();
         }
-        self.types.iter().map(|t| (t.mesh.as_str(), t.materials.as_str())).collect()
+        self.types
+            .iter()
+            .map(|t| (t.mesh.as_str(), t.materials.as_str()))
+            .collect()
     }
 }
 
 /// Points the component at the file `file` names; the world loads and binds it.
 fn attach(component: &mut StoredFoliageComponent) {
-    component.layer_flags = vec![if component.virtual_geometry { LAYER_VIRTUAL_GEOMETRY } else { 0 }];
+    component.layer_flags = vec![if component.virtual_geometry {
+        LAYER_VIRTUAL_GEOMETRY
+    } else {
+        0
+    }];
     component.asset = if component.enabled && !component.file.trim().is_empty() {
         match engine_state::get_project_path() {
             Some(root) => asset_of(&source_path(&root, &component.file)),
             None => {
-                tracing::warn!("StoredFoliageComponent: no project path, cannot resolve '{}'", component.file);
+                tracing::warn!(
+                    "StoredFoliageComponent: no project path, cannot resolve '{}'",
+                    component.file
+                );
                 AssetId::ZERO
             }
         }
@@ -135,7 +156,11 @@ fn attach(component: &mut StoredFoliageComponent) {
 /// The absolute path of a project-relative file (an absolute one stays).
 pub fn source_path(project_root: &str, file: &str) -> String {
     let path = std::path::Path::new(file.trim());
-    let abs = if path.is_absolute() { path.to_path_buf() } else { std::path::Path::new(project_root).join(path) };
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::path::Path::new(project_root).join(path)
+    };
     abs.to_string_lossy().into_owned()
 }
 
@@ -147,7 +172,10 @@ fn decode(data: &serde_json::Value) -> Result<StoredFoliageComponent, String> {
 
 /// A write to `file` or `enabled` (or the whole value) loads the file it now names.
 fn property_written(component: &mut StoredFoliageComponent, property: Option<&str>) {
-    if matches!(property, None | Some("file") | Some("enabled") | Some("virtual_geometry")) {
+    if matches!(
+        property,
+        None | Some("file") | Some("enabled") | Some("virtual_geometry")
+    ) {
         attach(component);
     }
 }
@@ -162,4 +190,3 @@ impl pulsar_scenedb::handle_ledger::ContentAddressed for StoredLayerKey {
         pulsar_scenedb::handle_ledger::HandleId(self.0)
     }
 }
-
