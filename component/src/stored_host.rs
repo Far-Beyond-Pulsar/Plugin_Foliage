@@ -27,8 +27,7 @@ use helio_foliage_api::{
     STORED_TYPE_ATLAS, StoredTypeAtlas, StoredTypeGpu,
 };
 use helio_mesh_api::{
-    CanopyVolumeSource, CanopyVolumes, ImpostorWant, ImpostorWants, OwnedGeometryWant,
-    OwnedGeometryWants,
+    CanopyVolumes, ImpostorWant, ImpostorWants, OwnedGeometryWant, OwnedGeometryWants, RayPlants,
 };
 use pulsar_scenedb::gpu::GpuMirrorHandle;
 use pulsar_scenedb::{Entity, World};
@@ -298,25 +297,45 @@ fn geometry_want(kind: &helio_foliage_api::StoredType, composed: bool) -> OwnedG
 struct Held {
     key: StoredLayerKey,
     wants: Vec<ImpostorWant>,
-    /// Where each type's plants stop being drawn, as the canopy was made for.
+    /// Where each type's plants stop being drawn, as the offers were made for.
     ends: Vec<u32>,
-    /// The layer's canopy for the ray scene, kept while the layer is hidden so it is built once.
-    canopy: Arc<dyn CanopyVolumeSource>,
+    /// What the layer offers the ray scene, kept while the layer is hidden so it is made once.
+    offers: (RayPlants, CanopyVolumes),
     shown: bool,
 }
 
-/// Offers the layer's canopy to the ray scene while it is shown, and takes it back while hidden.
-fn offer_canopy(
-    world: &mut World,
-    entity: Entity,
-    canopy: &Arc<dyn CanopyVolumeSource>,
-    shown: bool,
-) {
+/// What a layer offers the ray scene: its plants and its canopy (nothing is read until it asks).
+fn offers_of(
+    cells: Arc<[helio_foliage_api::StoredCell]>,
+    plants: Arc<[helio_foliage_api::StoredInstance]>,
+    types: &[helio_foliage_api::StoredType],
+    ends: &[u32],
+    wants: &[ImpostorWant],
+) -> (RayPlants, CanopyVolumes) {
+    let rays = crate::ray_plants::StoredRayPlants::new(
+        cells.clone(),
+        plants.clone(),
+        types,
+        ends,
+        wants.to_vec(),
+    );
+    let canopy = crate::canopy::StoredCanopy::new(cells, plants, types, ends);
+    (RayPlants(Arc::new(rays)), CanopyVolumes(Arc::new(canopy)))
+}
+
+/// Offers the layer's plants and canopy to the ray scene while it is shown, and takes them back while hidden.
+fn offer(world: &mut World, entity: Entity, (plants, canopy): &(RayPlants, CanopyVolumes), shown: bool) {
     if shown {
-        world.insert(entity, CanopyVolumes(Arc::clone(canopy)));
+        world.insert(entity, plants.clone());
+        world.insert(entity, canopy.clone());
     } else {
-        world.remove::<CanopyVolumes>(entity);
+        take_back(world, entity);
     }
+}
+
+fn take_back(world: &mut World, entity: Entity) {
+    world.remove::<RayPlants>(entity);
+    world.remove::<CanopyVolumes>(entity);
 }
 
 /// The stored layers of a scene and the wants made for them.
@@ -470,7 +489,7 @@ impl Wants {
             if world.is_alive(entity) {
                 world.remove::<ImpostorWants>(entity);
                 world.remove::<OwnedGeometryWants>(entity);
-                world.remove::<CanopyVolumes>(entity);
+                take_back(world, entity);
             }
         }
         for (entity, key, types, cells, plants, composed, rows) in bound {
@@ -493,14 +512,12 @@ impl Wants {
                 let ends = ends_of(&rows);
                 let ends_changed = held.ends != ends;
                 if ends_changed {
-                    held.canopy = Arc::new(crate::canopy::StoredCanopy::new(
-                        cells, plants, &types, &ends,
-                    ));
+                    held.offers = offers_of(cells, plants, &types, &ends, &held.wants);
                     held.ends = ends;
                 }
                 if held.shown != shown || ends_changed {
                     held.shown = shown;
-                    offer_canopy(world, entity, &held.canopy, shown);
+                    offer(world, entity, &held.offers, shown);
                 }
                 continue;
             }
@@ -517,19 +534,16 @@ impl Wants {
             if resumed && near && !near_changed && composed {
                 self.start_switch(world, entity);
             }
-            // The layer's canopy, for the ray scene to trace when ray tracing is on (nothing is built until it asks).
             let ends = ends_of(&rows);
-            let canopy: Arc<dyn CanopyVolumeSource> = Arc::new(crate::canopy::StoredCanopy::new(
-                cells, plants, &types, &ends,
-            ));
-            offer_canopy(world, entity, &canopy, shown);
+            let offers = offers_of(cells, plants, &types, &ends, &wants);
+            offer(world, entity, &offers, shown);
             self.held.insert(
                 entity,
                 Held {
                     key,
                     wants,
                     ends,
-                    canopy,
+                    offers,
                     shown,
                 },
             );
@@ -740,14 +754,8 @@ mod tests {
         assert!(wants.differs(&world));
         let layers = wants.apply(&mut world);
         assert_eq!(layers.len(), 2);
-        assert!(
-            world.get::<CanopyVolumes>(a).is_some(),
-            "the layer offers its canopy to the ray scene"
-        );
-        let on_a = &world
-            .get::<ImpostorWants>(a)
-            .expect("wants on the layer's entity")
-            .0;
+        assert!(world.get::<CanopyVolumes>(a).is_some() && world.get::<RayPlants>(a).is_some(), "offered to the ray scene");
+        let on_a = &world.get::<ImpostorWants>(a).expect("wants on the layer's entity").0;
         assert_eq!(on_a.len(), 2, "one a type, not one a plant");
         assert_eq!(on_a[0].mesh_asset(), "assets/tree.mesh");
         assert_eq!(on_a[1].mesh_asset(), "assets/rock.mesh");
@@ -771,10 +779,7 @@ mod tests {
         assert!(wants.differs(&world));
         wants.apply(&mut world);
         assert!(world.get::<ImpostorWants>(b).is_none());
-        assert!(
-            world.get::<CanopyVolumes>(b).is_none(),
-            "and takes it back with the layer"
-        );
+        assert!(world.get::<CanopyVolumes>(b).is_none() && world.get::<RayPlants>(b).is_none(), "taken back with the layer");
         assert!(world.get::<ImpostorWants>(a).is_some());
     }
 
@@ -847,24 +852,15 @@ mod tests {
             let layers = wants.apply(&mut world);
             assert_eq!(layers.len(), 1, "still held");
             assert!(shown_rows(&layers).is_empty(), "nothing is visited");
-            assert!(
-                world.get::<CanopyVolumes>(layer_entity).is_none(),
-                "nothing is traced"
-            );
-            assert!(
-                world.get::<ImpostorWants>(layer_entity).unwrap().0[0].is(&first),
-                "the atlas stays wanted"
-            );
+            assert!(world.get::<CanopyVolumes>(layer_entity).is_none() && world.get::<RayPlants>(layer_entity).is_none(), "nothing is traced");
+            assert!(world.get::<ImpostorWants>(layer_entity).unwrap().0[0].is(&first), "the atlas stays wanted");
             assert!(!wants.differs(&world));
 
             world.insert(hidden, Visibility::default());
             assert!(wants.differs(&world), "showing is a change");
             assert_eq!(shown_rows(&wants.apply(&mut world)), [layer_entity.index()]);
-            assert!(world.get::<CanopyVolumes>(layer_entity).is_some());
-            assert!(
-                world.get::<ImpostorWants>(layer_entity).unwrap().0[0].is(&first),
-                "not asked for again"
-            );
+            assert!(world.get::<CanopyVolumes>(layer_entity).is_some() && world.get::<RayPlants>(layer_entity).is_some());
+            assert!(world.get::<ImpostorWants>(layer_entity).unwrap().0[0].is(&first), "not asked for again");
         }
     }
 
