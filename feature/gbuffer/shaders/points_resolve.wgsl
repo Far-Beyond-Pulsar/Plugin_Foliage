@@ -46,7 +46,16 @@ fn fs_points(@builtin(position) pos: vec4<f32>) -> GBufferDepthOutput {
     let depth = bitcast<f32>(depthbuf[i]);
     let albedo = unpack_rgb9e5(packed.x);
     let nxz = unpack2x16snorm(packed.y);
-    let normal = normalize(vec3<f32>(nxz.x, bitcast<f32>(packed.z), nxz.y));
+    // The normal's y, or its sign and the atlas's own light through (`cs_pack`).
+    var ny = bitcast<f32>(packed.z & ~3u);
+    var through = 0u;
+    if (packed.z & 2u) != 0u {
+        ny = sqrt(max(1.0 - dot(nxz, nxz), 0.0)) * select(1.0, -1.0, (packed.z & 4u) != 0u);
+        // The share's highest bits again below it, so that all of it stays all.
+        let share = (packed.z >> 3u) & 31u;
+        through = ((packed.z >> 1u) & 0x7fffff80u) | (share << 2u) | (share >> 3u);
+    }
+    let normal = normalize(vec3<f32>(nxz.x, ny, nxz.y));
     // Roughness, occlusion, spread, transmission.
     let look = unpack4x8unorm(packed.w);
     let camera = cameras[0];
@@ -59,7 +68,9 @@ fn fs_points(@builtin(position) pos: vec4<f32>) -> GBufferDepthOutput {
     var surface = surface_data(albedo, normal, clamp(look.x, 0.045, 1.0), 0.0, vec3<f32>(0.0));
     // The views' baked occlusion, and their light through, as the impostor's texel carries them.
     surface.ao = look.y;
-    surface = surface_with_transmission(surface, albedo * (look.w * IMPOSTOR_TRANSMISSION_SCALE));
+    let light = impostor_light_through(through);
+    surface = surface_with_transmission(surface, albedo * light.rgb * (look.w * IMPOSTOR_TRANSMISSION_SCALE));
+    surface = surface_with_directional_transmission(surface, light.w);
     surface = surface_as_crown(surface);
     // The texel's normal shortened to its view's mean spread: Lambert on it is the crown's mean diffuse.
     surface = surface_with_crown_spread(surface, look.z);

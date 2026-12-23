@@ -358,11 +358,15 @@ fn cs_pack(@builtin(global_invocation_id) id: vec3<u32>) {
     // How coherent the leaves are is the view's mean spread, which the lighting takes as the crown's
     // (`surface_with_crown_spread`).
     let s = means[hit.row].surface;
+    // The atlas's own light through (`impostor_light_through`; 0: none) takes the place of the normal's y, of
+    // which the sign stays: its tint's 24 bits over 5 of its directional share, then the sign and two marks. Their
+    // last says that the plant takes no decals, the one before it which of the two the word is.
+    let through = means[hit.row].views.x;
+    let own = ((through & 0x7fffff80u) << 1u) | ((through & 0x7cu) << 1u) | select(0u, 4u, n.y < 0.0) | 2u;
     pixels[i] = vec4<u32>(
         pack_rgb9e5(impostor_tree_tint(v.tint, look * look)),
         pack2x16snorm(n.xz),
-        // Its last bit, far under what a normal needs, says that the plant takes no decals.
-        (bitcast<u32>(n.y) & ~1u) | select(0u, 1u, (v.flags & INSTANCE_FLAG_NO_DECALS) != 0u),
+        select(bitcast<u32>(n.y) & ~3u, own, through != 0u) | select(0u, 1u, (v.flags & INSTANCE_FLAG_NO_DECALS) != 0u),
         // Roughness, occlusion, spread and transmission (no metallic: leaves, as the reference's shading).
         pack4x8unorm(vec4<f32>(clamp(s.y, 0.045, 1.0), shape.z, s.x, s.w / IMPOSTOR_TRANSMISSION_SCALE)),
     );
