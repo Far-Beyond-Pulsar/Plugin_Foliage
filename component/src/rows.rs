@@ -144,7 +144,7 @@ derived_row!(
 pub fn register_columns(store: &mut SceneGpuStore, device: &std::sync::Arc<wgpu::Device>) {
     FoliageSourceRow::register_gpu_columns_growable(store, 8, device);
     // A stored layer's packed plants and cells, uploaded once per file (content-interned).
-    crate::stored::StoredFoliageComponent::register_gpu_columns_growable(store, 8, device);
+    crate::stored::FoliageVolume::register_gpu_columns_growable(store, 8, device);
     GlobalWindSourceRow::register_gpu_columns_growable(store, 2, device);
 }
 

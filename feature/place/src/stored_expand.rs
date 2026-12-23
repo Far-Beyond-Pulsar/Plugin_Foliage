@@ -77,8 +77,7 @@ pub fn next_rows(current: u32, wanted: u32, limit: u32, quiet: u32, shrink_after
 }
 
 /// The snippets `stored_expand.wgsl` is compiled with.
-pub const STORED_EXPAND_SNIPPETS: [helio_core::shader::ShaderSnippet; 7] = [
-    helio_foliage_api::STORED_LAYERS_SNIPPET,
+pub const STORED_EXPAND_SNIPPETS: [helio_core::shader::ShaderSnippet; 6] = [
     helio_foliage_api::WIND_SNIPPET,
     helio_foliage_api::STORED_SWAY_SNIPPET,
     helio_foliage_api::STORED_SNIPPET,
@@ -261,7 +260,7 @@ pub fn expand_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     }];
     entries.extend((1..=8).map(|binding| storage_entry(binding, true)));
     entries.extend((9..=12).map(|binding| storage_entry(binding, false)));
-    entries.extend((13..=15).map(|binding| storage_entry(binding, true)));
+    entries.push(storage_entry(13, true));
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Stored Foliage Expand BGL"),
         entries: &entries,
@@ -490,8 +489,6 @@ impl StoredExpandBuffers {
                 entry(11, &self.instances),
                 entry(12, &self.visible),
                 entry(13, inputs.wind.unwrap_or(&self.still)),
-                entry(14, inputs.layers.map_or(&self.still, |(flags, _)| flags)),
-                entry(15, inputs.layers.map_or(&self.still, |(_, handles)| handles)),
             ],
         })
     }
@@ -510,10 +507,9 @@ pub struct StoredExpandInputs<'a> {
     /// Each type's atlas key, and the resident atlases' keys and slots.
     pub type_atlas: &'a wgpu::Buffer,
     pub ready: &'a wgpu::Buffer,
-    /// The resolved wind the plants lean in, and the layers' flags and their handles. `None`:
-    /// still air, and no layer of virtual geometry (the sun shadow casters stand upright).
+    /// The resolved wind the plants lean in. `None`: still air (the sun shadow casters stand
+    /// upright).
     pub wind: Option<&'a wgpu::Buffer>,
-    pub layers: Option<(&'a wgpu::Buffer, &'a wgpu::Buffer)>,
 }
 
 /// The stored foliage impostor expansion pass.
@@ -914,10 +910,6 @@ impl RenderPass for StoredExpandPass {
         ) else {
             return Ok(());
         };
-        // The layers' flags, where the frame has them (zeros: no layer draws virtual geometry).
-        let still = &self.buffers.still;
-        let layer_flags = pool(STORED_LAYER_FLAGS).unwrap_or_else(|| still.clone());
-        let layer_flag_handles = pool(STORED_LAYER_FLAG_HANDLES).unwrap_or_else(|| still.clone());
         // The pools can be replaced when they grow: rebuilt only then.
         let held = vec![
             visible.clone(),
@@ -929,8 +921,6 @@ impl RenderPass for StoredExpandPass {
             type_atlas,
             ready,
             self.sway.buffer(),
-            layer_flags,
-            layer_flag_handles,
         ];
         let stale = self
             .bind_group
@@ -951,7 +941,6 @@ impl RenderPass for StoredExpandPass {
                     type_atlas: &held[6],
                     ready: &held[7],
                     wind: Some(&held[8]),
-                    layers: Some((&held[9], &held[10])),
                 },
             );
             self.bind_group = Some((held, group));

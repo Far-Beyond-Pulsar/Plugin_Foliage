@@ -177,6 +177,9 @@ struct Setup {
     near_list: Option<Vec<u32>>,
     /// Composed plants a frame has jobs for.
     jobs: u32,
+    /// The wind's speed along +x (m/s) and the lean's clock (t, the previous frame's, the strength);
+    /// `None`: no wind bound and nothing leans.
+    wind: Option<(f32, [f32; 4])>,
 }
 
 impl Default for Setup {
@@ -191,6 +194,7 @@ impl Default for Setup {
             hiz: None,
             near_list: None,
             jobs: MIN_JOBS,
+            wind: None,
         }
     }
 }
@@ -327,6 +331,10 @@ impl<'a> Rig<'a> {
             upload(device, "near list", &words)
         });
 
+        // Direction and speed, no gusts.
+        let wind = setup.wind.map(|(speed, _)| {
+            upload(device, "wind", &[1.0f32, 0.0, 0.0, speed, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        });
         let buffers = StoredVgBuffers::with_jobs(device, setup.instance_capacity, setup.object_capacity, setup.jobs);
         let mut uniforms = buffers.uniforms_in(VISIBLE_CAPACITY, [shift[0] as f32, shift[1] as f32, shift[2] as f32, 0.0]);
         uniforms.near_list = u32::from(near_list.is_some());
@@ -334,6 +342,7 @@ impl<'a> Rig<'a> {
         uniforms.hiz_mip_count = 7;
         uniforms.screen_height = setup.view_height;
         uniforms.limits[0] = setup.view_height as f32;
+        uniforms.sway = setup.wind.map_or([0.0; 4], |(_, sway)| sway);
         queue.write_buffer(&buffers.uniforms, 0, bytemuck::bytes_of(&uniforms));
         let layout = vg_layout(device);
         let stages = vg_pipelines(device, &layout);
@@ -357,6 +366,7 @@ impl<'a> Rig<'a> {
                 cameras: &cameras,
                 hiz: hiz.as_ref(),
                 near_list: near_list.as_ref(),
+                wind: wind.as_ref(),
             },
         );
         Self { device, queue, buffers, stages, group, counters }
@@ -858,4 +868,78 @@ fn a_plant_is_drawn_as_its_proxy_or_as_its_placements_never_both_and_never_neith
         out.assert_packed();
     }
     assert_eq!(last, 0, "many pixels of error: no proxy");
+}
+
+/// `helio_vg_format::INST_SWAYS`.
+const SWAYS: u32 = 1 << 10;
+
+/// The object rows of the enabled instances, a list a row of `out` in the order of where the plant
+/// and the placement stand, which the lean does not change (a row's `bounds`, its parts).
+fn rows_in_place_order(out: &Outcome) -> Vec<(u32, StaticObjectRow)> {
+    let mut rows: Vec<_> = out
+        .enabled()
+        .iter()
+        .map(|i| (i.flags, out.objects[i.object_row as usize]))
+        .collect();
+    rows.sort_by(|(_, a), (_, b)| {
+        a.bounds[0]
+            .total_cmp(&b.bounds[0])
+            .then(a.first_index.cmp(&b.first_index))
+            .then(a.index_count.cmp(&b.index_count))
+    });
+    rows
+}
+
+/// The plant tier of the wind on the virtual-geometry rows, ordinary types and composed placements
+/// alike: without a wind they are bit for bit the upright ones; in one they lean about the root and
+/// move from the previous frame's lean, and their instances say they sway.
+#[test]
+fn virtual_geometry_rows_lean_in_the_wind_and_move_from_the_previous_frame() {
+    let Some((device, queue)) = software_device() else {
+        eprintln!("skipped: no software adapter");
+        return;
+    };
+    for placements in [Vec::new(), composed_placements()] {
+        let composed = !placements.is_empty();
+        let case = |wind| {
+            let setup = Setup { placements: placements.clone(), wind, ..Default::default() };
+            rows_in_place_order(&run(&device, &queue, &setup))
+        };
+        let still = case(None);
+        assert!(!still.is_empty());
+        for (flags, row) in &still {
+            assert_eq!(flags & SWAYS, 0);
+            assert_eq!(row.transform, row.prev_transform);
+        }
+        // A wind of no speed leaves every row as it was.
+        let calm = case(Some((0.0, [1.0, 0.9, 1.0, 0.0])));
+        for ((_, a), (_, b)) in calm.iter().zip(&still) {
+            assert_eq!(bytemuck::bytes_of(a), bytemuck::bytes_of(b));
+        }
+
+        let leaned = case(Some((8.0, [1.0, 0.9, 1.0, 0.0])));
+        assert_eq!(leaned.len(), still.len(), "composed: {composed}");
+        for ((flags, row), (_, upright)) in leaned.iter().zip(&still) {
+            assert_eq!(flags & SWAYS, SWAYS);
+            assert_eq!(row.bounds, upright.bounds, "the sphere keys the hand-over and stays upright");
+            assert_ne!(row.transform, upright.transform, "the wind leans the plant");
+            assert_ne!(row.transform, row.prev_transform, "it moved since the previous frame");
+            // A horizontal shear moves no height.
+            for column in 0..4 {
+                assert_eq!(row.transform[column][1], upright.transform[column][1]);
+            }
+            // The normal matrix stays the inverse transpose (these plants have unit scale).
+            for n in 0..3 {
+                for m in 0..3 {
+                    let dot: f32 = (0..3).map(|i| row.normal_mat[n][i] * row.transform[m][i]).sum();
+                    assert!((dot - f32::from(n == m)).abs() < 1e-3, "normal {n} against column {m}: {dot}");
+                }
+            }
+        }
+
+        // No time passed: the previous position is the current one.
+        for (_, row) in case(Some((8.0, [1.0, 1.0, 1.0, 0.0]))) {
+            assert_eq!(row.transform, row.prev_transform);
+        }
+    }
 }

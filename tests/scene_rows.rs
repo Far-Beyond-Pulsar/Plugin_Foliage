@@ -11,7 +11,9 @@ use foliage_plugin as _;
 
 use std::sync::Arc;
 
-use engine_backend::scene::{SceneWorldExt, SpawnObject, Transform, TransformValue, Visibility, attachments};
+use engine_backend::scene::{
+    SceneWorldExt, SpawnObject, Transform, TransformValue, Visibility, attachments,
+};
 use foliage_plugin::foliage_component::FoliageComponent;
 use helio_core::ENTITY_GENERATIONS_KEY;
 use helio_scene_join::{
