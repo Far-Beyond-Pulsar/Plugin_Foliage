@@ -101,6 +101,62 @@ target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
 test = "plugins/vendor/foliage/tests/scene_rows.rs"
 status = "verified"
 
+[[schema]]
+type = "FoliageInteractorComponent"
+path = "helio_foliage_api::host_rows::FoliageInteractorComponent"
+buffers = ["foliage_interactors"]
+clears_on_remove = true
+releases_var_len = false
+registered = false
+writer = "the foliage plugin's standalone example (foliage_demo)"
+owner = "helio_foliage_api::host_rows"
+disposition = "standalone-host row: behind the crate's host-rows feature, for Helio's standalone hosts; the engine derives these rows from its own components, so it is never written in a level's World"
+target_contract = "Phase 4; plugin-migration.md (host rows for standalone hosts)"
+test = "none: no test names this row; same_layout! checks its layout against the contract row at compile time"
+status = "unverified"
+
+[[schema]]
+type = "FoliageLayerComponent"
+path = "helio_foliage_api::host_rows::FoliageLayerComponent"
+buffers = ["foliage_layers"]
+clears_on_remove = true
+releases_var_len = false
+registered = false
+writer = "the foliage plugin's standalone example (foliage_demo)"
+owner = "helio_foliage_api::host_rows"
+disposition = "standalone-host row: behind the crate's host-rows feature, for Helio's standalone hosts; the engine derives these rows from its own components, so it is never written in a level's World"
+target_contract = "Phase 4; plugin-migration.md (host rows for standalone hosts)"
+test = "none: no test names this row; same_layout! checks its layout against the contract row at compile time"
+status = "unverified"
+
+[[schema]]
+type = "FoliageTypeComponent"
+path = "helio_foliage_api::host_rows::FoliageTypeComponent"
+buffers = ["foliage_types"]
+clears_on_remove = true
+releases_var_len = false
+registered = false
+writer = "the foliage plugin's standalone example (foliage_demo)"
+owner = "helio_foliage_api::host_rows"
+disposition = "standalone-host row: behind the crate's host-rows feature, for Helio's standalone hosts; the engine derives these rows from its own components, so it is never written in a level's World"
+target_contract = "Phase 4; plugin-migration.md (host rows for standalone hosts)"
+test = "none: no test names this row; same_layout! checks its layout against the contract row at compile time"
+status = "unverified"
+
+[[schema]]
+type = "FoliageWindComponent"
+path = "helio_foliage_api::host_rows::FoliageWindComponent"
+buffers = ["foliage_wind"]
+clears_on_remove = true
+releases_var_len = false
+registered = false
+writer = "the foliage plugin's standalone example (foliage_demo)"
+owner = "helio_foliage_api::host_rows"
+disposition = "standalone-host row: behind the crate's host-rows feature, for Helio's standalone hosts; the engine derives these rows from its own components, so it is never written in a level's World"
+target_contract = "Phase 4; plugin-migration.md (host rows for standalone hosts)"
+test = "none: no test names this row; same_layout! checks its layout against the contract row at compile time"
+status = "unverified"
+
 # ── GPU buffer keys ─────────────────────────────────────────────
 
 [[buffer]]
