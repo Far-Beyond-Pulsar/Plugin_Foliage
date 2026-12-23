@@ -484,6 +484,7 @@ fn the_sun_tracer_s_casters_hold_every_pose() {
         content_signature: 1,
         type_atlas: scene.type_atlas.clone(),
         ready: scene.ready.clone(),
+        limits_eye: None,
     }));
     // The sun straight above, cells of 4 m from -64 m.
     let frame = TracedFrame {

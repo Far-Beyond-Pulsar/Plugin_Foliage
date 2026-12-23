@@ -318,7 +318,8 @@ mod tests {
         let layer = StoredFoliage::build(128.0, types, [placed]);
         let read = StoredFoliage::decode(&layer.encode()).unwrap();
         assert_eq!(read, layer);
-        (read.cells[0].form(), read.iter_placed().next().unwrap())
+        let placed = read.iter_placed().next().unwrap();
+        (read.cells[0].form(), placed)
     }
 
     /// The farthest any corner of a one metre cube is from where it belongs.
