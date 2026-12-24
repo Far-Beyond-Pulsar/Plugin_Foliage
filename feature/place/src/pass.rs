@@ -293,6 +293,8 @@ pub struct FoliagePlacePass {
     warned_type_overflow: bool,
     /// Whether any type row has a density; see [`crate::foliage_type_liveness`].
     type_liveness: helio_core::SceneBufferLiveness,
+    /// The layers' contents, for [`Self::prepare`]'s residency key.
+    layer_contents: helio_core::SceneBufferLiveness,
     /// The same question of the authored source column, which only foliage writes: what says
     /// the large buffers are needed ([`foliage_present`]).
     source_liveness: helio_core::SceneBufferLiveness,
@@ -963,7 +965,8 @@ impl FoliagePlacePass {
             cluster_dispatch_height: 1,
             tile_dispatch_groups: slots_per_set.div_ceil(WORKGROUP_SIZE).max(1),
             warned_type_overflow: false,
-            type_liveness: crate::foliage_type_liveness(),
+            type_liveness: crate::foliage_type_liveness().keyed(),
+            layer_contents: helio_core::SceneBufferLiveness::default().keyed(),
             source_liveness: crate::foliage_type_liveness(),
             commands_recorded: 0,
             counters_readback: device.create_buffer(&wgpu::BufferDescriptor {
@@ -1599,18 +1602,16 @@ impl RenderPass for FoliagePlacePass {
 
         // Residency is keyed on (tile_coord, generation): a tile is re-placed whenever the
         // type or layer table's contents, or its set's chart, change. The records' seed
-        // follows the type table alone.
-        let mix = |handle: &helio_core::BufferHandle| {
-            handle.epoch
-                ^ handle
-                    .content_generation
-                    .wrapping_mul(0x9e37_79b9_7f4a_7c15)
-        };
-        let seed_generation = mix(type_handle) as u32;
+        // follows the type table alone. By their contents, not by how often they were
+        // written: the layers are placed again whenever any object moves, which in a game
+        // is every frame, and tiles asked for again every frame are never placed.
         let layers = ctx
             .scene_buffers
             .get(helio_foliage_api::FOLIAGE_LAYERS.key());
-        let tables = mix(type_handle) ^ layers.map_or(0, |h| mix(h).rotate_left(29));
+        self.layer_contents.update(ctx.device, ctx.queue, layers);
+        let seed_generation = self.type_liveness.revision(type_handle) as u32;
+        let tables = u64::from(seed_generation)
+            ^ layers.map_or(u64::MAX, |h| self.layer_contents.revision(h).rotate_left(29));
 
         // Last frame's tiles are placed from their answers where they came: the ground
         // answered the batch (the built-in plane always does), the origin the queries were
