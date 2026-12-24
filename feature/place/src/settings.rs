@@ -120,6 +120,9 @@ pub struct FoliageSettings {
     /// drawn a frame late. Off: every placement in view is written and the virtual-geometry run's own
     /// two-pass depth test decides (last frame's depth, then this frame's), so none is late.
     pub clade_placement_depth_cull: bool,
+    /// Plants of virtual-geometry layers past the switch size whose impostor atlas is not resident draw as
+    /// their Clade, within `clade_max_clusters`, until it is. Off: nothing is drawn of them meanwhile.
+    pub fill_missing_stand_ins: bool,
     /// Stored plants inside the impostor switch draw as real geometry from their records (the
     /// classic G-buffer drawer), dissolving into their impostors over the switch's band. Off: they
     /// draw as impostors at every distance.
@@ -177,6 +180,7 @@ impl Default for FoliageSettings {
             far_point_size: 2.7,
             clade_max_clusters: 0,
             clade_placement_depth_cull: false,
+            fill_missing_stand_ins: true,
             near_geometry: true,
             near_max_plants: 8192,
             near_hashed_alpha: true,
@@ -421,6 +425,13 @@ pub static FOLIAGE: Group = Group {
             "The most pieces the trees drawn leaf by leaf may take in a frame, nearest trees first; trees past it are drawn as stand-ins. Lower is faster and brings the stand-ins closer. 0: as many as the renderer has room for",
         ))),
         advanced(live(toggle(
+            "fill_missing_stand_ins",
+            "Show Plants While Stand-Ins Load",
+            NEAR,
+            true,
+            "Draw a far tree leaf by leaf while its stand-in is still being made or loaded, within Most Leaf-by-Leaf Detail. Costs time in the first seconds of a level; off: such trees are missing until their stand-in is there",
+        ))),
+        advanced(live(toggle(
             "clade_placement_depth_cull",
             "Skip Twigs Hidden Last Frame",
             NEAR,
@@ -636,6 +647,7 @@ impl FoliageSettings {
             far_point_size: settings.number("far_point_size") as f32,
             clade_max_clusters: settings.number("clade_max_clusters").clamp(0.0, 1_048_576.0) as u32,
             clade_placement_depth_cull: settings.bool("clade_placement_depth_cull"),
+            fill_missing_stand_ins: settings.bool("fill_missing_stand_ins"),
             near_geometry: settings.bool("near_geometry"),
             near_max_plants: settings.number("near_max_plants").clamp(64.0, 65_536.0) as u32,
             near_hashed_alpha: settings.text("near_leaf_alpha") == "hashed",

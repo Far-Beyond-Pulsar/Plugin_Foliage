@@ -14,8 +14,7 @@ use helio_pass_foliage_place::{
 };
 mod common;
 use common::{read, software_device, upload};
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::OnceLock;
 
 const ATLAS_A: [u32; 4] = [1, 2, 3, 4];
 const ATLAS_B: [u32; 4] = [9, 9, 9, 9];
@@ -105,21 +104,15 @@ fn run_full(
             StoredType { mesh: "a.mesh".into(), materials: String::new(), radius: 2.0, height: 6.0 },
             StoredType { mesh: "b.mesh".into(), materials: String::new(), radius: 1.0, height: 3.0 },
         ],
-        places.iter().map(|&(kind, at)| PlacedInstance {
-            kind,
-            position: [at, 0.0, at],
-            yaw_degrees: 0.0,
-            tilt_degrees: [0.0; 2],
-            scale: 1.0,
-            variant: 0,
-        }),
+        places.iter().map(|&(kind, at)| PlacedInstance::upright(kind, [at, 0.0, at], 0.0, 1.0)),
     );
     assert_eq!(layer.cells.len(), 1, "one cell");
     // The build sorts a cell's plants by type: the list names them in that order.
     let counters = [plants.len() as u32, 0, 1, 1, plants.len() as u32, 1, plants.len() as u32, 0];
     let types = [
-        StoredTypeGpu { radius: 2.0, height: 6.0, asset_slot: u32::MAX, flags: 0 },
-        StoredTypeGpu { radius: 1.0, height: 3.0, asset_slot: u32::MAX, flags: 0 },
+        // Takes no decals.
+        StoredTypeGpu { radius: 2.0, height: 6.0, draw_ends: 0, flags: helio_mesh_api::INSTANCE_FLAG_NO_DECALS },
+        StoredTypeGpu { radius: 1.0, height: 3.0, draw_ends: 0, flags: 0 },
     ];
     let key = |words: [u32; 4]| words.iter().rev().fold(0u128, |all, &word| all << 32 | u128::from(word));
     let mut ready = vec![ImpostorReadyRow::new(key(ATLAS_A), slot_of_a), ImpostorReadyRow::new(key([5, 5, 5, 5]), 7)];
@@ -138,7 +131,7 @@ fn run_full(
     let buffers = StoredExpandBuffers::new(device, capacity);
     queue.write_buffer(&buffers.uniforms, 0, bytemuck::bytes_of(&helio_pass_foliage_place::StoredExpandUniforms { thin_pixels, far_split, ..buffers.uniforms_of(VISIBLE_CAPACITY, thin) }));
     let expand = expand_of(device);
-    let (layout, stages) = &*expand;
+    let (layout, stages) = expand;
     let group = buffers.bind_group(
         device,
         layout,
@@ -155,7 +148,7 @@ fn run_full(
         },
     );
     let mut encoder = device.create_command_encoder(&Default::default());
-    record_expand(&mut helio_core::CommandRecorder::from_encoder(&mut encoder), &stages, &group, &buffers);
+    record_expand(&mut helio_core::CommandRecorder::from_encoder(&mut encoder), stages, &group, &buffers);
     queue.submit([encoder.finish()]);
 
     let words = |bytes: Vec<u8>| bytemuck::pod_collect_to_vec::<u8, u32>(&bytes);
@@ -172,24 +165,13 @@ fn run_full(
     }
 }
 
-/// The expansion's layout and stages for `device`, compiled once: a software adapter takes on the
-/// order of a minute to compile them, and a test that runs the list several times would time out.
-fn expand_of(device: &wgpu::Device) -> Rc<(wgpu::BindGroupLayout, StoredExpandStages)> {
-    type Made = Option<(wgpu::Device, Rc<(wgpu::BindGroupLayout, StoredExpandStages)>)>;
-    thread_local! {
-        static MADE: RefCell<Made> = const { RefCell::new(None) };
-    }
-    MADE.with_borrow_mut(|made| {
-        if let Some((of, stages)) = made {
-            if of == device {
-                return stages.clone();
-            }
-        }
+/// The expansion's layout and stages, compiled once.
+fn expand_of(device: &wgpu::Device) -> &'static (wgpu::BindGroupLayout, StoredExpandStages) {
+    static STAGES: OnceLock<(wgpu::BindGroupLayout, StoredExpandStages)> = OnceLock::new();
+    STAGES.get_or_init(|| {
         let layout = expand_layout(device);
         let stages = expand_pipelines(device, &layout);
-        let stages = Rc::new((layout, stages));
-        *made = Some((device.clone(), stages.clone()));
-        stages
+        (layout, stages)
     })
 }
 
@@ -229,7 +211,8 @@ fn far_plants_with_a_resident_atlas_become_instances_of_their_slot() {
         assert_eq!(out.visible[row], row as u32);
         // Listed far only: nothing else draws the plant, so the switch's dissolve band takes no pixel of it.
         let alone = helio_mesh_api::INSTANCE_FLAG_IMPOSTOR_ALONE;
-        assert_eq!(instance.flags, 65536 | 128 | 2 | alone, "impostor, ready, receives shadows, space 0");
+        let of_the_type = helio_mesh_api::INSTANCE_FLAG_NO_DECALS;
+        assert_eq!(instance.flags, 65536 | 128 | 2 | alone | of_the_type, "impostor, ready, receives shadows, space 0");
         assert_eq!(instance.object_row, row as u32);
         // The base at the plant's place; the bounds the cull's sphere: reach 3 m (half the
         // height), centred half the height up.

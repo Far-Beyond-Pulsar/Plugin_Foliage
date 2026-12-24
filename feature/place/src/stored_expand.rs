@@ -16,11 +16,12 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bytemuck::{Pod, Zeroable};
+use crate::stored_hold::ListHold;
 use crate::stored_pass::{origin_of, pools_signature, StoredListRevision};
 use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
 use helio_foliage_api::{
     STORED_CELLS_HANDLES, STORED_COUNTERS, STORED_IMPOSTOR_ARGS, STORED_INSTANCES_BUFFER, STORED_INSTANCES_HANDLES,
-    STORED_CELLS_BUFFER, STORED_LAYER_FLAGS, STORED_LAYER_FLAG_HANDLES, STORED_LAYER_ROWS, STORED_TYPES_BUFFER, STORED_TYPES_HANDLES, STORED_TYPE_ATLAS, STORED_VISIBLE,
+    STORED_CELLS_BUFFER, STORED_LAYER_FLAGS, STORED_LAYER_FLAG_HANDLES, STORED_LAYER_ROWS, STORED_LIMITED_ROWS, STORED_TYPES_BUFFER, STORED_TYPES_HANDLES, STORED_TYPE_ATLAS, STORED_VISIBLE,
     depth_bin_of_distance, DEPTH_BINS,
 };
 use helio_mesh_api::{
@@ -77,9 +78,10 @@ pub fn next_rows(current: u32, wanted: u32, limit: u32, quiet: u32, shrink_after
 }
 
 /// The snippets `stored_expand.wgsl` is compiled with.
-pub const STORED_EXPAND_SNIPPETS: [helio_core::shader::ShaderSnippet; 6] = [
+pub const STORED_EXPAND_SNIPPETS: [helio_core::shader::ShaderSnippet; 7] = [
     helio_foliage_api::WIND_SNIPPET,
     helio_foliage_api::STORED_SWAY_SNIPPET,
+    helio_mesh_api::MESH_INSTANCE_RECORD_SNIPPET,
     helio_foliage_api::STORED_SNIPPET,
     helio_foliage_api::STORED_VISIBLE_SNIPPET,
     helio_mesh_api::DRAW_ROWS_SNIPPET,
@@ -516,7 +518,12 @@ pub struct StoredExpandInputs<'a> {
 pub struct StoredExpandPass {
     stages: StoredExpandStages,
     bgl: wgpu::BindGroupLayout,
+    /// The rows, one until the level has a stored layer ([`Self::follow_layers`]).
     buffers: StoredExpandBuffers,
+    hold: ListHold,
+    held: bool,
+    /// The rows it starts with.
+    first_rows: u32,
     source: Arc<StoredImpostorSource>,
     bind_group: Option<(Vec<wgpu::Buffer>, wgpu::BindGroup)>,
     visible_capacity: u32,
@@ -551,6 +558,9 @@ pub struct StoredExpandPass {
     shadow: Arc<crate::stored_shadow::StoredShadowSource>,
     /// The sun tracer's casters (`helio_mesh_api::TracedCasterSource`), fed the same pools each frame.
     traced: Arc<crate::stored_traced::StoredTracedSource>,
+    /// The point the shadow casters measure draw distances from, while a plant has one
+    /// (`crate::stored_shadow::LIMITS_EYE_STEP`).
+    limits_eye: Option<glam::DVec3>,
     /// The shadow casters' stats: plants the busiest face listed, rows held.
     shadow_stats: Option<(helio_core::FrameStats, [helio_core::stats::StatSlot; 4])>,
 }
@@ -640,7 +650,10 @@ impl StoredExpandPass {
         let bgl = expand_layout(device);
         Self {
             stages: expand_pipelines(device, &bgl),
-            buffers: StoredExpandBuffers::new(device, instance_capacity),
+            buffers: StoredExpandBuffers::new(device, 1),
+            hold: ListHold::default(),
+            held: false,
+            first_rows: instance_capacity,
             bgl,
             source: Arc::default(),
             bind_group: None,
@@ -662,8 +675,26 @@ impl StoredExpandPass {
             shrink_after: SHRINK_AFTER_FRAMES,
             shadow: crate::stored_shadow::StoredShadowSource::new(DEFAULT_INSTANCE_CAPACITY),
             traced: crate::stored_traced::StoredTracedSource::new(1 << 20),
+            limits_eye: None,
             shadow_stats: None,
         }
+    }
+
+    /// Holds rows while the level has a stored layer to draw (`layers`), and one otherwise.
+    fn follow_layers(&mut self, device: &wgpu::Device, layers: bool) {
+        let held = self.hold.follow(layers);
+        if held != self.held {
+            self.held = held;
+            self.set_rows(device, if held { self.first_rows } else { 1 });
+        }
+    }
+
+    fn set_rows(&mut self, device: &wgpu::Device, rows: u32) {
+        for buffer in [&self.buffers.instances, &self.buffers.visible] {
+            helio_core::gpu_cache::release_replaced_buffer(buffer);
+        }
+        self.buffers.grow(device, rows);
+        self.bind_group = None;
     }
 
     /// Reads from `live` the width under which the cull thinned the plants
@@ -732,7 +763,7 @@ impl StoredExpandPass {
             last: [0; STAT_NAMES.len()],
             wanted_rows: 0,
             quiet_frames: 0,
-            rows: self.buffers.instance_capacity,
+            rows: 0,
         });
         self.shadow_stats = Some((
             stats.clone(),
@@ -782,6 +813,8 @@ impl RenderPass for StoredExpandPass {
             STORED_INSTANCES_HANDLES,
             STORED_CELLS_HANDLES,
             STORED_LAYER_ROWS.name(),
+            // Whether the casters depend on where the eye is.
+            STORED_LIMITED_ROWS.name(),
             // Whether a layer's near plants are Clades, which do not lean.
             STORED_LAYER_FLAGS,
             STORED_LAYER_FLAG_HANDLES,
@@ -813,9 +846,13 @@ impl RenderPass for StoredExpandPass {
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
         // Nothing is offered until this frame's lists are written.
         self.source.set(None);
+        self.follow_layers(ctx.device, crate::stored_pass::lists_layers(ctx.scene_buffers));
+        let mut wanted = None;
         if let Some(stats) = self.stats.as_mut() {
-            stats.rows = self.buffers.instance_capacity;
+            stats.rows = if self.held { self.buffers.instance_capacity } else { 0 };
             stats.follow();
+        }
+        if let Some(stats) = self.stats.as_mut().filter(|_| self.held) {
             // Rows grow to what the frame needed, a frame or two late: no plant is lost to a
             // fixed count below the memory budget.
             let (rows, quiet) =
@@ -829,9 +866,11 @@ impl RenderPass for StoredExpandPass {
                     stats.wanted_rows,
                     self.row_limit
                 );
-                self.buffers.grow(ctx.device, rows);
-                self.bind_group = None;
+                wanted = Some(rows);
             }
+        }
+        if let Some(rows) = wanted {
+            self.set_rows(ctx.device, rows);
         }
         // Without the type table of a layer, the types' atlas keys or the resident atlases there
         // is nothing to look an atlas up with.
@@ -848,8 +887,14 @@ impl RenderPass for StoredExpandPass {
             // No layer to draw: the cull lists nothing, so its last list is not read again.
             && crate::stored_pass::lists_layers(ctx.scene_buffers);
         // The sun shadows' casters read the same pools: they are listed when the shadow drawer asks.
+        self.limits_eye = ctx.scene_buffers.get(key(STORED_LIMITED_ROWS.name())).map(|_| {
+            let [x, y, z, _] = ctx.camera_data.position_near;
+            let eye = ctx.world_origin + glam::DVec3::new(x.into(), y.into(), z.into());
+            crate::clade_budget::held_within(self.limits_eye, eye, crate::stored_shadow::LIMITS_EYE_STEP)
+        });
         let pools = if self.active {
             crate::stored_shadow::StoredShadowPools::of(ctx.scene_buffers)
+                .map(|pools| crate::stored_shadow::StoredShadowPools { limits_eye: self.limits_eye, ..pools })
         } else {
             None
         };
@@ -976,6 +1021,25 @@ impl RenderPass for StoredExpandPass {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_rows_are_held_only_with_a_stored_layer() {
+        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let mut pass = StoredExpandPass::new(&device, 4096);
+        pass.follow_layers(&device, false);
+        assert_eq!(pass.buffers.instance_capacity, 1);
+        pass.follow_layers(&device, true);
+        assert_eq!(pass.buffers.instance_capacity, 4096);
+        // What a view of many plants grew to goes with them, and it starts again as it did.
+        pass.set_rows(&device, 8192);
+        for _ in 0..crate::stored_hold::RELEASE_AFTER_FRAMES {
+            assert_eq!(pass.buffers.instance_capacity, 8192);
+            pass.follow_layers(&device, false);
+        }
+        assert_eq!(pass.buffers.instance_capacity, 1);
+        pass.follow_layers(&device, true);
+        assert_eq!(pass.buffers.instance_capacity, 4096);
+    }
 
     #[test]
     fn a_list_is_dispatched_a_lane_a_plant_within_the_dimension_limit() {

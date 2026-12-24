@@ -3,7 +3,7 @@
 
 use engine_backend::scene::helio_bridge::SceneRowsRegistration;
 use engine_backend::subsystems::render::helio_renderer::{
-    PickRegistration, RenderHostPartRegistration,
+    PickRegistration, RayTest, RenderHostPartRegistration,
 };
 use engine_backend::subsystems::render::{AnimatedContentRegistration, RenderFeatureRegistration};
 use foliage_component::{FoliageComponent, WindComponent};
@@ -27,7 +27,9 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         name: "foliage.stored",
         shape: foliage_component::stored_pick_shape,
-        hit: Some(foliage_component::stored_hit),
+        hit: Some(|world, object, origin, direction| {
+            foliage_component::stored_hit(world, object, origin, direction).map(RayTest::Done)
+        }),
         triangles: None,
         sub_objects: Some(&foliage_component::STORED_SUB_OBJECTS),
     });

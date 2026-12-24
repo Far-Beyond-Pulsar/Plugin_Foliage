@@ -1,19 +1,22 @@
 // What the stored foliage cull lists (`helio_foliage_api::StoredVisible`,
 // `StoredCounters`, `StoredTypeGpu`) and the atlas key of each type
 // (`StoredTypeAtlas`), for the cull that writes them and the drawers that read
-// them.
+// them. The reader binds `types: array<StoredType>` and `type_handles: array<vec2<u32>>`.
 
 // `helio_foliage_api::StoredTypeGpu` (16 bytes): one type of plant.
 struct StoredType {
     radius: f32,
     height: f32,
-    asset_slot: u32,
+    // Where its plants stop being drawn (`helio_foliage_api::pack_draw_ends`): the first at the low half's
+    // metres, all by the high half's; 0: at no distance.
+    draw_ends: u32,
+    // `helio_mesh_api::INSTANCE_FLAG_*` bits every row drawn for a plant of the type carries.
     flags: u32,
 }
 
 // `helio_foliage_api::StoredVisible` (16 bytes): a plant that survived the cull.
 struct StoredVisible {
-    // The plant's index in the instances pool.
+    // The plant's first slot in the instances pool.
     instance: u32,
     // Its cell's index in the cells pool.
     cell: u32,
@@ -74,6 +77,20 @@ fn stored_rank(instance: u32) -> u32 {
     return ((h >> 22u) ^ h) & 0xffffu;
 }
 
+// No draw distance.
+const STORED_NO_END: f32 = 1e30;
+
+// The distance plant `instance` of a type is drawn to: its own place in the type's fade, by a rank that has
+// nothing to do with the one it is thinned by, so a kind thins out plant by plant and every reader leaves
+// out the same ones (`helio_foliage_api::plant_draw_end`).
+fn stored_draw_end(info: StoredType, instance: u32) -> f32 {
+    if info.draw_ends == 0u {
+        return STORED_NO_END;
+    }
+    let share = (f32(stored_rank(instance * 31337u + 5u)) + 0.5) / 65536.0;
+    return mix(f32(info.draw_ends & 0xffffu), f32(info.draw_ends >> 16u), share);
+}
+
 fn stored_depth_bin(v: StoredVisible) -> u32 {
     return (v.kind_class >> STORED_DEPTH_BIN_SHIFT) & (STORED_DEPTH_BINS - 1u);
 }
@@ -93,10 +110,53 @@ fn stored_type_spread(info: StoredType) -> f32 {
     return max(info.radius / info.height, 0.5);
 }
 
+// A layer with more types than this is not bounded by a box (its cells are culled by their sphere alone,
+// and never by depth): the spread of its widest type is not searched for.
+const STORED_SPREAD_TYPES: u32 = 256u;
+
+// The widest spread of a layer's types.
+fn stored_layer_spread(layer: u32) -> f32 {
+    let handle = type_handles[layer];
+    if handle.y > STORED_SPREAD_TYPES {
+        // Too many types to search: unbounded, as a type with no height is.
+        return 1e30;
+    }
+    var spread = 0.5;
+    for (var t = 0u; t < handle.y; t++) {
+        spread = max(spread, stored_type_spread(types[handle.x + t]));
+    }
+    return spread;
+}
+
+// The distance past which no plant of a layer is drawn: its types' farthest end, `STORED_NO_END` as soon as
+// one has none (so a layer without draw distances reads one type).
+fn stored_layer_end(layer: u32) -> f32 {
+    let handle = type_handles[layer];
+    if handle.y > STORED_SPREAD_TYPES {
+        return STORED_NO_END;
+    }
+    var end = 0u;
+    for (var t = 0u; t < handle.y; t++) {
+        let ends = types[handle.x + t].draw_ends;
+        if ends == 0u {
+            return STORED_NO_END;
+        }
+        end = max(end, ends >> 16u);
+    }
+    return f32(end);
+}
+
 // How far a cell's plants can reach past the box of their bases, for the widest type spread `spread`: the rise
 // with a little for the records' quantised scale and position.
 fn stored_cell_margin(spread: f32, rise: f32) -> f32 {
     return spread * max(rise * 1.001 + 0.05, 0.0);
+}
+
+// How much farther than `stored_cell_margin` the plants of a cell of `form` (`stored_form`) reach, for
+// not standing upright: a sphere's centre is half the plant's height from its base, along an axis that
+// leans by at most 42 degrees (both tilts at `STORED_MAX_TILT`) or points anywhere.
+fn stored_cell_lean(form: u32, rise: f32) -> f32 {
+    return select(select(0.0, 0.35, form == 1u), 0.5, form == 2u) * max(rise * 1.001 + 0.05, 0.0);
 }
 
 // Whether a box (centre and half size) is wholly outside a plane whose normal points into the frustum

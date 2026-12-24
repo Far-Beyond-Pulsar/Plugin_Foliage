@@ -12,8 +12,7 @@ mod common;
 
 use common::{read, software_device, upload};
 use glam::Vec3;
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::OnceLock;
 use helio_core::GpuCameraUniforms;
 use helio_foliage_api::{
     PlacedInstance, StoredCounters, StoredFoliage, StoredType, StoredTypeAtlas, StoredTypeGeometry, StoredTypeGpu,
@@ -51,25 +50,15 @@ struct Pipelines {
     expand_stages: StoredExpandStages,
 }
 
-/// [`Pipelines`] for `device`, compiled once: a software adapter takes on the order of a minute to
-/// compile them, and a test that runs the scene several times would time out.
-fn pipelines_of(device: &wgpu::Device) -> Rc<Pipelines> {
-    thread_local! {
-        static MADE: RefCell<Option<(wgpu::Device, Rc<Pipelines>)>> = const { RefCell::new(None) };
-    }
-    MADE.with_borrow_mut(|made| {
-        if let Some((of, pipelines)) = made {
-            if of == device {
-                return pipelines.clone();
-            }
-        }
+/// [`Pipelines`], compiled once.
+fn pipelines_of(device: &wgpu::Device) -> &'static Pipelines {
+    static PIPELINES: OnceLock<Pipelines> = OnceLock::new();
+    PIPELINES.get_or_init(|| {
         let cull_bgl = cull_layout(device);
         let cull_stages = cull_pipelines(device, &cull_bgl);
         let expand_bgl = expand_layout(device);
         let expand_stages = expand_pipelines(device, &expand_bgl);
-        let pipelines = Rc::new(Pipelines { cull_bgl, cull_stages, expand_bgl, expand_stages });
-        *made = Some((device.clone(), pipelines.clone()));
-        pipelines
+        Pipelines { cull_bgl, cull_stages, expand_bgl, expand_stages }
     })
 }
 
@@ -97,13 +86,8 @@ fn run_scene(
     let rows = plants.as_ref().map_or(64, |p| p.len().max(64) as u32);
     // Plants of three types, a camera at the origin looking down -Z at 2 m height: five in view
     // (two trees, a rock, a type with no key... and a tree) and one tree behind the camera.
-    let place = |kind: u16, x: f64, z: f64| PlacedInstance {
-        kind,
-        position: [x + origin.x, origin.y, z + origin.z],
-        yaw_degrees: 0.0,
-        tilt_degrees: [0.0; 2],
-        scale: 1.0,
-        variant: 0,
+    let place = |kind: u16, x: f64, z: f64| {
+        PlacedInstance::upright(kind, [x + origin.x, origin.y, z + origin.z], 0.0, 1.0)
     };
     let layer = StoredFoliage::build(
         128.0,
@@ -124,7 +108,7 @@ fn run_scene(
     let camera = GpuCameraUniforms::new(view, proj, eye, 0.1, 1000.0, 1, [0.0; 2], proj * view);
     let cameras = upload(device, "cameras", &[camera, camera]);
 
-    let types = [StoredTypeGpu { radius: 2.0, height: 6.0, asset_slot: u32::MAX, flags: 0 }; 3];
+    let types = [StoredTypeGpu { radius: 2.0, height: 6.0, draw_ends: 0, flags: 0 }; 3];
     let layer_flags = upload(device, "layer flags", &[0u32]);
     // The layer is the entity at row 100: past `MAX_LAYERS`, as a level with many entities has it.
     let handles = |handle: [u32; 2]| {
@@ -169,6 +153,8 @@ fn run_scene(
             origin: helio_pass_foliage_place::origin_of(origin),
             points: [0.0, 0.0, thin_pixels, 0.0],
             clade_eye: [0.0; 4],
+            stand_in_slots: 0,
+            _pad: [0; 3],
             view_height: 1080.0,
             switch_pixels: switch.pixels,
             dissolve_band: switch.dissolve_band,
@@ -176,7 +162,15 @@ fn run_scene(
         }),
     );
     let made = pipelines_of(device);
-    let Pipelines { cull_bgl, cull_stages: stages, expand_bgl: layout, expand_stages } = &*made;
+    let Pipelines { cull_bgl, cull_stages: stages, expand_bgl: layout, expand_stages } = made;
+    let type_atlas: Vec<StoredTypeAtlas> = atlas_keys.iter().map(|key| StoredTypeAtlas::of(*key)).collect();
+    let type_atlas = upload(device, "type atlas", &type_atlas);
+    // The meshes' `impostor_ready`: sorted by key, padded; the rock's atlas is not in it.
+    let ready = upload(
+        device,
+        "ready",
+        &[ImpostorReadyRow::new(TREE_KEY, TREE_SLOT), ImpostorReadyRow::new(1 << 100, 9), ImpostorReadyRow::PADDING],
+    );
     let cull_group = cull.bind_group(
         device,
         cull_bgl,
@@ -196,6 +190,8 @@ fn run_scene(
             &owned,
             &layer_rows,
             &composed,
+            &type_atlas,
+            &ready,
         ],
     );
     let mut encoder = device.create_command_encoder(&Default::default());
@@ -203,14 +199,6 @@ fn run_scene(
     queue.submit([encoder.finish()]);
 
     // The expansion over the cull's own list and counters.
-    let type_atlas: Vec<StoredTypeAtlas> = atlas_keys.iter().map(|key| StoredTypeAtlas::of(*key)).collect();
-    let type_atlas = upload(device, "type atlas", &type_atlas);
-    // The meshes' `impostor_ready`: sorted by key, padded; the rock's atlas is not in it.
-    let ready = upload(
-        device,
-        "ready",
-        &[ImpostorReadyRow::new(TREE_KEY, TREE_SLOT), ImpostorReadyRow::new(1 << 100, 9), ImpostorReadyRow::PADDING],
-    );
     let expand = StoredExpandBuffers::new(device, rows);
     queue.write_buffer(&expand.uniforms, 0, bytemuck::bytes_of(&helio_pass_foliage_place::StoredExpandUniforms { thin_pixels, ..expand.uniforms_in(VISIBLE_CAPACITY, false, helio_pass_foliage_place::origin_of(origin)) }));
     let group = expand.bind_group(

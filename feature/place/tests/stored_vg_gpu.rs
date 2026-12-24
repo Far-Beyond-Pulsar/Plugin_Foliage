@@ -4,6 +4,9 @@
 //! placements; which placements are written; the run's count and the trim of the rows past it.
 //! Skipped (it says so) where the machine has no software adapter: it never takes the machine's GPU.
 
+mod common;
+
+use common::{read, software_device, upload};
 use helio_foliage_api::{
     PlacedInstance, StoredFoliage, StoredType, StoredTypeGeometry, StoredTypeGpu, StoredVisible, CLASS_FAR, CLASS_NEAR,
     LAYER_VIRTUAL_GEOMETRY, STORED_NEAR_LIST_COUNT_WORD, STORED_NEAR_LIST_HEADER_WORDS, VISIBLE_CAPACITY,
@@ -16,6 +19,7 @@ use helio_pass_foliage_place::{
     record_vg, vg_layout, vg_pipelines, StoredVgBuffers, StoredVgInputs, StoredVgStages, MIN_INSTANCES, MIN_JOBS, MIN_OBJECTS, VG_W_INSTANCES, VG_W_LISTED, VG_W_OBJECTS,
     VG_W_OVERFLOW, WORK_WORDS,
 };
+use std::sync::OnceLock;
 use wgpu::util::DeviceExt;
 
 /// The tint seed an object row carries (`object_row_tinted`), 0: none.
@@ -26,47 +30,6 @@ fn seed_of(row: &helio_mesh_api::StaticObjectRow) -> u32 {
 /// The plant at x = 20: the one in the dissolve band, and the one with no seed.
 fn in_band_at(row: &helio_mesh_api::StaticObjectRow) -> bool {
     (row.transform[3][0] - 20.0).abs() < 1.0
-}
-
-/// A software adapter's device, or `None`.
-fn software_device() -> Option<(wgpu::Device, wgpu::Queue)> {
-    let instance = wgpu::Instance::default();
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::LowPower,
-        force_fallback_adapter: true,
-        compatible_surface: None,
-        ..Default::default()
-    }))
-    .ok()?;
-    pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_limits: adapter.limits(),
-        ..Default::default()
-    }))
-    .ok()
-}
-
-fn upload<T: bytemuck::Pod>(device: &wgpu::Device, label: &str, rows: &[T]) -> wgpu::Buffer {
-    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some(label),
-        contents: bytemuck::cast_slice(rows),
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-    })
-}
-
-fn read(device: &wgpu::Device, queue: &wgpu::Queue, buffer: &wgpu::Buffer, bytes: u64) -> Vec<u8> {
-    let staging = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("readback"),
-        size: bytes,
-        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let mut encoder = device.create_command_encoder(&Default::default());
-    encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, bytes);
-    queue.submit([encoder.finish()]);
-    staging.slice(..).map_async(wgpu::MapMode::Read, |result| result.expect("maps"));
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("polls");
-    let data = staging.slice(..).get_mapped_range().expect("range").to_vec();
-    data
 }
 
 struct Outcome {
@@ -230,7 +193,7 @@ struct Rig<'a> {
     device: &'a wgpu::Device,
     queue: &'a wgpu::Queue,
     buffers: StoredVgBuffers,
-    stages: StoredVgStages,
+    stages: &'static StoredVgStages,
     group: wgpu::BindGroup,
     counters: wgpu::Buffer,
 }
@@ -245,13 +208,9 @@ impl<'a> Rig<'a> {
                 StoredType { mesh: "b.mesh".into(), materials: String::new(), radius: 1.0, height: 3.0 },
             ],
             [(0u16, 10.0), (0, 20.0), (0, 30.0), (1, 40.0)].map(|(kind, at)| PlacedInstance {
-                kind,
-                position: [at + shift[0], shift[1], at + shift[2]],
-                yaw_degrees: 0.0,
-                tilt_degrees: [0.0; 2],
-                scale: 1.0,
                 // A tint seed of its own, but for the plant at 20.
                 variant: if at == 20.0 { 0 } else { at as u16 },
+                ..PlacedInstance::upright(kind, [at + shift[0], shift[1], at + shift[2]], 0.0, 1.0)
             }),
         );
         let class = |far: bool, near: bool| (u32::from(far) * CLASS_FAR | u32::from(near) * CLASS_NEAR) << 16;
@@ -263,8 +222,9 @@ impl<'a> Rig<'a> {
         ];
         let counters = [listed.len() as u32, 0, 1, 1, 4, 3, 2, 0];
         let types = [
-            StoredTypeGpu { radius: 2.0, height: 6.0, asset_slot: u32::MAX, flags: 0 },
-            StoredTypeGpu { radius: 1.0, height: 3.0, asset_slot: u32::MAX, flags: 0 },
+            // Takes no decals.
+            StoredTypeGpu { radius: 2.0, height: 6.0, draw_ends: 0, flags: helio_mesh_api::INSTANCE_FLAG_NO_DECALS },
+            StoredTypeGpu { radius: 1.0, height: 3.0, draw_ends: 0, flags: 0 },
         ];
         let key = |mesh: &str| owned_geometry_key(mesh, "");
         let type_geometry = [StoredTypeGeometry::new(key("a.mesh")), StoredTypeGeometry::new(key("b.mesh"))];
@@ -344,11 +304,15 @@ impl<'a> Rig<'a> {
         uniforms.limits[0] = setup.view_height as f32;
         uniforms.sway = setup.wind.map_or([0.0; 4], |(_, sway)| sway);
         queue.write_buffer(&buffers.uniforms, 0, bytemuck::bytes_of(&uniforms));
-        let layout = vg_layout(device);
-        let stages = vg_pipelines(device, &layout);
+        static STAGES: OnceLock<(wgpu::BindGroupLayout, StoredVgStages)> = OnceLock::new();
+        let (layout, stages) = STAGES.get_or_init(|| {
+            let layout = vg_layout(device);
+            let stages = vg_pipelines(device, &layout);
+            (layout, stages)
+        });
         let group = buffers.bind_group(
             device,
-            &layout,
+            layout,
             &StoredVgInputs {
                 visible: &visible,
                 counters: &counters,
@@ -378,7 +342,7 @@ impl<'a> Rig<'a> {
         let (device, queue) = (self.device, self.queue);
         queue.write_buffer(&self.counters, 0, bytemuck::bytes_of(&listed));
         let mut encoder = device.create_command_encoder(&Default::default());
-        record_vg(&mut helio_core::CommandRecorder::from_encoder(&mut encoder), &self.stages, &self.group, &self.buffers);
+        record_vg(&mut helio_core::CommandRecorder::from_encoder(&mut encoder), self.stages, &self.group, &self.buffers);
         queue.submit([encoder.finish()]);
         Outcome {
             work: bytemuck::pod_collect_to_vec(&read(device, queue, &self.buffers.work, 4 * u64::from(WORK_WORDS))),
@@ -448,6 +412,7 @@ fn near_plants_with_a_resident_asset_become_instances_with_a_row_a_section() {
         assert_eq!(a.transform, a.prev_transform);
         assert_eq!(a.transform, b.transform);
         assert_eq!(sky_of(a), [0.0; 4], "an ordinary type is open");
+        assert!([a, b].iter().all(|row| row.flags & helio_mesh_api::INSTANCE_FLAG_NO_DECALS != 0), "as its type says");
         assert_eq!([seed_of(a), seed_of(b)], [if in_band_at(a) { 0 } else { a.transform[3][0].round() as u32 }; 2]);
         for column in 0..3 {
             assert!((a.normal_mat[column][column] - 1.0).abs() < 1e-3);
@@ -575,6 +540,7 @@ fn a_composed_type_writes_an_instance_a_placement_with_its_part_and_rank_words()
             assert_eq!(row.index_count, rank_base);
             assert_eq!(row.material_slot, [7, 8][s]);
             assert_eq!(row.section_index, s as u32);
+            assert_ne!(row.flags & helio_mesh_api::INSTANCE_FLAG_NO_DECALS, 0, "as its type says");
             assert_eq!(seed_of(row), if in_band { 0 } else { 10 }, "the plant's seed is on every row of it");
         }
         seen.push((placement, in_band));

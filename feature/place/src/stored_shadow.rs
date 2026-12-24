@@ -77,9 +77,10 @@ pub fn stored_sun_shadows(settings: &crate::FoliageSettings, surfaces_traced: bo
 }
 
 /// The snippets `stored_shadow.wgsl` is compiled with.
-pub const STORED_SHADOW_SNIPPETS: [helio_core::shader::ShaderSnippet; 4] = [
+pub const STORED_SHADOW_SNIPPETS: [helio_core::shader::ShaderSnippet; 5] = [
     helio_light_api::SHADOW_ATLAS_SNIPPET,
     helio_mesh_api::FRUSTUM_SNIPPET,
+    helio_mesh_api::MESH_INSTANCE_RECORD_SNIPPET,
     helio_foliage_api::STORED_SNIPPET,
     helio_foliage_api::STORED_VISIBLE_SNIPPET,
 ];
@@ -87,7 +88,21 @@ pub const STORED_SHADOW_SNIPPETS: [helio_core::shader::ShaderSnippet; 4] = [
 /// The shader as given to the shader loader.
 pub const STORED_SHADOW_SOURCE: &str = include_str!("../shaders/stored_shadow.wgsl");
 
-/// Mirrors `ShadowCullParams` (48 bytes): one job's face and the frame's constants.
+/// How far the eye moves before the plants' draw distances are measured from it anew for the cached shadows, in
+/// metres. Only while a plant shown has a draw distance does the eye decide what casts, and each step builds the
+/// cached faces and the sun tracer's grid again. A plant casts this much farther than it is drawn, so
+/// none in view lacks its shadow; one just out of view can cast for up to twice the step more.
+pub const LIMITS_EYE_STEP: f64 = 16.0;
+
+/// The point draw distances are measured from and the metres added to them, as the casters' shaders take them:
+/// `eye` (world space) relative to `origin`. `None`: no plant has a distance, and none is left out.
+pub(crate) fn limits_eye(eye: Option<glam::DVec3>, origin: [f32; 4]) -> [f32; 4] {
+    let Some(eye) = eye else { return [0.0, 0.0, 0.0, 1e30] };
+    let origin = glam::Vec4::from_array(origin).truncate().as_dvec3();
+    (eye - origin).as_vec3().extend(LIMITS_EYE_STEP as f32).to_array()
+}
+
+/// Mirrors `ShadowCullParams` (64 bytes): one job's face and the frame's constants.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct StoredShadowParams {
@@ -98,9 +113,10 @@ pub struct StoredShadowParams {
     pub cell_capacity: u32,
     pub _pad: [u32; 3],
     pub origin: [f32; 4],
+    pub eye: [f32; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<StoredShadowParams>() == 48);
+const _: () = assert!(std::mem::size_of::<StoredShadowParams>() == 64);
 
 fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
@@ -185,10 +201,13 @@ pub struct StoredShadowPools {
     pub content_signature: u64,
     pub type_atlas: wgpu::Buffer,
     pub ready: wgpu::Buffer,
+    /// Where the eye is, world space, held for [`LIMITS_EYE_STEP`]: only while a plant listed has a draw distance
+    /// (`helio_foliage_api::STORED_LIMITED_ROWS`), as moving it builds the cached shadows again.
+    pub limits_eye: Option<glam::DVec3>,
 }
 
 impl StoredShadowPools {
-    /// The pools of a frame's scene buffers, `None` while any is missing (nothing stored is
+    /// The pools of a frame's scene buffers, with no eye ([`Self::limits_eye`]), `None` while any is missing (nothing stored is
     /// resident, or no atlas is).
     pub fn of(buffers: &helio_core::SceneBufferProjection) -> Option<Self> {
         let pool = |name: &'static str| buffers.get(helio_core::BufferKey::of(name)).map(|handle| handle.buffer.clone());
@@ -203,6 +222,7 @@ impl StoredShadowPools {
             content_signature: pools_signature(buffers, &Self::NAMES),
             type_atlas: pool(STORED_TYPE_ATLAS.name())?,
             ready: pool(IMPOSTOR_READY.name())?,
+            limits_eye: None,
         })
     }
 
@@ -451,7 +471,7 @@ impl ShadowCasterSource for StoredShadowSource {
         let mut inner = self.lock();
         inner.frame = None;
         let jobs = &jobs[..jobs.len().min(MAX_SOURCE_FACES)];
-        let Some(layer_count) = inner.pools.as_ref().map(StoredShadowPools::layer_count) else {
+        let Some((layer_count, eye)) = inner.pools.as_ref().map(|pools| (pools.layer_count(), limits_eye(pools.limits_eye, frame.origin))) else {
             return;
         };
         if layer_count == 0 || jobs.is_empty() {
@@ -480,6 +500,7 @@ impl ShadowCasterSource for StoredShadowSource {
                 cell_capacity: CELL_CAPACITY,
                 _pad: [0; 3],
                 origin: frame.origin,
+                eye,
             };
             (frame.write)(&resources.params, index as u64 * JOB_STRIDE, bytemuck::bytes_of(&params));
         }

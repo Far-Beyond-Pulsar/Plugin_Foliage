@@ -233,6 +233,14 @@ pub(crate) fn project_foliage_settings() -> helio_pass_foliage_place::FoliageSet
     ))
 }
 
+// The join reads rows of these sizes.
+const _: () = assert!(
+    size_of::<FoliageSourceRow>() as u64 == helio_pass_foliage_place::scene_rows::FOLIAGE_SOURCE_ROW_BYTES
+);
+const _: () = assert!(
+    size_of::<GlobalWindSourceRow>() as u64 == helio_foliage_api::WIND_SOURCE_ROW_BYTES
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;

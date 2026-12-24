@@ -227,6 +227,7 @@ impl Feature for FoliageFeature {
         registrar.consumes(helio_foliage_api::STORED_TYPES);
         registrar.consumes(helio_foliage_api::STORED_TYPE_ATLAS);
         registrar.consumes(helio_foliage_api::STORED_LAYER_ROWS);
+        registrar.consumes(helio_foliage_api::STORED_LIMITED_ROWS);
         registrar.consumes(helio_mesh_api::IMPOSTOR_READY);
         // Blades and tufts are placed on the GPU from the layers: no
         // acceleration structure holds them.
@@ -315,13 +316,13 @@ impl Feature for FoliageFeature {
                         .with_sway(sway)
                         .with_live(stored_live(build))
                         .with_row_budget(build.env.shared(helio_pass_foliage_place::CladeRowBudget::default).clone())
+                        .with_stats(build.env.stats)
                         // The run is built after this node: it answers through the offers what its bins hold.
                         .with_vg_run(
                             build.env.shared(StoredVgGate::default).0.clone(),
                             build.env.shared(helio_mesh_api::VgRunOffers::default).clone(),
                         )
                         .with_list_capacity(
-                            build.env.device,
                             build.env.setting::<FoliageSettings>().map_or(u32::MAX, |settings| settings.stored_list_capacity_k.saturating_mul(1024)),
                         )
                         .with_reuse(build.env.setting::<FoliageSettings>().is_none_or(|settings| settings.stored_reuse_lists))

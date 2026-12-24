@@ -61,13 +61,8 @@ struct Scene {
 /// from the face, (300, 300); type 1 (no atlas) at (30, 30). Faces: 0 a sun's over 0..100, 1 a
 /// perspective one. `dirty` is the face-dirty words.
 fn scene(device: &wgpu::Device, origin_shift: f64, dirty: [u32; 2]) -> Scene {
-    let place = |kind: u16, x: f64, z: f64| PlacedInstance {
-        kind,
-        position: [x + origin_shift, 0.0, z + origin_shift],
-        yaw_degrees: 0.0,
-        tilt_degrees: [0.0; 2],
-        scale: 1.0,
-        variant: 0,
+    let place = |kind: u16, x: f64, z: f64| {
+        PlacedInstance::upright(kind, [x + origin_shift, 0.0, z + origin_shift], 0.0, 1.0)
     };
     let layer = StoredFoliage::build(
         128.0,
@@ -84,7 +79,7 @@ fn scene(device: &wgpu::Device, origin_shift: f64, dirty: [u32; 2]) -> Scene {
     let key = |words: [u32; 4]| words.iter().rev().fold(0u128, |all, &word| all << 32 | u128::from(word));
     let mut ready = vec![ImpostorReadyRow::new(key(TREE_KEY), TREE_SLOT)];
     ready.push(ImpostorReadyRow::PADDING);
-    let types = [StoredTypeGpu { radius: 2.0, height: 6.0, asset_slot: u32::MAX, flags: 0 }; 2];
+    let types = [StoredTypeGpu { radius: 2.0, height: 6.0, draw_ends: 0, flags: 0 }; 2];
     let pools = StoredShadowPools {
         instances: upload(device, "instances", &layer.instances),
         instance_handles: upload(device, "instance handles", &handles([0u32, layer.instances.len() as u32])),
@@ -96,6 +91,7 @@ fn scene(device: &wgpu::Device, origin_shift: f64, dirty: [u32; 2]) -> Scene {
         content_signature: 1,
         type_atlas: upload(device, "type atlas", &[StoredTypeAtlas { key: TREE_KEY }, StoredTypeAtlas::default()]),
         ready: upload(device, "ready", &ready),
+        limits_eye: None,
     };
     let source = StoredShadowSource::new(1 << 20);
     source.set_pools(Some(pools.clone()));
@@ -205,6 +201,55 @@ fn rows_are_relative_to_the_frames_origin() {
     let row = listed.visible[listed.draw[3] as usize] as usize;
     let x = listed.instances[row].model[12];
     assert!((x - 10.0).abs() < 0.05 || (x - 20.0).abs() < 0.05, "x {x}");
+}
+
+/// A plant past its kind's draw distance casts nothing. The point the distance is measured from is held, so the
+/// casters reach that step farther: no plant in view is without its shadow.
+#[test]
+fn a_plant_past_its_draw_distance_casts_nothing_a_step_later() {
+    let Some((device, queue)) = software_device() else {
+        eprintln!("skipped: no software adapter");
+        return;
+    };
+    let trees = |end: f32, eye: Option<glam::DVec3>, shift: f64| {
+        let mut scene = scene(&device, shift, [0; 2]);
+        let ends = helio_foliage_api::pack_draw_ends(end, end);
+        scene.pools.types = upload(&device, "types", &[StoredTypeGpu { radius: 2.0, height: 6.0, draw_ends: ends, flags: 0 }; 2]);
+        scene.pools.limits_eye = eye;
+        scene.source.set_pools(Some(scene.pools.clone()));
+        let shift = shift as f32;
+        list(&device, &queue, &scene, [shift, 0.0, shift, 0.0], &sun_job(0), 0).expect("lists").draw[1]
+    };
+    // The trees' middles are 14.5 and 28.4 m from the eye, the step is 16 m.
+    let step = helio_pass_foliage_place::LIMITS_EYE_STEP as f32;
+    assert_eq!(step, 16.0);
+    let eye = Some(glam::DVec3::ZERO);
+    assert_eq!(trees(13.0, eye, 0.0), 2, "29 m reaches both");
+    assert_eq!(trees(5.0, eye, 0.0), 1, "21 m reaches the nearer one");
+    assert_eq!(trees(5.0, eye.map(|eye| eye + glam::DVec3::new(-500.0, 0.0, 0.0)), 0.0), 0);
+    assert_eq!(trees(5.0, Some(glam::DVec3::new(1024.0, 0.0, 1024.0)), 1024.0), 1, "the eye is in world space");
+    assert_eq!(trees(5.0, None, 0.0), 2, "no eye: nothing is left out");
+}
+
+/// The eye held for the draw distances is part of what the cached faces hold.
+#[test]
+fn moving_the_eye_of_the_draw_distances_moves_both_casters_revisions() {
+    let Some((device, _queue)) = software_device() else {
+        eprintln!("skipped: no software adapter");
+        return;
+    };
+    let scene = scene(&device, 0.0, [0; 2]);
+    let tracer = StoredTracedSource::new(1 << 20);
+    let with = |x: f64| Some(StoredShadowPools { limits_eye: Some(glam::DVec3::X * x), ..scene.pools.clone() });
+    scene.source.set_pools(with(0.0));
+    tracer.set_pools(with(0.0));
+    let held = (scene.source.revision(), tracer.revision());
+    scene.source.set_pools(with(0.0));
+    tracer.set_pools(with(0.0));
+    assert_eq!((scene.source.revision(), tracer.revision()), held);
+    scene.source.set_pools(with(20.0));
+    tracer.set_pools(with(20.0));
+    assert!(scene.source.revision() != held.0 && tracer.revision() != held.1);
 }
 
 #[test]

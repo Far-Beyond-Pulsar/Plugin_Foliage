@@ -40,6 +40,21 @@ draw phases and api crates.
 - **Its standalone hosts also compose**: `helio-pass-gi` (gi); `helio-light-api, helio-light-host` (lights); `helio-mats` (materials); `helio-mesh-api, helio-mesh-host, helio-pass-forward-lit` (meshes); `helio-pass-sky` (sky) (demos and GPU tests
   draw a whole scene; the plugin itself does not depend on these).
 
+## Draw distances of a foliage volume
+
+`FoliageVolume.draw_distances` is a list of entries `{ "mesh", "fade_start", "draw_distance" }`, in metres from the
+camera to the plant's middle. An entry with an empty `mesh` stands for every kind without one of its own. Without an
+entry, or with a `draw_distance` of 0, a kind is drawn at any distance. The list belongs to the volume, not to its
+file: two volumes of one file can end their plants at different distances and still share them.
+
+From `fade_start` to `draw_distance` the plants of a kind leave one by one, each at a distance of its own that every
+reader computes alike (`stored_draw_end`, `plant_draw_end`), so a plant's Clade, impostor or point, its shadow and its
+part of the traced canopy (thinned by the share still drawn) go together. The cached shadow faces and the sun
+tracer's grid measure from a point that follows the eye in steps of 16 m (`LIMITS_EYE_STEP`) and cast one step
+farther; they are built again at each step, only while a shown volume has a draw distance. The statistic
+`foliage.stored.past_draw_distance` counts the plants in view left out. Picking does not know the distance: a plant
+past it can still be hit.
+
 ## Render graph nodes
 
 Every pass the plugin's feature adds to the default pipeline is a node of `.rendergraph` assets, registered from its feature (`registrar.node`, so only while the plugin is enabled) with generated pins, an `Enabled` parameter and the default placement below. A graph naming one while `pulsar.foliage` is disabled fails validation with the plugin named. Test: `tests/graph_node.rs`; see Pulsar-Native's `.agents/RENDER_GRAPH.md` ("Plugin nodes").

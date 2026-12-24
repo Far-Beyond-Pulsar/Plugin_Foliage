@@ -16,6 +16,8 @@ pub struct StoredLiveValues {
     pub clade_max_clusters: u32,
     /// `foliage.clade_placement_depth_cull`.
     pub clade_placement_depth_cull: bool,
+    /// `foliage.fill_missing_stand_ins`.
+    pub fill_missing_stand_ins: bool,
     /// `foliage.thin_size`, in render pixels ([`Self::at_scale`]); 0: off.
     pub thin_pixels: f32,
     /// `foliage.far_point_size`, in render pixels ([`Self::at_scale`]); 0: no far point, and the passes that draw them leave the frame.
@@ -27,6 +29,7 @@ impl From<&FoliageSettings> for StoredLiveValues {
         Self {
             clade_max_clusters: settings.clade_max_clusters,
             clade_placement_depth_cull: settings.clade_placement_depth_cull,
+            fill_missing_stand_ins: settings.fill_missing_stand_ins,
             thin_pixels: settings.thin_size,
             point_pixels: settings.far_point_size,
         }
@@ -87,7 +90,7 @@ mod tests {
             .filter(|s| s.advanced && s.applies == Applies::Live)
             .map(|s| s.key)
             .collect();
-        assert_eq!(live, ["clade_max_clusters", "clade_placement_depth_cull", "far_point_size", "thin_size"]);
+        assert_eq!(live, ["clade_max_clusters", "fill_missing_stand_ins", "clade_placement_depth_cull", "far_point_size", "thin_size"]);
         let defaults = StoredLiveValues::from(&FoliageSettings::default());
         for key in live {
             let other = match crate::FOLIAGE.setting(key).expect("listed").default {

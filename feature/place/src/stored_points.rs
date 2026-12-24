@@ -21,7 +21,9 @@ pub const STORED_POINTS_DEPTH: &str = "foliage_stored_points_depth";
 pub const STORED_POINTS_PIXELS: &str = "foliage_stored_points_pixels";
 
 /// The snippets `stored_points.wgsl` is compiled with.
-pub const STORED_POINTS_SNIPPETS: [helio_core::shader::ShaderSnippet; 5] = [
+pub const STORED_POINTS_SNIPPETS: [helio_core::shader::ShaderSnippet; 7] = [
+    helio_mesh_api::MESH_INSTANCE_RECORD_SNIPPET,
+    helio_mesh_api::DRAW_ROWS_SNIPPET,
     helio_foliage_api::STORED_SNIPPET,
     helio_foliage_api::STORED_VISIBLE_SNIPPET,
     helio_mesh_api::IMPOSTOR_READY_SNIPPET,

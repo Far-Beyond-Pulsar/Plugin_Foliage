@@ -98,8 +98,10 @@ pub struct StoredTypeGpu {
     pub radius: f32,
     /// Height of the plant at scale 1, metres.
     pub height: f32,
-    /// Reserved for the drawers (the virtual-geometry asset slot, resolved on the CPU).
-    pub asset_slot: u32,
+    /// Where its plants stop being drawn ([`pack_draw_ends`]); 0: at no distance.
+    pub draw_ends: u32,
+    /// `helio_mesh_api::INSTANCE_FLAG_*` bits every row drawn for a plant of the type carries
+    /// (`INSTANCE_FLAG_NO_DECALS` of a volume that takes none).
     pub flags: u32,
 }
 
@@ -107,11 +109,63 @@ const _: () = assert!(std::mem::size_of::<StoredTypeGpu>() == 16);
 // SAFETY: four plain words, no padding (the size assert above), every bit pattern valid.
 unsafe impl pulsar_scenedb::Pod for StoredTypeGpu {}
 
+/// The farthest draw distance a type can have, metres.
+pub const MAX_DRAW_DISTANCE: f32 = 65535.0;
+
+/// Where a type's plants leave the picture, as [`StoredTypeGpu::draw_ends`] holds it: the distance the first of
+/// them leaves at in the low half, the one all have left at in the high half, in whole metres. 0 for a
+/// `draw_distance` of 0 (or no number): no limit. A `fade_start` past the end, or no number: they all leave at
+/// the end.
+pub fn pack_draw_ends(fade_start: f32, draw_distance: f32) -> u32 {
+    if draw_distance.is_nan() || draw_distance <= 0.0 {
+        return 0;
+    }
+    let end = draw_distance.clamp(1.0, MAX_DRAW_DISTANCE).round();
+    let start = if fade_start >= 0.0 {
+        fade_start.min(end).round()
+    } else {
+        end
+    };
+    start as u32 | (end as u32) << 16
+}
+
+/// What [`pack_draw_ends`] packed: where the first plant leaves and where all have, `None` without a limit.
+pub fn draw_ends(packed: u32) -> Option<[f32; 2]> {
+    (packed != 0).then(|| [(packed & 0xffff) as f32, (packed >> 16) as f32])
+}
+
+/// A plant's rank in 0..65536: a hash of its first slot in the instances pool. Twin of `stored_rank` in
+/// `stored_visible.wgsl`.
+pub fn plant_rank(instance: u32) -> u32 {
+    let h = instance
+        .wrapping_mul(747_796_405)
+        .wrapping_add(2_891_336_453);
+    let h = ((h >> ((h >> 28) + 4)) ^ h).wrapping_mul(277_803_737);
+    ((h >> 22) ^ h) & 0xffff
+}
+
+/// The distance a plant (its first slot in the instances pool) is drawn to, `None` without a limit: its own
+/// place between the two of [`draw_ends`], so a kind thins out over its fade, plant by plant. Every reader (the
+/// cull, the sun's shadow faces, the sun tracer) has the same one. Twin of `stored_draw_end`.
+pub fn plant_draw_end(packed: u32, instance: u32) -> Option<f32> {
+    let rank = plant_rank(instance.wrapping_mul(31337).wrapping_add(5)) as f32;
+    draw_ends(packed).map(|[start, end]| start + (end - start) * ((rank + 0.5) / 65536.0))
+}
+
+/// The share of a kind's plants still drawn `away` metres from the eye: 1 up to the fade, 0 from its end.
+pub fn share_drawn(packed: u32, away: f32) -> f32 {
+    match draw_ends(packed) {
+        None => 1.0,
+        Some([_, end]) if away >= end => 0.0,
+        Some([start, end]) => ((end - away) / (end - start).max(1e-3)).min(1.0),
+    }
+}
+
 /// A plant that survived the cull. 16 bytes.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct StoredVisible {
-    /// The plant's index in the instances pool.
+    /// The plant's first slot in the instances pool.
     pub instance: u32,
     /// Its cell's index in the cells pool.
     pub cell: u32,
@@ -249,6 +303,13 @@ pub const STORED_TYPE_ATLAS: helio_core::BufferContract<StoredTypeAtlas> =
 pub const STORED_LAYER_ROWS: helio_core::BufferContract<u32> =
     helio_core::BufferContract::new("foliage_stored_layer_rows");
 
+/// [`STORED_LAYER_ROWS`] under a second name, published only while a type of a listed layer has a draw distance
+/// ([`StoredTypeGpu::draw_ends`]). Its presence is what it says: cached shadows then depend on where the eye is,
+/// and without it they do not.
+#[cfg(feature = "gpu")]
+pub const STORED_LIMITED_ROWS: helio_core::BufferContract<u32> =
+    helio_core::BufferContract::new("foliage_stored_limited_rows");
+
 /// The drawn-as-impostor draws of the stored plants (`DrawIndirectArgs`, one a atlas slot),
 /// published by the expansion for whoever draws them.
 pub const STORED_IMPOSTOR_ARGS: &str = "foliage_stored_impostor_args";
@@ -336,6 +397,14 @@ pub const STORED_LAYERS_MARKER: &str = "//!use helio_foliage_stored_layers";
 pub const STORED_LAYERS_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!(STORED_LAYERS_MARKER, "shaders/stored_layers.wgsl");
 
+/// Marker opting a shader into [`STORED_ATLAS_SNIPPET`].
+pub const STORED_ATLAS_MARKER: &str = "//!use helio_foliage_stored_atlas";
+/// `stored_atlas_slot`: the resident atlas of a plant's type. The reader declares `type_handles`,
+/// `type_atlas` and `ready` and includes the stored-visible and `mesh_impostor_ready` snippets.
+#[cfg(feature = "gpu")]
+pub const STORED_ATLAS_SNIPPET: helio_core::shader::ShaderSnippet =
+    helio_core::wgsl_snippet!(STORED_ATLAS_MARKER, "shaders/stored_atlas.wgsl");
+
 /// Marker opting a shader into [`STORED_SWAY_SNIPPET`].
 pub const STORED_SWAY_MARKER: &str = "//!use helio_foliage_stored_sway";
 /// How a stored plant leans in the level's wind (`stored_lean`, `stored_lean_model`,
@@ -417,5 +486,48 @@ mod tests {
             STORED_NEAR_LIST_CAPACITY
         );
         assert_eq!(STORED_NEAR_LIST_BYTES, 4 * 1024 * 1024 + 16);
+    }
+
+    #[test]
+    fn draw_ends_are_whole_metres_and_nothing_is_no_limit() {
+        for none in [(0.0, 0.0), (50.0, 0.0), (0.0, -1.0), (0.0, f32::NAN)] {
+            assert_eq!(pack_draw_ends(none.0, none.1), 0, "{none:?}");
+        }
+        let packed = |start, end| draw_ends(pack_draw_ends(start, end)).expect("a limit");
+        assert_eq!(packed(128.0, 256.0), [128.0, 256.0]);
+        assert_eq!(
+            packed(300.0, 256.0),
+            [256.0, 256.0],
+            "a fade past the end is none"
+        );
+        assert_eq!(packed(f32::NAN, 256.0), [256.0, 256.0]);
+        assert_eq!(packed(0.0, 0.2), [0.0, 1.0], "a limit never rounds to none");
+        assert_eq!(packed(0.0, f32::INFINITY), [0.0, MAX_DRAW_DISTANCE]);
+    }
+
+    /// Each plant leaves at its own distance inside the fade, evenly over it: the share still drawn is the one
+    /// the canopy volumes are scaled by.
+    #[test]
+    fn plants_leave_one_by_one_over_the_fade() {
+        assert_eq!(plant_draw_end(0, 7), None);
+        assert_eq!(share_drawn(0, 1e9), 1.0);
+        let packed = pack_draw_ends(128.0, 256.0);
+        let own: Vec<f32> = (0..20_000)
+            .map(|i| plant_draw_end(packed, i).unwrap())
+            .collect();
+        assert!(own.iter().all(|end| (128.0..=256.0).contains(end)));
+        for away in [100.0, 128.0, 160.0, 192.0, 240.0, 256.0, 400.0] {
+            let drawn = own.iter().filter(|&&end| away < end).count() as f32 / own.len() as f32;
+            assert!(
+                (drawn - share_drawn(packed, away)).abs() < 0.02,
+                "{away} m: {drawn}"
+            );
+        }
+        let hard = pack_draw_ends(256.0, 256.0);
+        assert_eq!(plant_draw_end(hard, 3), Some(256.0));
+        assert_eq!(
+            (share_drawn(hard, 255.9), share_drawn(hard, 256.0)),
+            (1.0, 0.0)
+        );
     }
 }

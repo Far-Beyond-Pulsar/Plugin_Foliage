@@ -15,6 +15,7 @@ use helio_foliage_api::STORED_IMPOSTOR_ARGS;
 use helio_mesh_api::{ImpostorInstanceSource, ImpostorSourceBuffers, IMPOSTOR_MAX_SLOTS};
 
 use crate::stored_expand::StoredImpostorSource;
+use crate::stored_hold::ListHold;
 
 /// The graph texture the mid-frame pyramid is built into (`HiZBuildPass::mid_frame`).
 pub const STORED_LATE_HIZ: &str = "foliage_stored_hiz";
@@ -137,6 +138,7 @@ pub struct StoredLatePass {
     bgl: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
     out: Option<Out>,
+    hold: ListHold,
     /// The expansion's offer: the rows and the whole draw list.
     rows: Arc<StoredImpostorSource>,
     source: Arc<StoredLateSource>,
@@ -157,6 +159,7 @@ impl StoredLatePass {
             }),
             bgl,
             out: None,
+            hold: ListHold::default(),
             rows,
             source: Arc::default(),
         }
@@ -200,9 +203,12 @@ impl RenderPass for StoredLatePass {
         None
     }
 
-    fn prepare(&mut self, _ctx: &PrepareContext) -> HelioResult<()> {
+    fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
         // Nothing is offered until this frame's lists are written.
         self.source.set(None);
+        if !self.hold.follow(crate::stored_pass::lists_layers(ctx.scene_buffers)) {
+            self.out = None;
+        }
         Ok(())
     }
 
