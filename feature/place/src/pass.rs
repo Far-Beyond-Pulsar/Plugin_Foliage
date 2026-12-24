@@ -1611,7 +1611,9 @@ impl RenderPass for FoliagePlacePass {
         self.layer_contents.update(ctx.device, ctx.queue, layers);
         let seed_generation = self.type_liveness.revision(type_handle) as u32;
         let tables = u64::from(seed_generation)
-            ^ layers.map_or(u64::MAX, |h| self.layer_contents.revision(h).rotate_left(29));
+            ^ layers.map_or(u64::MAX, |h| {
+                self.layer_contents.revision(h).rotate_left(29)
+            });
 
         // Last frame's tiles are placed from their answers where they came: the ground
         // answered the batch (the built-in plane always does), the origin the queries were
