@@ -37,6 +37,9 @@ pub const PLACE_SNIPPETS: [helio_core::shader::ShaderSnippet; 3] = [
     helio_frame_api::sampling::HASH_SNIPPET,
     crate::GROUND_SNIPPET,
 ];
+/// The snippets `foliage_interactors.wgsl` is compiled with.
+pub const INTERACTOR_SNIPPETS: [helio_core::shader::ShaderSnippet; 1] =
+    [helio_scene_join::SCENE_JOIN_COMMON_SNIPPET];
 /// The snippets `foliage_cull.wgsl` is compiled with.
 pub const CULL_SNIPPETS: [helio_core::shader::ShaderSnippet; 5] = [
     crate::COMMON_SNIPPET,
@@ -623,7 +626,7 @@ impl FoliagePlacePass {
             device,
             "Foliage Interactors Shader",
             helio_core::include_wgsl!("../shaders/foliage_interactors.wgsl"),
-            &[],
+            &INTERACTOR_SNIPPETS,
         );
         let wind_shader = helio_core::shader::module_with(
             device,
@@ -1557,15 +1560,14 @@ impl RenderPass for FoliagePlacePass {
         let world_origin = ctx.world_origin;
         // The interactors are gathered against this frame's origin.
         {
-            let hi = world_origin.as_vec3();
-            let lo = (world_origin - hi.as_dvec3()).as_vec3();
+            let (hi, lo) = helio_scene_join::origin_pair(world_origin);
             self.gather_rows = ctx
                 .scene_buffers
                 .get(helio_foliage_api::FOLIAGE_INTERACTORS.key())
                 .map_or(0, |h| (h.buffer.size() / SOURCE_INTERACTOR_BYTES) as u32);
             let mut words = [0u32; 12];
-            words[..3].copy_from_slice(&hi.to_array().map(f32::to_bits));
-            words[4..7].copy_from_slice(&lo.to_array().map(f32::to_bits));
+            words[..4].copy_from_slice(&hi.map(f32::to_bits));
+            words[4..8].copy_from_slice(&lo.map(f32::to_bits));
             words[8] = self.gather_rows;
             ctx.write_buffer(&self.gather_uniforms, 0, bytemuck::cast_slice(&words));
         }

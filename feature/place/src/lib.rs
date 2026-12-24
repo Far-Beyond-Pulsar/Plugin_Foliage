@@ -151,7 +151,7 @@ pub use frame_data::FoliageTerrainViews;
 pub use lazy_buffer::{foliage_present, LazyBuffer};
 pub use pass::{
     FoliagePlacePass, CULL_SNIPPETS, INTERACTOR_BYTES, MAX_FOLIAGE_LAYERS, MAX_FOLIAGE_TYPES,
-    PLACE_SNIPPETS,
+    INTERACTOR_SNIPPETS, PLACE_SNIPPETS,
 };
 pub use reference::{
     chart_noise, flat_ground, patch_weight, place_tile_reference, type_grows, ReferenceCandidate,

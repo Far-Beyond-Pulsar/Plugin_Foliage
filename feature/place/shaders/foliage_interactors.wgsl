@@ -4,6 +4,8 @@
 // a small table in render space (its world position in f32 halves less the frame's
 // origin), at most `FOLIAGE_MAX_INTERACTORS`, after the count was cleared this frame.
 
+//!use scene_join_common
+
 const FOLIAGE_MAX_INTERACTORS: u32 = 16u;
 
 struct Gather {
@@ -56,6 +58,6 @@ fn cs_gather(@builtin(global_invocation_id) id: vec3<u32>) {
     if slot >= FOLIAGE_MAX_INTERACTORS {
         return;
     }
-    let at = (row.hi_radius.xyz - gather.origin_hi.xyz) + (row.lo_strength.xyz - gather.origin_lo.xyz);
+    let at = less_origin(row.hi_radius.xyz, row.lo_strength.xyz, gather.origin_hi, gather.origin_lo.xyz);
     live.rows[slot] = Interactor(vec4<f32>(at, row.hi_radius.w), row.velocity_wake, vec4<f32>(max(row.lo_strength.w, 0.0), 0.0, 0.0, 0.0));
 }
