@@ -1,6 +1,7 @@
 //!use shadow_atlas
 //!use mesh_frustum
 //!use helio_foliage_stored
+//!use mesh_instance_record
 //!use helio_foliage_stored_visible
 
 // Stored foliage as casters of the sun's shadow faces. The stored plants have no entity, so
@@ -35,6 +36,10 @@ struct ShadowCullParams {
     _pad2: u32,
     // The frame's world origin: plants are in world metres, the faces relative to it.
     origin: vec4<f32>,
+    // xyz: the point the plants' draw distances are measured from, frame space (held, `stored_shadow.rs`),
+    // w: how much farther than its own distance a plant casts, so that none in view lacks its shadow while the
+    // point is held.
+    eye: vec4<f32>,
 }
 
 const WG_SIZE: u32 = 64u;
@@ -108,24 +113,23 @@ fn cs_cells(
         cell.min_y + rise,
         (f32(cell.coord.y) + 0.5) * cell.edge,
     ) - job.origin.xyz;
-    let radius = sqrt(2.0 * half * half + rise * rise);
+    let margin = stored_cell_margin(stored_layer_spread(layer), cell.top_y - cell.min_y)
+        + stored_cell_lean(stored_form(cell), cell.top_y - cell.min_y);
+    let radius = sqrt(2.0 * half * half + rise * rise) + select(margin, 0.0, stored_form(cell) == 0u);
     let planes = extract_frustum_planes(shadow_matrices[job.face].mat);
     if !sphere_vs_frustum(center, radius, planes) {
         return;
     }
     // The sphere of a flat cell is many times its height: the box, widened by how far the layer's widest type
     // reaches past its base, holds every plant's sphere and rejects more of the cells the face never reaches.
-    var spread = 0.5;
-    let type_handle = type_handles[layer];
-    for (var t = 0u; t < type_handle.y; t++) {
-        spread = max(spread, stored_type_spread(types[type_handle.x + t]));
-    }
-    let margin = stored_cell_margin(spread, cell.top_y - cell.min_y);
     let box_half = vec3<f32>(half + margin, rise + margin, half + margin);
     for (var p = 0u; p < 6u; p++) {
         if stored_box_outside(planes[p], center, box_half) {
             return;
         }
+    }
+    if distance(center, job.eye.xyz) - radius >= stored_layer_end(layer) + job.eye.w {
+        return;
     }
     let slot = atomicAdd(&cell_args[3], 1u);
     if slot < job.cell_capacity {
@@ -147,14 +151,15 @@ fn cs_plants(
     let source = cell_list[entry];
     let layer = source.x;
     let cell = cells[source.y];
-    let first = instance_handles[layer].x + cell.first;
+    let first = instance_handles[layer].x;
     let type_base = type_handles[layer].x;
     let type_count = type_handles[layer].y;
     let planes = extract_frustum_planes(shadow_matrices[job.face].mat);
     var tested = 0u;
     for (var i = lane; i < cell.count; i += WG_SIZE) {
         tested += 1u;
-        let record = instances[first + i];
+        let instance = first + stored_slot(cell, i);
+        let record = instances[instance];
         let kind = stored_kind(record);
         if kind >= type_count {
             continue;
@@ -163,8 +168,12 @@ fn cs_plants(
         let scale = stored_scale(record);
         let base = stored_position(record, cell, cell.edge) - job.origin.xyz;
         // The sphere the impostor expansion draws the plant by (`stored_sphere`).
-        let sphere = stored_sphere(base, scale, info.radius, info.height);
+        let sphere = stored_sphere(base, stored_up(instance, cell, scale), scale, info.radius, info.height);
         if !sphere_vs_frustum(sphere.xyz, sphere.w, planes) {
+            continue;
+        }
+        // A plant past its kind's draw distance casts nothing.
+        if distance(sphere.xyz, job.eye.xyz) >= stored_draw_end(info, instance) + job.eye.w {
             continue;
         }
         let slot = atomicAdd(&counters[C_VISIBLE], 1u);
@@ -174,7 +183,7 @@ fn cs_plants(
         }
         // Far, in the first band: a face has no distance to order its draws by, and no octave
         // to thin by (the expansion runs with thinning off).
-        visible[slot] = StoredVisible(first + i, source.y, layer, kind | (CLASS_FAR << 16u));
+        visible[slot] = StoredVisible(instance, source.y, layer, kind | (CLASS_FAR << 16u));
         atomicAdd(&counters[C_FAR], 1u);
     }
     if tested != 0u {

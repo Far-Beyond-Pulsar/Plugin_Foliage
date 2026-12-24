@@ -1,4 +1,5 @@
 //!use helio_foliage_stored
+//!use mesh_instance_record
 //!use helio_foliage_stored_visible
 //!use helio_foliage_stored_geometry
 //!use helio_foliage_stored_layers
@@ -155,11 +156,12 @@ fn atlas_resident(layer: u32, kind: u32) -> bool {
 // Whether a section's own bounding sphere (the part's `bounds`, in the plant's space) is in the view:
 // the reference's per-part test (`near.rs`), so a plant's parts the view does not reach cost no row and
 // no draw. The same function in the count and the fill, so they agree.
-fn section_visible(model: mat4x4<f32>, scale: f32, bounds: array<f32, 4>) -> bool {
-    let center = (model * vec4<f32>(bounds[0], bounds[1], bounds[2], 1.0)).xyz;
-    // While plants lean, a section moves by at most the lean times its height above the root.
+fn section_visible(at: Placed, bounds: array<f32, 4>) -> bool {
+    let center = (at.model * vec4<f32>(bounds[0], bounds[1], bounds[2], 1.0)).xyz;
+    // While plants lean, a section moves by at most the lean times its height along the plant.
     let bend = select(0.0, STORED_SWAY_MAX_LEAN, near.sway.z > 0.0);
-    let radius = bounds[3] * scale + bend * max(center.y - model[3].y + bounds[3] * scale, 0.0);
+    let reach = bounds[3] * at.scale;
+    let radius = reach + bend * (abs(dot(center - at.model[3].xyz, normalize(at.up))) + reach);
     for (var i = 0u; i < 5u; i++) {
         if dot(near.planes[i].xyz, center) + near.planes[i].w < -radius {
             return false;
@@ -168,18 +170,21 @@ fn section_visible(model: mat4x4<f32>, scale: f32, bounds: array<f32, 4>) -> boo
     return true;
 }
 
-// The plant a listed entry stands for, placed in the frame: its model and uniform scale.
+// The plant a listed entry stands for, placed in the frame: its model without the wind's lean, the most it is
+// stretched by, its upright axis (`stored_up`) and its root in the world.
 struct Placed {
     model: mat4x4<f32>,
     scale: f32,
-    position: vec3<f32>,
+    up: vec3<f32>,
+    rooted: vec3<f32>,
 }
 
 fn placed(v: StoredVisible) -> Placed {
     let record = instances[v.instance];
     let cell = cells[v.cell];
-    let position = stored_position(record, cell, cell.edge) - near.origin.xyz;
-    return Placed(stored_model(record, position), stored_scale(record), position);
+    let rooted = stored_position(record, cell, cell.edge);
+    let scale = stored_scale(record);
+    return Placed(stored_model(v.instance, cell, rooted - near.origin.xyz), scale, stored_up(v.instance, cell, scale), rooted);
 }
 
 fn near_geometry(v: StoredVisible) -> u32 {
@@ -219,7 +224,7 @@ fn cs_count(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocati
     for (var s = 0u; s < min(geometry.section_count, near.draw_count); s++) {
         let row = geometry.section_first + s;
         if row < near.draw_count && row < arrayLength(&section_rows) && section_rows[row].index_count != 0u
-            && section_visible(at.model, at.scale, section_rows[row].bounds) {
+            && section_visible(at, section_rows[row].bounds) {
             atomicAdd(&table[row * 4u], 1u);
         }
     }
@@ -266,19 +271,16 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
     let cell = cells[v.cell];
     let kind = stored_kind(record);
     let info = types[type_handles[v.layer].x + kind];
-    let rooted = stored_position(record, cell, cell.edge);
-    let position = rooted - near.origin.xyz;
-    let upright = stored_model(record, position);
+    let still = placed(v);
     // The plant tier of the wind: the same lean as its impostor's (`stored_expand.wgsl`).
-    let lean = stored_lean(level_wind, rooted, near.sway);
-    let model = stored_lean_model(upright, lean.now);
-    let previous_model = stored_lean_model(upright, lean.prev);
-    let scale = stored_scale(record);
-    let inverse = 1.0 / max(scale * scale, 1e-12);
-    let sphere = stored_sphere(position, scale, info.radius, info.height);
+    let lean = stored_lean(level_wind, still.rooted, still.up, near.sway);
+    let model = stored_lean_model(still.model, lean.now, lean.up);
+    let previous_model = stored_lean_model(still.model, lean.prev, lean.up);
+    let normals = stored_lean_normals(stored_normals(cell, still.model, still.scale), lean.now, lean.up);
+    let sphere = stored_sphere(still.model[3].xyz, still.up, still.scale, info.radius, info.height);
     // The plant's tint seed (its record's variant, 0 none), as its impostor and far point take it.
     let seed = stored_variant(record);
-    var flags = INSTANCE_FLAG_RECEIVES_SHADOW | select(0u, INSTANCE_FLAG_TINT_SEED, seed != 0u);
+    var flags = INSTANCE_FLAG_RECEIVES_SHADOW | info.flags | select(0u, INSTANCE_FLAG_TINT_SEED, seed != 0u);
     if atlas_resident(v.layer, kind) {
         flags = flags | INSTANCE_FLAG_IMPOSTOR_READY;
     }
@@ -289,8 +291,8 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
             continue;
         }
         let part = section_rows[row];
-        // The upright model, as the count tested it.
-        if part.index_count == 0u || !section_visible(upright, scale, part.bounds) {
+        // Without the lean, as the count tested it.
+        if part.index_count == 0u || !section_visible(still, part.bounds) {
             continue;
         }
         let rank = atomicAdd(&table[row * 4u + 3u], 1u);
@@ -301,9 +303,9 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
         let at = atomicLoad(&table[row * 4u + 1u]) + rank;
         out_instances[at] = GpuInstanceData(
             model,
-            vec4<f32>(stored_lean_normal(upright[0].xyz * inverse, lean.now), 0.0),
-            vec4<f32>(stored_lean_normal(upright[1].xyz * inverse, lean.now), 0.0),
-            vec4<f32>(stored_lean_normal(upright[2].xyz * inverse, lean.now), 0.0),
+            vec4<f32>(normals[0], 0.0),
+            vec4<f32>(normals[1], 0.0),
+            vec4<f32>(normals[2], 0.0),
             sphere,
             previous_model,
             seed,

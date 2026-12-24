@@ -10,7 +10,7 @@
 //! time has to be divided by. Plants hidden behind terrain or other plants are not removed
 //! (the GPU's Hi-Z does that for terrain), so the counts are upper bounds on the listed set.
 
-use helio_foliage_api::StoredFoliage;
+use helio_foliage_api::{StoredFoliage, placed_instance};
 use serde_json::Value;
 
 const FOV_Y: f64 = std::f64::consts::FRAC_PI_4;
@@ -83,14 +83,13 @@ fn analyse(layer: &StoredFoliage, view: &View, view_height: f64, aspect: f64, sw
                 report.cells_by_km[((away.max(0.0) / 1000.0) as usize).min(11)] += 1;
             }
         }
-        let first = cell.first as usize;
-        for index in 0..cell.count as usize {
-            let record = &layer.instances[first + index];
-            let placed = layer.placed(cell, index as u32);
-            let info = &layer.types[record.kind as usize];
-            let scale = f64::from(placed.scale);
+        for index in 0..cell.count {
+            let placed = placed_instance(cell, &layer.instances, index).expect("a plant of the cell");
+            let info = &layer.types[placed.kind as usize];
+            let scale = f64::from(placed.stretch());
             let reach = f64::from(info.radius).max(f64::from(info.height) * 0.5) * scale;
-            let centre = [placed.position[0], placed.position[1] + f64::from(info.height) * 0.5 * scale, placed.position[2]];
+            let rise = placed.axes[1].map(|v| f64::from(v) * f64::from(info.height) * 0.5);
+            let centre = [placed.position[0] + rise[0], placed.position[1] + rise[1], placed.position[2] + rise[2]];
             let d = [centre[0] - view.eye[0], centre[1] - view.eye[1], centre[2] - view.eye[2]];
             let (z, x, y) = (dot(d, view.forward), dot(d, right), dot(d, up));
             if z + reach < 0.1 || z - reach > FAR {
@@ -136,7 +135,7 @@ fn main() {
     let file = args.next().expect("the .foliage file");
     let cameras: Value = serde_json::from_slice(&std::fs::read(args.next().expect("the cameras json")).expect("cameras")).expect("json");
     let layer = StoredFoliage::decode(&std::fs::read(&file).expect("foliage file")).expect("decode");
-    println!("{} plants, {} cells, {} types", layer.instances.len(), layer.cells.len(), layer.types.len());
+    println!("{} plants, {} cells, {} types", layer.plants(), layer.cells.len(), layer.types.len());
     for (i, t) in layer.types.iter().enumerate() {
         println!("  type {i}: radius {:.1} m, height {:.1} m, {}", t.radius, t.height, t.mesh);
     }

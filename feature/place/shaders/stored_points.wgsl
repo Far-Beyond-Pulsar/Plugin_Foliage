@@ -1,9 +1,11 @@
 //!use helio_prelude
 //!use helio_foliage_stored
+//!use mesh_instance_record
 //!use helio_foliage_stored_visible
 //!use mesh_impostor_ready
 //!use mesh_impostor_mean
 //!use mesh_impostor_view_mapping
+//!use mesh_draw_rows
 
 // Far points: stored plants too small to march (the cull listed them from the end of the visible
 // list, `C_POINTS` of them) drawn without a row, a box or an atlas read: an impostor of 16 x 16 texels a view
@@ -131,12 +133,14 @@ struct PointView {
     blend: ImpostorViewBlend,
     grid: u32,
     first: u32,
-    // The plant's rotation and scale, columns, for the normals.
-    model: mat3x3<f32>,
+    // The inverse transpose of the plant's matrix, for the normals.
+    normals: mat3x3<f32>,
     // The plant's index: keys its samples.
     seed: u32,
     // The record's tint seed (`impostor_tree_tint`; 0: none).
     tint: u32,
+    // The type's row flags (`StoredType::flags`).
+    flags: u32,
 }
 
 fn clip_to_px(c: vec4<f32>) -> vec2<f32> {
@@ -167,9 +171,11 @@ fn point_view(index: u32) -> PointView {
     let info = types[type_handles[listed.layer].x + kind];
     let scale = stored_scale(record);
     let base = stored_position(record, cell, cell.edge) - pts.origin.xyz;
-    let m = stored_model(record, base);
-    v.model = mat3x3<f32>(m[0].xyz, m[1].xyz, m[2].xyz);
-    let centre = base + v.model * vec3<f32>(0.0, info.height * 0.5, 0.0);
+    let placed = stored_model(listed.instance, cell, base);
+    let model = mat3x3<f32>(placed[0].xyz, placed[1].xyz, placed[2].xyz);
+    v.normals = stored_normals(cell, placed, scale);
+    let home = transpose(v.normals);
+    let centre = base + model * vec3<f32>(0.0, info.height * 0.5, 0.0);
     let camera = cameras[0];
     let rel = centre - camera.position_near.xyz;
     let dist = length(rel);
@@ -180,19 +186,20 @@ fn point_view(index: u32) -> PointView {
     if cc.w <= 0.1 {
         return v;
     }
-    // The rectangle faces the camera: right and up are across the view direction, as the atlas's frames hold a
-    // view (`impostor_frame`), and it is the frame's size.
-    let dir = rel / dist;
-    let extent = unpack2x16float(whole.w) * scale;
-    var right = cross(dir, vec3<f32>(0.0, 1.0, 0.0));
+    // The rectangle faces the camera in the plant's own space, where the atlas was baked: right and up are across
+    // the view direction, as the atlas's frames hold a view (`impostor_frame`), and it is the frame's size. The
+    // plant's matrix then turns, stretches and mirrors it as it does the plant.
+    let dir = normalize(home * rel);
+    let extent = unpack2x16float(whole.w);
+    var right = cross(dir, home * stored_up(listed.instance, cell, scale));
     if dot(right, right) < 1e-6 {
         right = vec3<f32>(1.0, 0.0, 0.0);
     }
     right = normalize(right);
     let up = cross(right, dir);
-    let ca = camera.view_proj * vec4<f32>(centre + right * extent.x, 1.0);
-    let cb = camera.view_proj * vec4<f32>(centre + up * extent.y, 1.0);
-    let ct = camera.view_proj * vec4<f32>(-dir * (unpack2x16float(whole.z).y * scale), 0.0);
+    let ca = camera.view_proj * vec4<f32>(centre + model * (right * extent.x), 1.0);
+    let cb = camera.view_proj * vec4<f32>(centre + model * (up * extent.y), 1.0);
+    let ct = camera.view_proj * vec4<f32>(model * -dir * unpack2x16float(whole.z).y, 0.0);
     if ca.w <= 0.1 || cb.w <= 0.1 {
         return v;
     }
@@ -209,10 +216,10 @@ fn point_view(index: u32) -> PointView {
     v.across = ca.zw - cc.zw;
     v.up = cb.zw - cc.zw;
     v.toward = ct.zw;
-    // Rotation and uniform scale (tilts are rotations): the transpose takes the direction home.
-    v.blend = impostor_view_blend(whole.z & 0xffffu, v.grid, normalize(transpose(v.model) * -dir));
+    v.blend = impostor_view_blend(whole.z & 0xffffu, v.grid, -dir);
     v.seed = listed.instance;
     v.tint = stored_variant(record);
+    v.flags = info.flags;
     v.ok = true;
     return v;
 }
@@ -347,14 +354,19 @@ fn cs_pack(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let look = unpack4x8unorm(thumbs[hit.texel].look).rgb;
     let shape = unpack4x8unorm(thumbs[hit.texel].shape);
-    let n = normalize(v.model * impostor_oct_decode(IMPOSTOR_SPHERE, shape.xy));
+    let n = normalize(v.normals * impostor_oct_decode(IMPOSTOR_SPHERE, shape.xy));
     // How coherent the leaves are is the view's mean spread, which the lighting takes as the crown's
     // (`surface_with_crown_spread`).
     let s = means[hit.row].surface;
+    // The atlas's own light through (`impostor_light_through`; 0: none) takes the place of the normal's y, of
+    // which the sign stays: its tint's 24 bits over 5 of its directional share, then the sign and two marks. Their
+    // last says that the plant takes no decals, the one before it which of the two the word is.
+    let through = means[hit.row].views.x;
+    let own = ((through & 0x7fffff80u) << 1u) | ((through & 0x7cu) << 1u) | select(0u, 4u, n.y < 0.0) | 2u;
     pixels[i] = vec4<u32>(
         pack_rgb9e5(impostor_tree_tint(v.tint, look * look)),
         pack2x16snorm(n.xz),
-        bitcast<u32>(n.y),
+        select(bitcast<u32>(n.y) & ~3u, own, through != 0u) | select(0u, 1u, (v.flags & INSTANCE_FLAG_NO_DECALS) != 0u),
         // Roughness, occlusion, spread and transmission (no metallic: leaves, as the reference's shading).
         pack4x8unorm(vec4<f32>(clamp(s.y, 0.045, 1.0), shape.z, s.x, s.w / IMPOSTOR_TRANSMISSION_SCALE)),
     );

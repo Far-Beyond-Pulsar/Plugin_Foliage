@@ -43,6 +43,7 @@ pub mod quality;
 pub mod stats;
 pub mod stored;
 pub mod stored_cull;
+pub mod stored_record;
 
 pub use bands::*;
 pub use gpu_types::*;
@@ -52,6 +53,7 @@ pub use placement::*;
 pub use quality::*;
 pub use stored::*;
 pub use stored_cull::*;
+pub use stored_record::*;
 
 pub mod components;
 #[cfg(feature = "host-rows")]
@@ -105,7 +107,8 @@ pub const VISIBILITY_SNIPPET: helio_core::shader::ShaderSnippet =
 
 /// Marker opting a shader into [`STORED_SNIPPET`].
 pub const STORED_MARKER: &str = "//!use helio_foliage_stored";
-/// A stored plant's record and cell and how they decode (`stored`).
+/// A stored plant's record and cell and how they decode (`stored`). Needs
+/// `helio_mesh_api::MESH_INSTANCE_RECORD_SNIPPET` too.
 #[cfg(feature = "gpu")]
 pub const STORED_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!(STORED_MARKER, "shaders/stored_instance.wgsl");
@@ -210,8 +213,8 @@ mod tests {
     }
 }
 
-/// The level's wind rows (`GlobalWindSourceRow`): the foliage wind row (12
-/// words), marked global. Foliage and water read them in their scene rows.
-pub const WIND_SOURCE_ROW_BYTES: u64 = 12 * 4;
+/// The level's wind rows (`GlobalWindSourceRow`): the foliage wind row,
+/// marked global. Foliage and water read them in their scene rows.
+pub const WIND_SOURCE_ROW_BYTES: u64 = size_of::<FoliageWindRow>() as u64;
 /// The wind row's `_pad[0]`: 1 in a global wind's row.
 pub const GLOBAL_WIND_MARK_WORD: u32 = 10;

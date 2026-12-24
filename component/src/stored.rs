@@ -7,8 +7,10 @@
 //! only takes the finished `Arc` ([`bind`] runs during `World::pump_assets`),
 //! so a level's trees never cost a frame.
 
+mod draw_distance;
 #[cfg(feature = "gpu")]
 mod file;
+pub use draw_distance::*;
 #[cfg(feature = "gpu")]
 pub use file::*;
 
@@ -35,7 +37,6 @@ pub struct StoredLayerKey(pub u128);
 /// object each.
 #[engine_class(
     category = "Rendering",
-    default,
     clone,
     debug,
     serialize,
@@ -60,6 +61,18 @@ pub struct FoliageVolume {
     #[serde(default)]
     pub virtual_geometry: bool,
 
+    /// Decals paint these plants. Off: a decal whose box reaches one leaves it as it is, at every
+    /// distance.
+    #[property]
+    #[serde(default = "enabled")]
+    pub receives_decals: bool,
+
+    /// How far the plants of each kind are drawn. Their Clade, their impostor and the shadow they
+    /// cast end at the same distance. Empty: every plant is drawn at any distance.
+    #[property]
+    #[serde(default)]
+    pub draw_distances: Vec<PlantDrawDistance>,
+
     /// The file as the world resolves it: set from `file`, never saved.
     #[serde(skip)]
     pub asset: AssetId,
@@ -68,7 +81,13 @@ pub struct FoliageVolume {
     #[serde(skip)]
     pub key: StoredLayerKey,
 
-    /// The plants, packed 16 bytes each (`helio_foliage_api::StoredInstance`).
+    /// Which type tables the component holds: `key` with the volume's own choices in it, so two
+    /// volumes of one file that choose differently keep a table each and share the plants.
+    #[serde(skip)]
+    pub type_key: StoredLayerKey,
+
+    /// The plants, packed in one 16-byte slot each, two for one that hangs, is stretched or
+    /// mirrored (`helio_foliage_api::StoredInstance`): the cells say which.
     #[gpu(buffer = "foliage_stored_instances", mirror = Once, content_id = "key")]
     #[serde(skip)]
     pub instances: Arc<[StoredInstance]>,
@@ -79,7 +98,7 @@ pub struct FoliageVolume {
     pub cells: Arc<[StoredCell]>,
 
     /// The types' sizes for the cull, one `StoredTypeGpu` each.
-    #[gpu(buffer = "foliage_stored_types", mirror = Once, content_id = "key")]
+    #[gpu(buffer = "foliage_stored_types", mirror = Once, content_id = "type_key")]
     #[serde(skip)]
     pub type_params: Arc<[StoredTypeGpu]>,
 
@@ -92,7 +111,8 @@ pub struct FoliageVolume {
 
     /// Each type's geometry key for the meshes' host (`helio_mesh_api::owned_geometry_key` of its mesh
     /// and materials), one `StoredTypeGeometry` each.
-    #[gpu(buffer = "foliage_stored_type_geometry", mirror = Once, content_id = "key")]
+    // Read at the type table's place in its pool, so interned under the same key.
+    #[gpu(buffer = "foliage_stored_type_geometry", mirror = Once, content_id = "type_key")]
     #[serde(skip)]
     pub type_geometry: Arc<[StoredTypeGeometry]>,
 
@@ -115,6 +135,31 @@ pub struct FoliageVolume {
 
 fn enabled() -> bool {
     true
+}
+
+impl Default for FoliageVolume {
+    /// A volume with no file, switched off.
+    fn default() -> Self {
+        Self {
+            file: String::new(),
+            enabled: false,
+            virtual_geometry: false,
+            receives_decals: true,
+            draw_distances: Vec::new(),
+            asset: AssetId::ZERO,
+            key: StoredLayerKey::default(),
+            type_key: StoredLayerKey::default(),
+            instances: Arc::from([]),
+            cells: Arc::from([]),
+            type_params: Arc::from([]),
+            layer_flags: Vec::new(),
+            type_geometry: Arc::from([]),
+            types: Arc::default(),
+            kind_counts: Arc::from([]),
+            cell_edge: 0.0,
+            pick: Default::default(),
+        }
+    }
 }
 
 #[world_component(decode = decode, property_written = property_written)]
@@ -182,6 +227,11 @@ fn property_written(component: &mut FoliageVolume, property: Option<&str>) {
         None | Some("file") | Some("enabled") | Some("virtual_geometry")
     ) {
         attach(component);
+    }
+    // Without a renderer there are no tables to lay out.
+    #[cfg(feature = "gpu")]
+    if matches!(property, Some("receives_decals" | "draw_distances")) {
+        component.lay_out_types();
     }
 }
 

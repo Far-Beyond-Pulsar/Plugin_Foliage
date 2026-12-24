@@ -59,6 +59,11 @@ fn cs_ground(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocat
             break;
         }
         var row = out_instances[at];
+        // A plant leaning more than 45 degrees hangs on something: no ground it could follow.
+        let upright = row.transform[1].xyz;
+        if upright.y < 0.7071 * length(upright) {
+            continue;
+        }
         let root = row.transform[3].xyz;
         let reach = max(row.bounds.w, 1e-3);
         let centre = ground_height(root.xz, root.y);

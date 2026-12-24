@@ -10,10 +10,12 @@ use helio_foliage_api::{
 };
 use helio_mesh_api::{ImpostorMeanRow, ImpostorReadyRow, ImpostorThumbTexel, IMPOSTOR_MAX_SLOTS, IMPOSTOR_THUMB_TEXELS};
 use helio_pass_foliage_place::{
-    points_layout, points_pipelines, record_points, StoredPointsBuffers, StoredPointsInputs, StoredPointsUniforms,
+    points_layout, points_pipelines, record_points, StoredPointsBuffers, StoredPointsInputs, StoredPointsStages,
+    StoredPointsUniforms,
 };
 mod common;
 use common::{read, software_device, upload};
+use std::sync::OnceLock;
 
 const ATLAS: [u32; 4] = [1, 2, 3, 4];
 const SLOT: u32 = 3;
@@ -34,6 +36,8 @@ const TEXEL: ImpostorThumbTexel = ImpostorThumbTexel { look: [114, 161, 81, 128]
 struct Atlas {
     views: [u32; 3],
     thumbs: Vec<ImpostorThumbTexel>,
+    /// The light its texels let through, packed (`impostor_light_through`; 0: the colour's).
+    through: u32,
 }
 
 /// The first texel of a thumb's right or upper half.
@@ -47,7 +51,7 @@ const RADIUS_3: u32 = 0x4200_0000;
 fn atlas(texel: impl Fn(u32, u32, u32) -> ImpostorThumbTexel) -> Atlas {
     let side = IMPOSTOR_THUMB_TEXELS;
     let thumbs = (0..4 * side * side).map(|i| texel(i / (side * side), i % side, i / side % side)).collect();
-    Atlas { views: [2, RADIUS_3, HALF_3], thumbs }
+    Atlas { views: [2, RADIUS_3, HALF_3], thumbs, through: 0 }
 }
 
 /// [`TEXEL`] all over every view.
@@ -92,14 +96,7 @@ fn run_listed(
     let layer = StoredFoliage::build(
         128.0,
         vec![StoredType { mesh: "a.mesh".into(), materials: String::new(), radius: 2.0, height: 6.0 }],
-        places.iter().map(|&(x, z)| PlacedInstance {
-            kind: 0,
-            position: [x, 0.0, z],
-            yaw_degrees: 0.0,
-            tilt_degrees: [0.0; 2],
-            scale: 1.0,
-            variant: 0,
-        }),
+        places.iter().map(|&(x, z)| PlacedInstance::upright(0, [x, 0.0, z], 0.0, 1.0)),
     );
     assert_eq!(layer.cells.len(), 1, "one cell");
     let n = places.len() as u32;
@@ -123,7 +120,7 @@ fn run_listed(
     let counters = upload(device, "counters", &[0u32, 0, 0, 0, 0, 0, 0, m]);
     let instances = upload(device, "instances", &layer.instances);
     let cells = upload(device, "cells", &layer.cells);
-    let types = upload(device, "types", &[StoredTypeGpu { radius: 2.0, height: 6.0, asset_slot: u32::MAX, flags: 0 }]);
+    let types = upload(device, "types", &[StoredTypeGpu { radius: 2.0, height: 6.0, draw_ends: 0, flags: helio_mesh_api::INSTANCE_FLAG_NO_DECALS }]);
     let type_handles = upload(device, "type handles", &[[0u32, 1]]);
     let type_atlas = upload(device, "type atlas", &[StoredTypeAtlas { key: ATLAS }]);
     let key = ATLAS.iter().rev().fold(0u128, |all, &word| all << 32 | u128::from(word));
@@ -131,9 +128,9 @@ fn run_listed(
     // The slot rows, then the view rows and thumbs the atlas's slot names.
     let mut means = vec![ImpostorMeanRow::default(); IMPOSTOR_MAX_SLOTS as usize];
     let mut thumbs = vec![ImpostorThumbTexel::default()];
-    if let Some(Atlas { views: [grid, mapping, half_extent], thumbs: held }) = atlas {
+    if let Some(Atlas { views: [grid, mapping, half_extent], thumbs: held, through }) = atlas {
         means[SLOT as usize].views = [IMPOSTOR_MAX_SLOTS, *grid, *mapping, *half_extent];
-        means.extend((0..grid * grid).map(|_| ImpostorMeanRow { surface: SURFACE, ..Default::default() }));
+        means.extend((0..grid * grid).map(|_| ImpostorMeanRow { surface: SURFACE, views: [*through, 0, 0, 0], ..Default::default() }));
         thumbs = held.clone();
     }
     let means = upload(device, "means", &means);
@@ -145,11 +142,15 @@ fn run_listed(
         0,
         bytemuck::bytes_of(&StoredPointsUniforms { screen: [WIDTH, HEIGHT], capacity: m, frame, origin: [0.0; 4] }),
     );
-    let layout = points_layout(device);
-    let stages = points_pipelines(device, &layout);
+    static STAGES: OnceLock<(wgpu::BindGroupLayout, StoredPointsStages)> = OnceLock::new();
+    let (layout, stages) = STAGES.get_or_init(|| {
+        let layout = points_layout(device);
+        let stages = points_pipelines(device, &layout);
+        (layout, stages)
+    });
     let group = buffers.bind_group(
         device,
-        &layout,
+        layout,
         &StoredPointsInputs {
             camera: &cameras,
             visible: &visible,
@@ -165,7 +166,7 @@ fn run_listed(
         },
     );
     let mut encoder = device.create_command_encoder(&Default::default());
-    record_points(&mut helio_core::CommandRecorder::from_encoder(&mut encoder), &stages, &group, &buffers);
+    record_points(&mut helio_core::CommandRecorder::from_encoder(&mut encoder), stages, &group, &buffers);
     queue.submit([encoder.finish()]);
     let pixels = u64::from(WIDTH * HEIGHT);
     Frame {
@@ -198,6 +199,7 @@ fn points_own_the_pixels_their_rectangles_hold_with_their_texel_s_colour() {
     assert!((25..=130).contains(&owned.len()), "{} pixels owned", owned.len());
     for &i in &owned {
         let [r, g, b] = unpack_rgb9e5(out.pixels[i][0]);
+        assert_eq!(out.pixels[i][2] & 1, 1, "the plant's type takes no decals");
         // The texel's albedo, as an impostor of a plant with no tint seed.
         assert!((r / 0.2 - 1.0).abs() < 0.02 && (g / 0.4 - 1.0).abs() < 0.02 && (b / 0.1 - 1.0).abs() < 0.02, "{r} {g} {b}");
         assert!(out.depth[i] != 0, "an owned pixel has a depth");
@@ -341,6 +343,7 @@ fn a_point_takes_the_look_of_the_views_facing_the_eye() {
     let (top, bottom) = (owned[0] / WIDTH as usize, owned[owned.len() - 1] / WIDTH as usize);
     for &i in &owned {
         let [r, g, b] = unpack_rgb9e5(out.pixels[i][0]);
+        assert_eq!(out.pixels[i][2] & 1, 1, "the plant's type takes no decals");
         assert!(b < 0.05 && r.max(g) > 0.4 && r.min(g) < 0.01, "the eye's view: {r} {g} {b}");
         if i / WIDTH as usize == top {
             assert!(g > r, "the frame's top is the screen's");
@@ -356,6 +359,32 @@ fn a_point_takes_the_look_of_the_views_facing_the_eye() {
         assert!((look[0] - SURFACE[1]).abs() < 0.01 && (look[1] - 0.5).abs() < 0.01, "{look:?}");
         // Transmission is stored over its range (`IMPOSTOR_TRANSMISSION_SCALE`, 8), which the resolve restores.
         assert!((look[2] - SURFACE[0]).abs() < 0.01 && (look[3] - SURFACE[3] / 8.0).abs() < 0.01, "{look:?}");
+    }
+}
+
+/// A pixel of a plant whose leaves give the light through its own colour and direction holds both beside the normal,
+/// as `points_resolve.wgsl` takes them out.
+#[test]
+fn a_point_carries_its_atlas_s_light_through() {
+    let Some((device, queue)) = software_device() else {
+        eprintln!("skipped: no software adapter");
+        return;
+    };
+    // Tint steps 127, 200, 30 and a directional share of 1.
+    let through = 127 | 127 << 7 | 200 << 15 | 30 << 23;
+    let own = Atlas { through, ..plain() };
+    let out = run(&device, &queue, &row(), Some(&own), 0);
+    let even = run(&device, &queue, &row(), Some(&plain()), 0);
+    assert_eq!(out.ids, even.ids);
+    let owned: Vec<usize> = (0..out.ids.len()).filter(|&i| out.ids[i] != 0).collect();
+    assert!(!owned.is_empty());
+    for i in owned {
+        let (held, plain) = (out.pixels[i], even.pixels[i]);
+        assert_eq!([held[0], held[1], held[3]], [plain[0], plain[1], plain[3]], "all else is the same");
+        assert_eq!((held[2] & 3, plain[2] & 3), (3, 1), "marked, and no decals");
+        let share = held[2] >> 3 & 31;
+        assert_eq!((held[2] >> 1 & 0x7fff_ff80) | share << 2 | share >> 3, through);
+        assert_eq!(held[2] & 4 != 0, f32::from_bits(plain[2]) < 0.0, "the normal's sign");
     }
 }
 

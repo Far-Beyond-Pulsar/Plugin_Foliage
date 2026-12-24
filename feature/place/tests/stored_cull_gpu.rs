@@ -16,12 +16,15 @@ mod common;
 
 use common::{read, software_device, upload};
 use helio_foliage_api::{
-    PlacedInstance, StoredCounters, StoredFoliage, StoredType, StoredTypeGeometry, StoredTypeGpu, StoredVisible,
+    pack_draw_ends, plant_draw_end, PlacedInstance, StoredCounters, StoredFoliage, StoredType, StoredTypeAtlas, StoredTypeGeometry, StoredTypeGpu, StoredVisible,
     CLASS_FAR, CLASS_NEAR, LAYER_KEEP_CLASSIC, LAYER_VIRTUAL_GEOMETRY, STORED_NEAR_LIST_COUNT_WORD,
     STORED_NEAR_LIST_HEADER_WORDS, STORED_NEAR_LIST_OVERFLOW_WORD,
 };
-use helio_mesh_api::{owned_geometry_key, OwnedComposedRow, OwnedGeometryRow, OWNED_GEOMETRY_NOT_READY};
+use helio_mesh_api::{
+    owned_geometry_key, ImpostorReadyRow, OwnedComposedRow, OwnedGeometryRow, IMPOSTOR_MAX_SLOTS, OWNED_GEOMETRY_NOT_READY,
+};
 use helio_pass_foliage_place::{cull_layout, cull_pipelines, StoredCullStages, StoredCullUniforms, CELL_CAPACITY};
+use std::sync::OnceLock;
 use wgpu::util::DeviceExt;
 
 /// Entries the test's visible list holds.
@@ -60,6 +63,11 @@ struct Setup {
     late: Option<Option<f32>>,
     /// Plants the late list holds.
     late_plants: u32,
+    /// Whether type 0's and type 1's impostor atlases are resident, with plants that have none filled in
+    /// (`foliage.fill_missing_stand_ins`); `None`: the setting is off.
+    atlases: Option<[bool; 2]>,
+    /// Where type 0's and type 1's plants stop being drawn (`pack_draw_ends`).
+    draw_ends: [u32; 2],
 }
 
 impl Default for Setup {
@@ -77,6 +85,8 @@ impl Default for Setup {
             last_wall: None,
             late: None,
             late_plants: StoredCullStages::LATE_PLANT_CAPACITY,
+            atlases: None,
+            draw_ends: [0; 2],
         }
     }
 }
@@ -143,14 +153,7 @@ fn cull(device: &wgpu::Device, queue: &wgpu::Queue, setup: &Setup) -> Outcome {
             StoredType { mesh: "a.mesh".into(), materials: String::new(), radius: 2.0, height: 6.0 },
             StoredType { mesh: "b.mesh".into(), materials: String::new(), radius: 1.0, height: 3.0 },
         ],
-        [(0u16, 10.0), (0, 20.0), (0, 30.0), (1, 40.0)].map(|(kind, at)| PlacedInstance {
-            kind,
-            position: [f64::from(at + setup.offset), 0.0, f64::from(at + setup.offset)],
-            yaw_degrees: 0.0,
-            tilt_degrees: [0.0; 2],
-            scale: 1.0,
-            variant: 0,
-        }),
+        [(0u16, 10.0), (0, 20.0), (0, 30.0), (1, 40.0)].map(|(kind, at)| PlacedInstance::upright(kind, [f64::from(at + setup.offset), 0.0, f64::from(at + setup.offset)], 0.0, 1.0)),
     );
     let eye = glam::Vec3::new(0.0, 2.0, 0.0);
     let view = glam::Mat4::look_to_rh(eye, glam::Vec3::new(1.0, 0.0, 1.0).normalize(), glam::Vec3::Y);
@@ -171,6 +174,8 @@ fn cull(device: &wgpu::Device, queue: &wgpu::Queue, setup: &Setup) -> Outcome {
         origin: [0.0, 0.0, 0.0, if setup.vg_compiling { 1.0 } else { 0.0 }],
         points: [setup.point_pixels, 0.25, 0.0, setup.clade_budget as f32],
         clade_eye: [eye.x, eye.y, eye.z, helio_pass_foliage_place::PROXY_MAX_ERROR_PIXELS],
+        stand_in_slots: if setup.atlases.is_some() { IMPOSTOR_MAX_SLOTS } else { 0 },
+        _pad: [0; 3],
         view_height: SCREEN as f32,
         switch_pixels: setup.switch_pixels,
         dissolve_band: 0.0,
@@ -213,8 +218,8 @@ fn cull(device: &wgpu::Device, queue: &wgpu::Queue, setup: &Setup) -> Outcome {
         device,
         "types",
         &[
-            StoredTypeGpu { radius: 2.0, height: 6.0, asset_slot: u32::MAX, flags: 0 },
-            StoredTypeGpu { radius: 1.0, height: 3.0, asset_slot: u32::MAX, flags: 0 },
+            StoredTypeGpu { radius: 2.0, height: 6.0, draw_ends: setup.draw_ends[0], flags: 0 },
+            StoredTypeGpu { radius: 1.0, height: 3.0, draw_ends: setup.draw_ends[1], flags: 0 },
         ],
     );
     let type_handles = upload(device, "type handles", &[[0u32, 2]]);
@@ -229,8 +234,20 @@ fn cull(device: &wgpu::Device, queue: &wgpu::Queue, setup: &Setup) -> Outcome {
     let composed = upload(device, "owned composed", &composed);
 
     let buffers = StoredCullStages::buffers(device, LIST, StoredCullStages::LATE_CELL_CAPACITY, setup.late_plants);
-    let layout = cull_layout(device);
-    let stages = cull_pipelines(device, &layout);
+    static STAGES: OnceLock<(wgpu::BindGroupLayout, StoredCullStages)> = OnceLock::new();
+    let (layout, stages) = STAGES.get_or_init(|| {
+        let layout = cull_layout(device);
+        let stages = cull_pipelines(device, &layout);
+        (layout, stages)
+    });
+    // Every type has an atlas key; only the resident ones are in the meshes' table.
+    let atlas_key = |kind: u128| 100 + kind;
+    let type_atlas = upload(device, "type atlas", &[0, 1].map(|kind| StoredTypeAtlas::of(Some(atlas_key(kind)))));
+    let held = setup.atlases.unwrap_or([true, true]);
+    let mut ready: Vec<ImpostorReadyRow> =
+        [0u32, 1].into_iter().filter(|&kind| held[kind as usize]).map(|kind| ImpostorReadyRow::new(atlas_key(kind.into()), kind)).collect();
+    ready.push(ImpostorReadyRow::PADDING);
+    let ready = upload(device, "ready", &ready);
     let pools = [
         &cameras_buffer,
         &instances,
@@ -245,9 +262,11 @@ fn cull(device: &wgpu::Device, queue: &wgpu::Queue, setup: &Setup) -> Outcome {
         &owned,
         &layer_rows,
         &composed,
+        &type_atlas,
+        &ready,
     ];
     let last_depth = wall(device, queue, setup.last_wall);
-    let group = buffers.bind_group(device, &layout, &first_uniforms, &last_depth, &pools);
+    let group = buffers.bind_group(device, layout, &first_uniforms, &last_depth, &pools);
     for _ in 0..setup.frames.max(1) {
         let mut encoder = device.create_command_encoder(&Default::default());
         stages.record(&mut helio_core::CommandRecorder::from_encoder(&mut encoder), &group, &buffers, true);
@@ -257,7 +276,7 @@ fn cull(device: &wgpu::Device, queue: &wgpu::Queue, setup: &Setup) -> Outcome {
     let first = counters_now();
     if let Some(depth) = setup.late {
         let depth = wall(device, queue, depth);
-        let group = buffers.bind_group(device, &layout, &late_uniforms, &depth, &pools);
+        let group = buffers.bind_group(device, layout, &late_uniforms, &depth, &pools);
         let mut encoder = device.create_command_encoder(&Default::default());
         stages.record_late(&mut helio_core::CommandRecorder::from_encoder(&mut encoder), &group, &buffers);
         queue.submit([encoder.finish()]);
@@ -311,6 +330,47 @@ fn a_layer_without_the_flag_draws_its_near_plants_with_the_classic_drawer() {
     assert_eq!(out.classes.len(), 4, "every plant is in view: {:?}", out.classes);
     assert!(out.classes.iter().all(|&(_, class)| class == CLASS_NEAR), "{:?}", out.classes);
     assert_eq!((out.counters.near, out.counters.far), (4, 0));
+}
+
+/// A plant past its kind's draw distance is in no list, whatever would have drawn it, and is counted.
+#[test]
+fn a_plant_past_its_kinds_draw_distance_is_not_listed() {
+    let Some((device, queue)) = software_device() else {
+        eprintln!("skipped: no software adapter");
+        return;
+    };
+    let plants = |out: &Outcome| out.classes.iter().map(|&(plant, _)| plant).collect::<Vec<_>>();
+    // Type 0's plants have their middles 14.2, 28.3 and 42.4 m from the eye, type 1's is not limited.
+    let ends = [pack_draw_ends(35.0, 35.0), 0];
+    for setup in [
+        Setup::default(),
+        Setup { switch_pixels: 10_000.0, ..Setup::default() },
+        Setup { flags: LAYER_VIRTUAL_GEOMETRY, placements: [100, 100], clade_budget: 1 << 19, frames: 2, ..Setup::default() },
+    ] {
+        let out = cull(&device, &queue, &Setup { draw_ends: ends, ..setup });
+        assert_eq!((plants(&out), out.word(StoredCullStages::W_ENDED)), (vec![0, 1, 3], 1));
+        assert_eq!(plants(&cull(&device, &queue, &setup)), [0, 1, 2, 3]);
+    }
+    let points = Setup { switch_pixels: 10_000.0, point_pixels: 10_000.0, draw_ends: ends, ..Setup::default() };
+    assert_eq!(cull(&device, &queue, &points).points.len(), 3);
+    // Inside the fade a plant ends where the Rust twin says.
+    for end in [30.0, 60.0, 90.0, 120.0] {
+        let fade = pack_draw_ends(5.0, end);
+        let out = cull(&device, &queue, &Setup { draw_ends: [fade; 2], ..Setup::default() });
+        let kept: Vec<u32> = (0..4u32)
+            .filter(|&plant| {
+                let (along, up) = if plant < 3 { (10.0 * (plant + 1) as f32, 1.0) } else { (40.0, -0.5) };
+                glam::Vec3::new(along, up, along).length() < plant_draw_end(fade, plant).unwrap()
+            })
+            .collect();
+        assert_eq!(plants(&out), kept, "fade 5 to {end} m");
+    }
+    // A cell with every kind past its end is left whole, its plants counted.
+    let far = Setup { offset: 700.0, draw_ends: [pack_draw_ends(0.0, 100.0); 2], ..Setup::default() };
+    let out = cull(&device, &queue, &far);
+    assert_eq!((out.counters.cells, out.counters.tested, out.word(StoredCullStages::W_ENDED)), (0, 0, 4));
+    let one_unlimited = cull(&device, &queue, &Setup { draw_ends: [far.draw_ends[0], 0], ..far });
+    assert_eq!((plants(&one_unlimited), one_unlimited.word(StoredCullStages::W_ENDED)), (vec![3], 3));
 }
 
 #[test]
@@ -377,6 +437,49 @@ fn the_clade_budget_keeps_the_nearest_plants_as_clades_and_lists_the_rest_far() 
     // A budget that holds them all: every one is drawn as its Clade.
     let out = cull(&device, &queue, &Setup { clade_budget: 1 << 19, ..setup });
     assert!(out.classes.iter().all(|&(_, class)| class == CLASS_NEAR), "{:?}", out.classes);
+}
+
+#[test]
+fn a_plant_too_small_for_its_geometry_draws_as_its_clade_until_its_atlas_is_resident() {
+    let Some((device, queue)) = software_device() else {
+        eprintln!("skipped: no software adapter");
+        return;
+    };
+    // Every plant is past the switch size. Type 0 (plants 0 to 2) is a Clade of 100 clusters, type 1 is not.
+    let setup = Setup {
+        flags: LAYER_VIRTUAL_GEOMETRY,
+        switch_pixels: 10_000.0,
+        placements: [100, 0],
+        clade_budget: 1 << 19,
+        frames: 2,
+        atlases: Some([true, true]),
+        ..Setup::default()
+    };
+    let gone = |out: &Outcome| (out.word(StoredCullStages::W_MISSING), out.word(StoredCullStages::W_FILLED));
+    let far = |out: &Outcome| out.classes.iter().all(|&(_, class)| class == CLASS_FAR) && out.near.is_empty();
+    // Atlases resident: impostors, as without the setting.
+    let out = cull(&device, &queue, &setup);
+    assert!(far(&out), "{:?}", out.classes);
+    assert_eq!(gone(&out), (0, 0));
+    // None resident: the Clades draw at that size too; the plant with no Clade has nothing, and is counted.
+    let bare = Setup { atlases: Some([false, false]), ..setup };
+    let out = cull(&device, &queue, &bare);
+    assert_eq!(out.classes, vec![(0, CLASS_NEAR), (1, CLASS_NEAR), (2, CLASS_NEAR), (3, CLASS_FAR)]);
+    assert_eq!((out.near.clone(), gone(&out)), (vec![0, 1, 2], (1, 3)));
+    // Only what lacks its atlas changes form.
+    let out = cull(&device, &queue, &Setup { atlases: Some([true, false]), ..setup });
+    assert!(far(&out), "{:?}", out.classes);
+    assert_eq!(gone(&out), (1, 0));
+    // The Clade budget bounds them, nearest first, and what it leaves out is counted.
+    let out = cull(&device, &queue, &Setup { clade_budget: 150, ..bare });
+    assert_eq!((out.near.clone(), gone(&out)), (vec![0], (3, 1)));
+    // Small enough to be points: the same.
+    let out = cull(&device, &queue, &Setup { point_pixels: 10_000.0, ..bare });
+    assert_eq!((out.near.clone(), out.points.len(), gone(&out)), (vec![0, 1, 2], 1, (1, 3)));
+    // Off: listed far, whether or not anything can draw them.
+    let out = cull(&device, &queue, &Setup { atlases: None, ..setup });
+    assert!(far(&out), "{:?}", out.classes);
+    assert_eq!(gone(&out), (0, 0));
 }
 
 #[test]

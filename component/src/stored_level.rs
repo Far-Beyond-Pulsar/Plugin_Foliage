@@ -12,9 +12,9 @@
 //! path fragments per category, paths that never are plants, and a size rule
 //! for meshes a level flags as streamed plants that no path rule names.
 
+use glam::{EulerRot, Quat, Vec3};
 use helio_foliage_api::{
-    DEFAULT_CELL_EDGE, MAX_CELLS_PER_LAYER, MAX_LAYERS, MAX_TILT_DEGREES, PlacedInstance,
-    StoredFoliage, StoredType,
+    DEFAULT_CELL_EDGE, MAX_CELLS_PER_LAYER, MAX_LAYERS, PlacedInstance, StoredFoliage, StoredType,
 };
 use serde::de::{MapAccess, Visitor};
 use serde::ser::SerializeMap;
@@ -137,7 +137,9 @@ pub type TypeSize<'a> = &'a dyn Fn(&str) -> (f32, f32);
 /// (radius, height) of a glTF's meshes at scale 1, metres: from the `POSITION` accessors' bounds (the
 /// other accessors, normals and the like, carry no bounds or unrelated ones). The radius is the widest
 /// distance of the bounds from the vertical axis through the origin, the height the top above it; `None`
-/// when the file names no positions with bounds or the mesh has no height.
+/// when the file names no positions with bounds or the mesh has no height. A mesh that hangs from its
+/// origin (more of it below than above) gets the radius of the sphere that holds it below too: a
+/// type's sphere is centred half its height up.
 pub fn gltf_size(json: &Value) -> Option<(f32, f32)> {
     let accessors = json["accessors"].as_array()?;
     let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
@@ -169,7 +171,13 @@ pub fn gltf_size(json: &Value) -> Option<(f32, f32)> {
         .max(hi[0].abs())
         .max(lo[2].abs())
         .max(hi[2].abs());
-    (hi[1] > lo[1]).then_some((wide, hi[1].max(0.0)))
+    let height = hi[1].max(0.0);
+    let radius = if -lo[1] > height {
+        wide.max(height * 0.5 - lo[1])
+    } else {
+        wide
+    };
+    (hi[1] > lo[1]).then_some((radius, height))
 }
 
 /// A layer's cells must fit what the cull visits ([`MAX_CELLS_PER_LAYER`]): the cell edge doubles
@@ -459,17 +467,17 @@ pub fn extract(
         let position = triple("position", 0.0);
         let rotation = triple("rotation", 0.0);
         let scale = triple("scale", 1.0);
-        let limit = MAX_TILT_DEGREES;
+        // The level's own order of the three turns (`pulsar_scene_model::hierarchy_transform`).
+        let [pitch, yaw, roll] = rotation.map(|degrees| (degrees as f32).to_radians());
+        let turn = Quat::from_euler(EulerRot::YXZ, yaw, pitch, roll);
         layer.placed.push(PlacedInstance {
-            kind,
-            position,
-            yaw_degrees: rotation[1] as f32,
-            tilt_degrees: [
-                (rotation[0] as f32).clamp(-limit, limit),
-                (rotation[2] as f32).clamp(-limit, limit),
-            ],
-            scale: ((scale[0] + scale[1] + scale[2]) / 3.0) as f32,
             variant: (layer.placed.len() & 0xffff) as u16,
+            ..PlacedInstance::new(
+                kind,
+                position,
+                turn,
+                Vec3::from_array(scale.map(|s| s as f32)),
+            )
         });
         taken.push(id.to_string());
     });
@@ -515,6 +523,7 @@ pub fn add_layer(level: &mut impl LevelDoc, category: &str, file: &str) -> Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::Mat3;
     use serde_json::json;
 
     /// A plant object: a mesh on an otherwise empty object at (x, 1, 5), scale 0.5.
@@ -569,10 +578,32 @@ mod tests {
         assert_eq!(level["components"].as_object().unwrap().len(), 4);
         for layer in &out.layers {
             let p: Vec<_> = layer.stored.iter_placed().collect();
-            assert!(p.iter().all(|p| (p.scale - 0.5).abs() < 0.01
-                && (p.yaw_degrees - 90.0).abs() < 0.02
+            // The pose the level gives an object of those angles.
+            let turn = Mat3::from_rotation_y(90f32.to_radians())
+                * Mat3::from_rotation_x(1f32.to_radians())
+                * Mat3::from_rotation_z(-2f32.to_radians());
+            assert!(p.iter().all(|p| (p.matrix() * 2.0).abs_diff_eq(turn, 0.004)
                 && (p.position[1] - 1.0).abs() < 0.01));
         }
+    }
+
+    /// An object that hangs upside down, is stretched and mirrored keeps all of it.
+    #[test]
+    fn a_plant_keeps_its_whole_transform() {
+        let mut level = level_of(&[("assets/fab/trees/a/a.mesh", true)]);
+        level["objects"][1]["transform"]["rotation"] = json!([170.0, 40.0, -75.0]);
+        level["objects"][1]["transform"]["scale"] = json!([-1.0, 2.0, 0.5]);
+        let out = extract(&mut level, &PlantRules::default(), None, &|_| (3.0, 9.0));
+        let kept = out.layers[0].stored.iter_placed().next().unwrap();
+        let want = Mat3::from_rotation_y(40f32.to_radians())
+            * Mat3::from_rotation_x(170f32.to_radians())
+            * Mat3::from_rotation_z(-75f32.to_radians())
+            * Mat3::from_diagonal(Vec3::new(-1.0, 2.0, 0.5));
+        assert!(
+            kept.matrix().abs_diff_eq(want, 1e-3),
+            "{} {want}",
+            kept.matrix()
+        );
     }
 
     #[test]
@@ -638,14 +669,7 @@ mod tests {
     fn a_layer_with_too_many_cells_gets_larger_cells() {
         const COUNT: usize = MAX_CELLS_PER_LAYER as usize + 1000;
         let placed: Vec<PlacedInstance> = (0..COUNT)
-            .map(|i| PlacedInstance {
-                kind: 0,
-                position: [i as f64 * 1.5, 1.0, 0.5],
-                yaw_degrees: 0.0,
-                tilt_degrees: [0.0; 2],
-                scale: 1.0,
-                variant: 0,
-            })
+            .map(|i| PlacedInstance::upright(0, [i as f64 * 1.5, 1.0, 0.5], 0.0, 1.0))
             .collect();
         let types = vec![StoredType {
             mesh: "a.mesh".into(),

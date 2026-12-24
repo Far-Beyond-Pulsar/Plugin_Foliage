@@ -11,6 +11,7 @@ default = ["gpu"]
 # server's components take their values from.
 gpu = [
     "dep:helio-core",
+    "helio-mesh-api/gpu",
 ]
 # Row components for standalone hosts (`host_rows`): examples and tests
 # enable it (through the placement crate's `host-rows`); engines derive the
@@ -24,6 +25,8 @@ pulsar_reflection = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
 helio-core = { workspace = true, optional = true }
+# The 32-byte placement a stored plant at any rotation is packed as (`MeshInstanceRecord`).
+helio-mesh-api = { path = "../../meshes/api", default-features = false }
 pulsar_scenedb = { workspace = true }
 bytemuck = { workspace = true, features = ["derive"] }
 glam = { workspace = true }

@@ -296,6 +296,16 @@ test = "none: no named test covers the stored-foliage rows yet"
 status = "unverified"
 
 [[buffer]]
+key = "foliage_stored_limited_rows"
+producers = []
+consumers = ["foliage_component", "helio-pass-foliage-place"]
+owner = "plugins/vendor/foliage/component"
+disposition = "keep: the layer rows' buffer under a second name, published only while a shown layer's type has a draw distance; its presence is read, not its content"
+target_contract = ".agents/FOLIAGE_STORED_PLAN.md"
+test = "foliage_component::stored_host (a_draw_distance_makes_a_new_canopy_and_keeps_what_was_loaded)"
+status = "unverified"
+
+[[buffer]]
 key = "foliage_stored_type_atlas"
 producers = []
 consumers = ["foliage_component", "helio-pass-foliage-place"]

@@ -11,10 +11,12 @@ use helio_foliage_api::{GLOBAL_WIND_MARK_WORD, WIND_SOURCE_ROW_BYTES};
 
 /// `FoliageSourceRow`: the foliage type row (32 words; its density first),
 /// the layer (half extent, infinite flag, altitude min and max) and the
-/// wind row (12 words).
-pub const FOLIAGE_SOURCE_ROW_BYTES: u64 = 48 * 4;
+/// wind row.
+pub const FOLIAGE_SOURCE_ROW_BYTES: u64 = (FOLIAGE_TYPE_WORDS + 4 + WIND_WORDS) as u64 * 4;
 /// Words of a foliage type row ([`crate::GpuFoliageType`]).
 const FOLIAGE_TYPE_WORDS: u32 = (std::mem::size_of::<crate::GpuFoliageType>() / 4) as u32;
+/// Words of a wind row.
+const WIND_WORDS: u32 = (size_of::<helio_foliage_api::FoliageWindRow>() / 4) as u32;
 /// A foliage source row's wind `_pad[0]` (36 + 10): 1 when the component
 /// opts out of the global wind.
 const FOLIAGE_OWN_WIND_WORD: u32 = FOLIAGE_TYPE_WORDS + 4 + 10;
@@ -65,7 +67,7 @@ pub fn scene_rows(device: &wgpu::Device, keys: RowJoinKeys, sources: FoliageRowS
                 FOLIAGE_LAYERS_KEY,
                 sources.foliage,
                 FOLIAGE_SOURCE_ROW_BYTES,
-                8,
+                (size_of::<helio_foliage_api::FoliageLayerRow>() / 4) as u32,
                 GATE_HIDDEN,
             )
             .placed_by(LAYERS_PLACEMENT)
@@ -77,11 +79,11 @@ pub fn scene_rows(device: &wgpu::Device, keys: RowJoinKeys, sources: FoliageRowS
                 FOLIAGE_WIND_KEY,
                 sources.foliage,
                 FOLIAGE_SOURCE_ROW_BYTES,
-                12,
+                WIND_WORDS,
                 GATE_HIDDEN,
             )
             .packed(1)
-            .slice(FOLIAGE_TYPE_WORDS + 4, 12)
+            .slice(FOLIAGE_TYPE_WORDS + 4, WIND_WORDS)
             .gated_on(0)
             .over(
                 RowTable::new(
@@ -89,7 +91,7 @@ pub fn scene_rows(device: &wgpu::Device, keys: RowJoinKeys, sources: FoliageRowS
                     FOLIAGE_WIND_KEY,
                     sources.wind,
                     WIND_SOURCE_ROW_BYTES,
-                    12,
+                    WIND_WORDS,
                     0,
                 )
                 .gated_on(GLOBAL_WIND_MARK_WORD),
@@ -100,10 +102,10 @@ pub fn scene_rows(device: &wgpu::Device, keys: RowJoinKeys, sources: FoliageRowS
                     FOLIAGE_WIND_KEY,
                     sources.foliage,
                     FOLIAGE_SOURCE_ROW_BYTES,
-                    12,
+                    WIND_WORDS,
                     GATE_HIDDEN,
                 )
-                .slice(FOLIAGE_TYPE_WORDS + 4, 12)
+                .slice(FOLIAGE_TYPE_WORDS + 4, WIND_WORDS)
                 .gated_on(FOLIAGE_OWN_WIND_WORD),
             ),
         ],
