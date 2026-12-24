@@ -336,14 +336,25 @@ fn chart_noise(coord: vec2<i32>, uv: vec2<f32>, span: u32, e: i32, salt: u32) ->
     return mix(a, b, s.y);
 }
 
-/// Type `t`'s patch weight at the candidate (`0..1`): bare where its noise is low, by its
+/// What tells a type from the others growing beside it: its colours, height, blades and
+/// ground. Never its row: rows are packed in the order the components sit in memory,
+/// which differs from one load of a level to the next.
+fn type_look(ty: FoliageType) -> u32 {
+    return frame_hash(ty.base_color
+        ^ rotl(ty.tip_color, 7u)
+        ^ rotl(bitcast<u32>(ty.height_max), 13u)
+        ^ rotl(ty.blades_per_tuft, 19u)
+        ^ rotl(ty.ground_mask, 26u));
+}
+
+/// The type's patch weight at the candidate (`0..1`): bare where its noise is low, by its
 /// strength. Two octaves, so patches have ragged edges.
-fn patch_weight(ty: FoliageType, t: u32, coord: vec2<i32>, uv: vec2<f32>, span: u32) -> f32 {
+fn patch_weight(ty: FoliageType, coord: vec2<i32>, uv: vec2<f32>, span: u32) -> f32 {
     if ty.patch_scale <= 0.0 || ty.patch_strength <= 0.0 {
         return 1.0;
     }
     let e = clamp(i32(round(log2(ty.patch_scale / 8.0))), -8, 16);
-    let salt = t * 0x27d4eb2fu + 0x165667b1u;
+    let salt = select(type_look(ty), ty.seed, ty.seed != 0u) * 0x27d4eb2fu + 0x165667b1u;
     let n = 0.7 * chart_noise(coord, uv, span, e, salt) + 0.3 * chart_noise(coord, uv, span, e - 2, salt ^ 0x9e3779b9u);
     let f = smoothstep(0.38, 0.62, n);
     return mix(1.0 - clamp(ty.patch_strength, 0.0, 1.0), 1.0, f);
@@ -626,22 +637,28 @@ fn cs_place(
                 for (var t = 0u; t < type_limit; t++) {
                     let ty = types[t];
                     if type_grows(ty, g.ground, slope_cos, g.h) {
-                        sum += ty.density * patch_weight(ty, t, coord, uv, band.tile_span);
+                        sum += ty.density * patch_weight(ty, coord, uv, band.tile_span);
                     }
                 }
                 let wanted = sum * place.density_multiplier * band.share;
                 let roll = hash_to_unit(rotl(seed, 17u)) * max(band.grid_density, 1.0e-6);
                 if roll < wanted {
-                    // Which type: the roll's place in the cumulative densities.
-                    let pick = hash_to_unit(rotl(seed, 5u)) * sum;
+                    // Which type: each draws a wait by its look, shorter the denser it
+                    // grows, and the shortest wins. That is each type by its share of the
+                    // sum, whatever order the rows are in.
                     var type_id = 0u;
-                    var running = 0.0;
+                    var shortest = 1.0e30;
                     for (var t = 0u; t < type_limit; t++) {
                         let ty = types[t];
                         if !type_grows(ty, g.ground, slope_cos, g.h) { continue; }
-                        type_id = t;
-                        running += ty.density * patch_weight(ty, t, coord, uv, band.tile_span);
-                        if pick < running { break; }
+                        let weight = ty.density * patch_weight(ty, coord, uv, band.tile_span);
+                        if weight <= 0.0 { continue; }
+                        let draw = hash_to_unit(frame_hash(rotl(seed, 5u) ^ type_look(ty)));
+                        let wait = -log(max(draw, 1.0e-8)) / weight;
+                        if wait < shortest {
+                            shortest = wait;
+                            type_id = t;
+                        }
                     }
                     let blades_in_tuft = tuft_blades(types[type_id], hash_to_unit(rotl(seed, 3u)));
                     count = select(1u, blades_in_tuft, blade_records);

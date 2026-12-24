@@ -14,7 +14,7 @@ pub struct FoliageTypeRow {
     pub wind_response: [f32; 3],
     pub interaction_stiffness: f32,
     pub material_id: u32,
-    pub density_layer: u32,
+    pub seed: u32,
     pub kind_and_flags: u32,
     pub mesh_or_impostor_id: u32,
     pub base_color: u32,

@@ -299,7 +299,7 @@ impl ApplicationHandler for App {
             interaction_stiffness: 6.0,
             material_id: grass_mat.index(),
             altitude_range: [f32::MIN, f32::MAX],
-            density_layer: 0,
+            seed: 0,
             kind_and_flags: pack_kind_and_flags(
                 FoliageKind::Blade,
                 FOLIAGE_FLAG_TWO_SIDED | FOLIAGE_FLAG_RECEIVES_INTERACTION,
