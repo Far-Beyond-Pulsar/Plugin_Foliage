@@ -9,6 +9,8 @@ name = "foliage_editor"
 
 [dependencies]
 foliage_component = { workspace = true }
+# The converter command reads the world it changes.
+pulsar_scenedb = { workspace = true }
 # The level editor UI the root registers through its extension points
 # (`ui_level_editor::extend`).
 ui_level_editor = { workspace = true }

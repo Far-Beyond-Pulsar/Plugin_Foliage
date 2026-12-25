@@ -40,6 +40,22 @@ draw phases and api crates.
 - **Its standalone hosts also compose**: `helio-pass-gi` (gi); `helio-light-api, helio-light-host` (lights); `helio-mats` (materials); `helio-mesh-api, helio-mesh-host, helio-pass-forward-lit` (meshes); `helio-pass-sky` (sky) (demos and GPU tests
   draw a whole scene; the plugin itself does not depend on these).
 
+## Editing stored plants
+
+New, not yet verified by a build or run (design and limits: Pulsar-Native's `.agents/FOLIAGE_VOLUME_PLAN.md`, V4).
+
+- A selected plant can be deleted or moved with the gizmo, and undone. Saving the level writes the volume's edits
+  back to its file.
+- Safeguards of that save: the file is replaced whole or left as it was, and a layer too large to load is refused.
+  A file changed on disk drops the unsaved edits, with a warning. Of two volumes that edited one file apart, only
+  the first is saved (warning). In a shared project only the machine that owns the files writes them. A stroke not
+  yet on the undo stack is made its own step before an undo.
+- The Foliage mode's tools work on stored volumes: Paint (fills to the palette mesh's density), Scatter (random
+  plants, once a click), Replace type and Erase. A stroke is one undo step. A volume takes only the types its file
+  already has, so one with no file cannot be painted.
+- "Convert trees to foliage volumes" turns the selected plant objects (all, with nothing selected) into one file
+  and one volume per category. Undoing it leaves the files.
+
 ## Draw distances of a foliage volume
 
 `FoliageVolume.draw_distances` is a list of entries `{ "mesh", "fade_start", "draw_distance" }`, in metres from the
