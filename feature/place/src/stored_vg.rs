@@ -1,12 +1,12 @@
 //! Stored foliage drawn near the camera with virtual geometry: the pass that turns the cull's near
-//! list into the instances the meshes' virtual-geometry run draws ([`helio_mesh_api::VgRun::FOLIAGE`]).
+//! list into instances of the frame's virtual-geometry run ([`helio_mesh_api::VgPublished`]).
 //!
 //! A stored plant has no entity, so the scene's virtual-geometry instances never hold it. This pass
 //! reads the plants [`crate::StoredCullPass`] listed with the near class, looks up each type's
 //! geometry in the meshes' rows (`helio_mesh_api::OWNED_GEOMETRY`: the asset's slot, its sections'
 //! object row templates), and writes [`helio_mesh_api::GpuVgInstance`] rows and an object row a
-//! section, placed where the plant stands. The run culls, rasterises and shades them like any
-//! instances, against the depth the drawers before it left. `shaders/stored_vg.wgsl` has the stages.
+//! section, placed where the plant stands. The run culls, rasterises and shades them with the
+//! scene's meshes, in one cut. `shaders/stored_vg.wgsl` has the stages.
 //!
 //! A plant of a composed type (`helio_mesh_api::OWNED_COMPOSED`, a Clade) is drawn plant first:
 //!
@@ -21,13 +21,14 @@
 //!   placement whose bounds are not known is always written.
 //!
 //! The rows are packed and counted: the count is published under the run's
-//! `VgRun::instance_count` key, and every row past it is zero, kept so by a trim of the rows
+//! `VgPublished::count` key, and every row past it is zero, kept so by a trim of the rows
 //! between this frame's count and the last one's (never a clear of the buffer).
 //!
 //! Virtual geometry is opt-in per layer (`FoliageVolume::virtual_geometry`): the cull lists a
 //! plant near only for a layer that asked and a type whose asset is resident. This pass is a graph
-//! member, and the run's gate open, only while some layer's flag is set (`holds_rows` of the flags'
-//! column: every word zero is dead rows), so with no layer asking nothing of it is scheduled.
+//! member, and its gate open, only while some layer's flag is set (`holds_rows` of the flags'
+//! column: every word zero is dead rows), so with no layer asking nothing of it is scheduled
+//! and the run draws the scene's rows alone.
 //!
 //! Cost follows the near plants (the cull's near list, `helio_foliage_api::STORED_NEAR_LIST`, when
 //! it is published; else one lane a listed plant), then the placements of the plants drawn as
@@ -41,7 +42,7 @@
 use helio_core::graph::ports::{Buffer, Io, Opt, Port, PortDecl, Ports, Texture};
 use helio_core::{PassIo, PortReads};
 use crate::stored_pass::PoolPorts;
-use helio_mesh_api::{vg_run_instances, VgRunInstances};
+use helio_mesh_api::{vg_published_instances, VgPublishedInstances};
 use helio_foliage_api::{STORED_CELLS, STORED_INSTANCES, STORED_LAYER_ROWS, STORED_TYPES, STORED_TYPE_GEOMETRY};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -155,10 +156,10 @@ pub struct StoredVgUniforms {
 
 const _: () = assert!(std::mem::size_of::<StoredVgUniforms>() == 80);
 
-/// The run's columns: where its cull and shading read what this pass writes.
-const RUN: VgRunInstances = match vg_run_instances(&VgRun::FOLIAGE) {
+/// The columns the frame's virtual-geometry run reads this pass's rows from.
+const PUBLISHED: VgPublishedInstances = match vg_published_instances(&VgRun::DIRECT) {
     Some(columns) => columns,
-    None => panic!("the foliage run reads published instances"),
+    None => panic!("the frame's run draws published instances"),
 };
 
 fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
@@ -273,7 +274,7 @@ pub struct StoredVgBuffers {
     /// The compose and trim stages' dispatches, copied from `work`.
     pub compose_dispatch: wgpu::Buffer,
     pub trim_dispatch: wgpu::Buffer,
-    /// The run's count (`VgRun::instance_count`): word 0 the rows of `instances` written this frame.
+    /// The run's count (`VgPublished::count`): word 0 the rows of `instances` written this frame.
     /// Kept across frames (its second word is where the next frame's trim starts).
     pub count: wgpu::Buffer,
     /// Bound as the composed plants and placements while the meshes publish none.
@@ -606,7 +607,7 @@ pub struct VgPorts {
     instances: Port<Buffer>,
     objects: Port<Buffer>,
     count: Port<Buffer>,
-    composed: Option<Port<Buffer>>,
+    composed_parts: Port<Buffer>,
 }
 
 impl Ports for VgPorts {
@@ -632,19 +633,16 @@ impl Ports for VgPorts {
             counters: io.maybe("stored_counters", STORED_COUNTERS),
             hiz: io.maybe("hiz", helio_frame_api::depth::HIZ),
             near_list: io.maybe("stored_near_list", STORED_NEAR_LIST),
-            instances: io.publish("vg_instances", RUN.instances),
-            objects: io.publish("vg_objects", RUN.objects),
-            count: io.publish(
-                "vg_instance_count",
-                RUN.count.expect("the foliage run seeds from a published count"),
-            ),
-            composed: RUN.composed.map(|composed| io.publish("vg_composed_parts", composed)),
+            instances: io.publish("vg_instances", PUBLISHED.instances),
+            objects: io.publish("vg_objects", PUBLISHED.objects),
+            count: io.publish("vg_instance_count", PUBLISHED.count),
+            composed_parts: io.publish("vg_composed_parts", PUBLISHED.composed_parts),
         }
     }
 }
 
 impl StoredVgPass {
-    /// The pass; it opens `gate` (the run's passes) while it is a member.
+    /// The pass; it opens `gate` (some layer draws with virtual geometry) while it is a member.
     pub fn new(device: &wgpu::Device, gate: VgRunGate) -> Self {
         let bgl = vg_layout(device);
         gate.set(false);
@@ -698,7 +696,7 @@ impl StoredVgPass {
     /// Reads from `live` whether a composed plant's placements are tested against the last frame's depth
     /// pyramid before their rows are written (`foliage.clade_placement_depth_cull`). That test has no second chance: a
     /// placement the last frame's depth hid and this frame shows would be drawn a frame late. Off (the
-    /// default), every placement in view is written and the meshes' foliage run decides by depth in two
+    /// default), every placement in view is written and the run decides by depth in two
     /// passes (the last frame's depth, then this frame's), so nothing that shows is missing.
     pub fn with_live(mut self, live: crate::StoredLive) -> Self {
         self.live = live;
@@ -764,7 +762,7 @@ impl RenderPass for StoredVgPass {
     }
 
     /// A member only while some layer asked for virtual geometry: the layers' flags column holds a
-    /// non-zero word. The run's passes follow through the gate (the graph asks this pass before them).
+    /// non-zero word. The cull reads the gate.
     fn is_member(&mut self, scene: &mut helio_core::SceneContent<'_>) -> bool {
         // Every layer hidden: the run leaves the graph until one shows again.
         self.wanted = scene.holds_rows(STORED_LAYER_FLAGS.name())
@@ -795,11 +793,9 @@ impl RenderPass for StoredVgPass {
         ports.publish_buffer(self.io.instances, &self.buffers.instances);
         ports.publish_buffer(self.io.objects, &self.buffers.objects);
         ports.publish_buffer(self.io.count, &self.buffers.count);
-        // The run's part table: the meshes' (`OWNED_COMPOSED_PARTS`), else a stand-in no instance reads.
-        if let Some(port) = self.io.composed {
-            let parts = self.composed_parts.as_ref().unwrap_or(&self.parts_stand_in);
-            ports.publish_buffer(port, parts);
-        }
+        // The part table is the meshes' (`OWNED_COMPOSED_PARTS`), else a stand-in no instance reads.
+        let parts = self.composed_parts.as_ref().unwrap_or(&self.parts_stand_in);
+        ports.publish_buffer(self.io.composed_parts, parts);
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
@@ -1068,13 +1064,5 @@ mod tests {
         assert_eq!(hiz_mips(0, 0), 1);
         assert_eq!(hiz_mips(256, 128), 9);
         assert_eq!(hiz_mips(2560, 1440), 12);
-    }
-
-    #[test]
-    fn the_run_publishes_where_the_meshes_read() {
-        assert_eq!(RUN.instances.name, "vg_foliage_instances");
-        assert_eq!(RUN.objects.name, "vg_foliage_objects");
-        assert_eq!(RUN.count.map(|count| count.name), VgRun::FOLIAGE.instance_count);
-        assert!(!VgRun::FOLIAGE.chained());
     }
 }
