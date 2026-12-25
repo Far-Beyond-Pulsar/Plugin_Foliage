@@ -1088,7 +1088,7 @@ impl RenderPass for StoredCullPass {
             cell_capacity: CELL_CAPACITY,
             sway_lean: self.sway.lean_bound(),
             view_height: ctx.height as f32,
-            switch_pixels: self.switch.pixels,
+            switch_pixels: self.switch.size.at(ctx.render_scale()),
             dissolve_band: self.switch.dissolve_band,
             draw_distance: self.draw_distance,
             origin: {
@@ -1101,12 +1101,12 @@ impl RenderPass for StoredCullPass {
             points: [
                 // Points need the thumbs of each atlas: without them nothing would draw them.
                 if self.io.pools.handle(ctx, helio_mesh_api::IMPOSTOR_THUMBS.name()).is_some() {
-                    live.point_pixels
+                    live.point_size.at(ctx.render_scale())
                 } else {
                     0.0
                 },
                 POINT_BAND,
-                live.thin_pixels,
+                live.thin_size.at(ctx.render_scale()),
                 budget as f32,
             ],
             clade_eye: {

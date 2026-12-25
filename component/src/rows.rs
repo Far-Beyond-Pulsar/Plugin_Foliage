@@ -217,11 +217,7 @@ pub fn render_features() -> helio_feature_api::FeatureSet {
 pub fn configure_renderer(config: helio::RendererConfig) -> helio::RendererConfig {
     use helio_pass_foliage_place::{StoredLive, StoredLiveValues};
     let mut config = config.with_feature(project_foliage_settings());
-    config.features.insert_scaled(|scale| {
-        StoredLive::from_source(move || {
-            StoredLiveValues::from(&project_foliage_settings()).at_scale(scale)
-        })
-    });
+    config.features.insert(StoredLive::from_source(|| StoredLiveValues::from(&project_foliage_settings())));
     config
 }
 

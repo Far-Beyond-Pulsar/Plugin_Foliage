@@ -148,7 +148,7 @@ impl RenderPass for StoredPointsResolvePass {
     /// A member while far plants are drawn as points.
     fn is_member(&mut self, scene: &mut helio_core::SceneContent<'_>) -> bool {
         // As `StoredPointsPass`: with no layer drawn the pixel buffers are not written, so not read.
-        self.live.get().point_pixels > 0.0
+        self.live.get().point_size.0 > 0.0
             && scene.scene_buffers().is_some_and(helio_pass_foliage_place::lists_layers)
     }
 

@@ -319,7 +319,7 @@ impl RenderPass for StoredPointsPass {
     /// A member while far plants are drawn as points.
     fn is_member(&mut self, scene: &mut helio_core::SceneContent<'_>) -> bool {
         // With no layer drawn (all hidden) there is no list to rasterize, and nothing to clear for.
-        self.live.get().point_pixels > 0.0
+        self.live.get().point_size.0 > 0.0
             && scene.scene_buffers().is_some_and(crate::stored_pass::lists_layers)
     }
 

@@ -920,7 +920,7 @@ impl RenderPass for StoredExpandPass {
                 .map_or(0, |sources| far_split(self.bands, sources.far_quad_distance()));
             let flags = if self.balance_by_width { BALANCE_BY_WIDTH_FLAG } else { 0 };
             let mut uniforms = StoredExpandUniforms {
-                thin_pixels: self.live.get().thin_pixels,
+                thin_pixels: self.live.get().thin_size.at(ctx.render_scale()),
                 far_split: self.far_split,
                 sway: self.sway.clock(ctx.time, ctx.time_delta),
                 ..self.buffers.uniforms_banded(
