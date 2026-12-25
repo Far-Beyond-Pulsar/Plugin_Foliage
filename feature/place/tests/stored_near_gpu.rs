@@ -18,7 +18,7 @@ use helio_mesh_api::{
 use helio_pass_foliage_place::{
     near_layout, near_pipelines, record_near, StoredNearBuffers, StoredNearInputs,
     StoredNearStages, NEAR_WORK_WORDS, NEAR_W_OVERFLOW, NEAR_W_PLANTS, NEAR_W_ROWS_ASKED,
-    OPEN_PLANES,
+    NEAR_W_TRIANGLES, OPEN_PLANES,
 };
 use std::sync::OnceLock;
 
@@ -348,6 +348,10 @@ fn near_plants_fill_one_draw_a_section_and_no_plant_is_drawn_twice_or_dropped() 
     let out = run(&device, &queue, 64, 0, [0.0; 3]);
     // Plants 0, 1 (the dissolve band: near and far) and 3 are near; plant 2 is far only.
     assert_eq!(out.work[NEAR_W_PLANTS as usize], 3);
+    assert_eq!(
+        out.work[NEAR_W_TRIANGLES as usize], 44,
+        "plants 0 and 1: 10 + 10; plant 3: 4"
+    );
     assert_eq!(
         out.work[NEAR_W_ROWS_ASKED as usize], 5,
         "two plants of two sections, one of one"
