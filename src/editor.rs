@@ -5,7 +5,7 @@
 use foliage_editor::labels;
 use foliage_editor::level_editor::{self, wind};
 use ui_level_editor::extend::{
-    CreateEntry, EditorData, LevelComponentSection, ToolModeRegistration,
+    CreateEntry, EditorData, Interaction, LevelComponentSection, SaveHook, ToolModeRegistration,
 };
 
 /// Everything the plugin registers for the editor.
@@ -26,6 +26,23 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         key: level_editor::FOLIAGE_SETS_KEY,
         save: level_editor::save_foliage_sets,
         load: level_editor::load_foliage_sets,
+    });
+
+    // ── Edited plants ───────────────────────────────────────────────────────
+
+    // A brush stroke (paint, scatter, replace, erase) is one undo step once done.
+    p.add(Interaction {
+        origin: p.origin(),
+        id: "foliage.stroke",
+        in_progress: level_editor::stroke::in_progress,
+        finish: level_editor::stroke::finish,
+    });
+
+    // Deleted, moved, painted and erased plants go to the volumes' files with the level.
+    p.add(SaveHook {
+        origin: p.origin(),
+        id: "foliage.plants",
+        before_save: |scene, _level| foliage_component::stored::save_edits(scene),
     });
 
     // ── The level's wind ────────────────────────────────────────────────────

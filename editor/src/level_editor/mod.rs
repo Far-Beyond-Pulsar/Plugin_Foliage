@@ -9,8 +9,10 @@
 //!   section.
 
 pub mod brush;
+pub mod convert;
 pub mod foliage_sets;
 pub mod panel;
+pub mod stroke;
 pub mod wind;
 
 use std::sync::{Arc, LazyLock};
@@ -68,7 +70,12 @@ impl ToolMode for FoliageMode {
         rust_i18n::t!("LevelEditor.ToolMode.FoliageDesc").to_string()
     }
     fn on_mode_entered(&mut self, _ctx: &mut ToolModeContext) {}
-    fn on_mode_exited(&mut self, _ctx: &mut ToolModeContext) {}
+    fn on_mode_exited(&mut self, ctx: &mut ToolModeContext) {
+        // A mode switched with the button down sends no release here: end the
+        // stroke, so it still becomes an undo step.
+        ctx.state.editor.plugins.get_mut::<FoliageDomain>().stroking = false;
+        foliage_component::stored::clear_brush_ring();
+    }
     fn layout(&self) -> ModeLayout {
         ModeLayout {
             show_right_dock: true,
@@ -94,10 +101,10 @@ impl ToolMode for FoliageMode {
     }
     fn on_pointer(
         &mut self,
-        _event: &ToolPointerEvent,
-        _ctx: &mut ToolModeContext,
+        event: &ToolPointerEvent,
+        ctx: &mut ToolModeContext,
     ) -> ToolPointerResult {
-        ToolPointerResult::PassThrough
+        stroke::on_pointer(event, ctx)
     }
     fn clone_box(&self) -> Box<dyn ToolMode> {
         Box::new(*self)

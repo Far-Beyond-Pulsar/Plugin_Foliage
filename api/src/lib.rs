@@ -43,6 +43,7 @@ pub mod quality;
 pub mod stats;
 pub mod stored;
 pub mod stored_cull;
+pub mod stored_edit;
 pub mod stored_record;
 
 pub use bands::*;
@@ -53,6 +54,7 @@ pub use placement::*;
 pub use quality::*;
 pub use stored::*;
 pub use stored_cull::*;
+pub use stored_edit::*;
 pub use stored_record::*;
 
 pub mod components;

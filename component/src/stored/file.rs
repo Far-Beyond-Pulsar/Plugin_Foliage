@@ -24,14 +24,7 @@ pub fn load(source: &str) -> Result<AssetPayload, String> {
         .map_err(|e| format!("reading '{source}': {e}"))?;
     let layer =
         StoredFoliage::decode(&bytes).map_err(|e: StoredError| format!("'{source}': {e}"))?;
-    // The cull visits at most this many cells a layer: a larger file would lose the rest without a word.
-    if layer.cells.len() as u64 > u64::from(helio_foliage_api::MAX_CELLS_PER_LAYER) {
-        return Err(format!(
-            "'{source}': {} cells, more than the {} a layer may have: write it with wider cells",
-            layer.cells.len(),
-            helio_foliage_api::MAX_CELLS_PER_LAYER
-        ));
-    }
+    check_cells(source, &layer)?;
     let key = content_key(&bytes);
     // The file's bytes go before the arrays are moved into their shared form, so
     // the load never holds three copies.
@@ -55,6 +48,41 @@ pub fn load(source: &str) -> Result<AssetPayload, String> {
         kind_counts: Arc::from(kind_counts),
         key,
     }))
+}
+
+/// Writes `layer` over the stored file at `source`, or leaves the file as it was: the bytes go to
+/// a staging file that takes its place only once whole. A layer a volume could not load is refused
+/// before anything is written. Returns the content key the written file loads as.
+pub fn save(source: &str, layer: &StoredFoliage) -> Result<u128, String> {
+    save_announced(source, layer, |_| {})
+}
+
+/// [`save`], telling `about_to_write` the content key before the file is touched: a watcher may
+/// load the new file before this returns.
+pub(super) fn save_announced(
+    source: &str,
+    layer: &StoredFoliage,
+    about_to_write: impl FnOnce(u128),
+) -> Result<u128, String> {
+    check_cells(source, layer)?;
+    let bytes = layer.encode();
+    let key = content_key(&bytes);
+    about_to_write(key);
+    engine_fs::virtual_fs::write_file_atomically(std::path::Path::new(source), &bytes)
+        .map_err(|e| format!("writing '{source}': {e}"))?;
+    Ok(key)
+}
+
+/// The cull visits at most this many cells a layer: a larger file would lose the rest without a word.
+fn check_cells(source: &str, layer: &StoredFoliage) -> Result<(), String> {
+    if layer.cells.len() as u64 > u64::from(helio_foliage_api::MAX_CELLS_PER_LAYER) {
+        return Err(format!(
+            "'{source}': {} cells, more than the {} a layer may have: write it with wider cells",
+            layer.cells.len(),
+            helio_foliage_api::MAX_CELLS_PER_LAYER
+        ));
+    }
+    Ok(())
 }
 
 /// Bytes a decoded layer holds, for the cache budget.
@@ -85,6 +113,9 @@ pub fn bind(component: &mut FoliageVolume, view: &AssetView) {
         component.pick = Arc::default();
         return;
     };
+    if component.keeps_edits(layer.key) {
+        return;
+    }
     take(component, &layer);
 }
 
@@ -146,6 +177,7 @@ fn take(component: &mut FoliageVolume, layer: &LoadedFoliage) {
     component.lay_out_types();
     component.cell_edge = layer.cell_edge;
     component.pick = Arc::default();
+    component.bound_file.clone_from(&component.file);
 }
 
 /// The content id of a decoded file: its stored checksum (its last eight bytes,
@@ -359,5 +391,43 @@ mod tests {
             source_path("ignored", abs.to_str().unwrap()),
             abs.to_string_lossy()
         );
+    }
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+    use helio_foliage_api::{PlacedInstance, PlantEdits, PlantId, StoredType};
+
+    #[test]
+    fn a_saved_edit_replaces_the_file_whole() {
+        let folder =
+            std::env::temp_dir().join(format!("pulsar_foliage_save_{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("forest.foliage");
+        let source = file.to_string_lossy().into_owned();
+        let types = vec![StoredType {
+            mesh: "a.mesh".into(),
+            materials: String::new(),
+            radius: 2.0,
+            height: 5.0,
+        }];
+        let base = StoredFoliage::build(
+            128.0,
+            types,
+            (0..20).map(|i| PlacedInstance::upright(0, [f64::from(i), 0.0, 0.0], 0.0, 1.0)),
+        );
+        save(&source, &base).unwrap();
+        let mut edits = PlantEdits::default();
+        edits.remove(&base, [PlantId::Base { cell: 0, index: 0 }]);
+        save(&source, &edits.apply(&base)).unwrap();
+        let read = StoredFoliage::decode(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(read.plants(), 19);
+        let entries: Vec<_> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, vec![std::ffi::OsString::from("forest.foliage")]);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

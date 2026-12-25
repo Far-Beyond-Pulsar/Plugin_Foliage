@@ -103,13 +103,21 @@ pub struct FoliageDomain {
     /// Fraction of instances inside the brush an erase stroke removes
     /// (1 removes everything under the brush).
     pub foliage_erase_density: super::foliage_sets::BrushDensity,
+    /// A brush stroke's button is down.
+    #[serde(skip)]
+    pub stroking: bool,
 }
 
 /// Foliage brush action.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum FoliageTool {
+    /// Fills the brush to each palette mesh's density, a drag at a time.
     #[default]
     Paint,
+    /// Drops the palette's meshes at random, a click at a time.
+    Scatter,
+    /// Turns the plants under the brush into the selected palette mesh.
+    Replace,
     Erase,
 }
 
