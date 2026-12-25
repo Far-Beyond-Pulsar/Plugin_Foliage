@@ -118,7 +118,7 @@ pub use stored_traced::{
 };
 pub use stored_points::{
     points_layout, points_pipelines, record_points, StoredPointsBuffers, StoredPointsInputs, StoredPointsPass,
-    StoredPointsStages, StoredPointsUniforms, STORED_POINTS_DEPTH, STORED_POINTS_PIXELS, STORED_POINTS_SNIPPETS,
+    StoredPointsStages, StoredPointsUniforms, STORED_POINTS_SNIPPETS,
     STORED_POINTS_SOURCE,
 };
 pub use stored_pass::{
@@ -147,13 +147,30 @@ pub use components::FoliageWindRow;
 pub use components::FOLIAGE_INTERACTORS;
 pub use components::FOLIAGE_LAYERS;
 pub use components::FOLIAGE_TYPES;
+/// A depth pyramid a `HiZBuildPass::mid_frame` builds for a later pass, shaped as the frame's.
+pub(crate) const fn depth_pyramid(
+    name: &'static str,
+) -> helio_core::graph::ports::Contract<helio_core::graph::ports::Texture> {
+    let mut ty = helio_core::graph::ports::TextureType::internal(wgpu::TextureFormat::R32Float);
+    ty.mips = helio_core::graph::ports::TextureType::FULL_MIPS;
+    helio_core::graph::ports::Contract::texture(name, ty)
+}
+
+pub use stored_expand::ExpandPorts;
+pub use stored_late::LatePorts;
+pub use stored_near::NearPorts;
+pub use stored_pass::{CullLatePorts, CullPorts};
+pub use stored_points::PointsPorts;
+pub use stored_vg::VgPorts;
+
 pub use components::FOLIAGE_WIND;
 pub use frame_data::FoliageTerrainViews;
 pub use lazy_buffer::{foliage_present, LazyBuffer};
 pub use pass::{
-    FoliagePlacePass, CULL_SNIPPETS, INTERACTOR_BYTES, MAX_FOLIAGE_LAYERS, MAX_FOLIAGE_TYPES,
+    FoliagePlacePass, PlacePorts, CULL_SNIPPETS, INTERACTOR_BYTES, MAX_FOLIAGE_LAYERS, MAX_FOLIAGE_TYPES,
     PLACE_SNIPPETS,
 };
+pub use pass::{FoliagePlaceNode, FoliagePlaceNodePorts, SharedFoliagePlace, FOLIAGE_PLACE};
 pub use reference::{
     chart_noise, flat_ground, patch_weight, place_tile_reference, type_grows, ReferenceCandidate,
     ReferenceGround, ReferencePlacement,

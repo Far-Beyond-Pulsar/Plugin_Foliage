@@ -74,9 +74,115 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use helio_core::graph::ResourceBuilder;
-use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
+use helio_core::graph::ports::{Buffer, Contract, Io, Opt, Port, PortDecl, Ports, Texture, Value};
+use helio_core::{
+    DescriptorContext, PassContext, PassIo, PortReads, PrepareContext, RenderPass,
+    Result as HelioResult,
+};
+use helio_frame_api::gbuffer::{self, GBufferTargets};
 use helio_pass_foliage_place::{FoliageQuality, GpuFoliageType, LazyBuffer};
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Ports
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/// The boxes the tufts' records were expanded into: what orders the draws after the expansion.
+const FOLIAGE_BOXES: Contract<Value<()>> =
+    Contract::<Value<()>>::value("foliage_boxes", "helio.foliage.boxes");
+
+/// What a portal occurrence draw reads of the portals.
+#[derive(Clone, Copy)]
+struct PortalPorts {
+    chains: Port<Buffer>,
+    stages: Port<Buffer>,
+    mask: Opt<Texture>,
+}
+
+/// A foliage draw's ports.
+#[derive(Clone, Copy)]
+pub(crate) struct DrawPorts {
+    types: Port<Buffer>,
+    wind: Port<Buffer>,
+    draws: Port<Value<()>>,
+    boxes: Port<Value<()>>,
+    targets: GBufferTargets,
+    depth: Port<Texture>,
+    portals: Option<PortalPorts>,
+}
+
+impl DrawPorts {
+    fn declare_for(io: &mut Io, occurrences: bool) -> Self {
+        Self {
+            types: io.scene(helio_foliage_api::FOLIAGE_TYPES),
+            wind: io.scene(helio_foliage_api::FOLIAGE_WIND),
+            draws: io.read("foliage_draws", helio_foliage_api::FOLIAGE_DRAWS),
+            boxes: io.read("foliage_boxes", FOLIAGE_BOXES),
+            targets: GBufferTargets::declare(io),
+            depth: io.draw("depth", gbuffer::DEPTH),
+            portals: occurrences.then(|| PortalPorts {
+                chains: io.optional("portal_chains", helio_portal_api::PORTAL_CHAINS),
+                stages: io.optional("portal_stages", helio_portal_api::PORTAL_STAGES),
+                mask: io.maybe("portal_mask", helio_portal_api::PORTAL_MASK),
+            }),
+        }
+    }
+}
+
+impl Ports for DrawPorts {
+    fn declare(io: &mut Io) -> Self {
+        Self::declare_for(io, false)
+    }
+}
+
+/// The ports of the draw through portals.
+#[derive(Clone, Copy)]
+pub(crate) struct OccurrenceDrawPorts;
+
+impl Ports for OccurrenceDrawPorts {
+    fn declare(io: &mut Io) -> Self {
+        DrawPorts::declare_for(io, true);
+        Self
+    }
+}
+
+/// What the boxes expansion reads, and the order it gives the draws.
+#[derive(Clone, Copy)]
+pub(crate) struct BoxesPorts {
+    types: Port<Buffer>,
+    wind: Port<Buffer>,
+    draws: Port<Value<()>>,
+    boxes: Port<Value<()>>,
+}
+
+impl Ports for BoxesPorts {
+    fn declare(io: &mut Io) -> Self {
+        Self {
+            types: io.scene(helio_foliage_api::FOLIAGE_TYPES),
+            wind: io.scene(helio_foliage_api::FOLIAGE_WIND),
+            draws: io.read("foliage_draws", helio_foliage_api::FOLIAGE_DRAWS),
+            boxes: io.publish("foliage_boxes", FOLIAGE_BOXES),
+        }
+    }
+}
+
+/// An attachment of the pass, as drawn over `targets` (the first drawer of a frame clears them).
+fn target_attachments<'a>(
+    ctx: &DescriptorContext<'a>,
+    targets: &GBufferTargets,
+) -> [Option<wgpu::RenderPassColorAttachment<'a>>; 8] {
+    let ports = targets.ports();
+    std::array::from_fn(|i| {
+        Some(wgpu::RenderPassColorAttachment {
+            view: ctx.ports.view(ports[i]),
+            resolve_target: None,
+            depth_slice: None,
+            ops: wgpu::Operations {
+                load: ctx.load_op(ports[i], gbuffer::TARGET_CLEARS[i]),
+                store: wgpu::StoreOp::Store,
+            },
+        })
+    })
+}
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Interface contract with `FoliagePlacePass`
@@ -470,6 +576,8 @@ pub struct FoliageGBufferPass {
     pub blade_transmission: f32,
     /// The occurrence draw ([`Self::new_portal_occurrences`]); `None` for the frame's.
     occurrences: Option<Occurrences>,
+    decls: Vec<PortDecl>,
+    io: DrawPorts,
 }
 
 impl FoliageGBufferPass {
@@ -547,6 +655,12 @@ impl FoliageGBufferPass {
         view: helio_core::ViewDescription,
         occurrences: Option<OccurrenceInputs>,
     ) -> Self {
+        let (decls, io) = {
+            let mut io = Io::default();
+            let ports = DrawPorts::declare_for(&mut io, occurrences.is_some());
+            (io.into_ports(), ports)
+        };
+
         // ── Region stride ─────────────────────────────────────────────────────
         // Derived from the buffer the producer sized, so there is no third place for
         // the two sides to disagree. `max(1)` keeps a degenerate (test-sized) buffer
@@ -741,6 +855,8 @@ impl FoliageGBufferPass {
             });
 
         Self {
+            decls,
+            io,
             pipeline,
             box_pipeline,
             bind_group_layout_0,
@@ -803,14 +919,6 @@ impl FoliageGBufferPass {
 }
 
 impl RenderPass for FoliageGBufferPass {
-    fn scene_buffers(&self) -> &'static [&'static str] {
-        const LIST: &[&str] = &[
-            helio_foliage_api::FOLIAGE_TYPES.name(),
-            helio_foliage_api::FOLIAGE_WIND.name(),
-        ];
-        LIST
-    }
-
     fn name(&self) -> &'static str {
         if self.occurrences.is_some() {
             "FoliageGBufferPortalOccurrences"
@@ -830,142 +938,30 @@ impl RenderPass for FoliageGBufferPass {
         occurrences.live
     }
 
-    fn reads(&self) -> &'static [&'static str] {
-        &[
-            helio_frame_api::gbuffer::GROUP,
-            "foliage_draws",
-            "foliage_boxes",
-        ]
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
 
-    fn writes(&self) -> &'static [&'static str] {
-        &[
-            helio_frame_api::gbuffer::GROUP,
-            helio_frame_api::gbuffer::VELOCITY,
-        ]
-    }
-
-    fn declare_resources(&self, builder: &mut ResourceBuilder) {
-        // Read-only. The eight G-buffer targets are declared and owned by `GBufferPass`;
-        // this pass loads them and draws into them, exactly as `VirtualGeometryPass`
-        // does. Declaring a second writer would allocate a second set of textures and
-        // the fusion this pass is positioned for would become impossible.
-        builder.read(helio_frame_api::gbuffer::GROUP);
-        if self.occurrences.is_some() {
-            // What the portals publish: drawn after their mask.
-            builder.read_optional(helio_portal_api::PORTAL_MASK);
-            builder.read_optional(helio_portal_api::PORTAL_CHAINS);
-            builder.read_optional(helio_portal_api::PORTAL_STAGES);
-        }
-    }
-
-    fn render_pass_descriptor_with_storage<'a>(
+    fn render_pass_descriptor<'a>(
         &'a self,
-        _target: &'a wgpu::TextureView,
-        depth: &'a wgpu::TextureView,
-        resources: &'a helio_core::ResourceRegistry<'a>,
+        ctx: &DescriptorContext<'a>,
         storage: &'a mut helio_core::RenderFrameStorage,
     ) -> Option<wgpu::RenderPassDescriptor<'a>> {
-        // Returns `Some` whenever the G-buffer exists, regardless of whether there is
-        // any foliage this frame. A pass that returns `None` on per-frame state can
-        // never participate in subpass fusion, because the executor probes chain
-        // membership once at lock time — see the crate docs and
-        // `helio_pass_billboard`'s `BillboardPass::prepare`.
-        //
-        // The views must be byte-identical to `GBufferPass`'s, in the same order:
-        // `compute_chains` requires an exact attachment match before it will fuse.
-        let gbuffer = resources.read::<helio_core::ViewGroup<'_, 4>>(
-            helio_core::ResourceKey::new(helio_frame_api::gbuffer::GROUP),
-            "FoliageGBuffer",
-        )?;
-        let surface_tag = resources.read(
-            helio_core::ResourceKey::new(helio_frame_api::gbuffer::SURFACE),
-            "FoliageGBuffer",
-        )?;
-        let sss_target = resources.read(
-            helio_core::ResourceKey::new(helio_frame_api::gbuffer::SSS),
-            "FoliageGBuffer",
-        )?;
-        let extra_target = resources.read(
-            helio_core::ResourceKey::new(helio_frame_api::gbuffer::EXTRA),
-            "FoliageGBuffer",
-        )?;
-        let velocity_target = resources.read(
-            helio_core::ResourceKey::new(helio_frame_api::gbuffer::VELOCITY),
-            "FoliageGBuffer",
-        )?;
-
-        // `LoadOp::Load` on all eight: this pass adds geometry to a G-buffer that
-        // `GBufferPass` has already filled. A clear here would erase the scene.
-        //
-        // Written out longhand rather than through a helper because the *order* is the
-        // contract — it has to be readable next to `GBufferPass`'s list and diffable
-        // against it.
-        const LOAD: wgpu::Operations<wgpu::Color> = wgpu::Operations {
-            load: wgpu::LoadOp::Load,
-            store: wgpu::StoreOp::Store,
-        };
+        // Returns `Some` regardless of whether there is any foliage this frame. A pass that
+        // returns `None` on per-frame state can never participate in subpass fusion, because
+        // the executor probes chain membership once at lock time (see the crate docs).
+        // The views are the frame's G-buffer in target order, so drawers fuse.
         let color_attachments: &'a [Option<wgpu::RenderPassColorAttachment<'a>>] = storage
-            .retain_boxed_slice(Box::new([
-                Some(wgpu::RenderPassColorAttachment {
-                    view: gbuffer.views[0],
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: LOAD,
-                }),
-                Some(wgpu::RenderPassColorAttachment {
-                    view: gbuffer.views[1],
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: LOAD,
-                }),
-                Some(wgpu::RenderPassColorAttachment {
-                    view: gbuffer.views[2],
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: LOAD,
-                }),
-                Some(wgpu::RenderPassColorAttachment {
-                    view: gbuffer.views[3],
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: LOAD,
-                }),
-                Some(wgpu::RenderPassColorAttachment {
-                    view: surface_tag,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: LOAD,
-                }),
-                Some(wgpu::RenderPassColorAttachment {
-                    view: sss_target,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: LOAD,
-                }),
-                Some(wgpu::RenderPassColorAttachment {
-                    view: extra_target,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: LOAD,
-                }),
-                Some(wgpu::RenderPassColorAttachment {
-                    view: velocity_target,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: LOAD,
-                }),
-            ]));
-
+            .retain_boxed_slice(Box::new(target_attachments(ctx, &self.io.targets)));
         Some(wgpu::RenderPassDescriptor {
             label: Some("FoliageGBuffer"),
             color_attachments,
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: depth,
+                view: ctx.ports.view(self.io.depth),
                 depth_ops: Some(wgpu::Operations {
-                    // Load, not clear: blades depth-test against the opaque scene
-                    // `GBufferPass` just drew.
-                    load: wgpu::LoadOp::Load,
+                    // Loaded unless this draw is the first of the frame: blades depth-test
+                    // against the opaque scene.
+                    load: ctx.load_op(self.io.depth, helio_core::depth::CLEAR),
                     store: wgpu::StoreOp::Store,
                 }),
                 stencil_ops: None,
@@ -977,14 +973,12 @@ impl RenderPass for FoliageGBufferPass {
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
-        let type_handle = ctx
-            .scene_buffers
-            .get(helio_foliage_api::FOLIAGE_TYPES.key());
+        let type_handle = ctx.rows(self.io.types);
         self.type_liveness
-            .update(ctx.device, ctx.queue, type_handle);
+            .update(ctx.device, ctx.queue, type_handle.as_ref());
         let type_handle = type_handle.filter(|handle| self.type_liveness.maybe_live(handle));
-        let wind_handle = ctx.scene_buffers.get(helio_foliage_api::FOLIAGE_WIND.key());
-        let tables = type_handle.map(|handle| FoliageTables {
+        let wind_handle = ctx.rows(self.io.wind);
+        let tables = type_handle.as_ref().map(|handle| FoliageTables {
             type_count: (handle.buffer.size() / std::mem::size_of::<GpuFoliageType>() as u64)
                 .min(MAX_FOLIAGE_TYPES as u64) as u32,
             generation: handle.epoch,
@@ -1089,10 +1083,9 @@ impl RenderPass for FoliageGBufferPass {
         // references, so nothing escapes the block.
         let (key, rebuilt) = {
             let type_buffer = ctx
-                .scene_buffers
-                .get(helio_foliage_api::FOLIAGE_TYPES.key())
-                .map(|h| &h.buffer)
-                .unwrap_or(&self.placeholder_type);
+                .rows(self.io.types)
+                .map(|h| h.buffer)
+                .unwrap_or_else(|| self.placeholder_type.clone());
             let key = (ctx.camera.clone(), type_buffer.clone());
             let rebuilt = if self.bind_group_0_key.as_ref() != Some(&key) {
                 log::debug!("FoliageGBuffer: rebuilding bind group 0");
@@ -1158,18 +1151,12 @@ impl RenderPass for FoliageGBufferPass {
 
         // ── The chains (the occurrence draw) ─────────────────────────────────
         if let Some(occurrences) = self.occurrences.as_mut() {
-            let chains = ctx
-                .registry
-                .get::<&wgpu::Buffer>(helio_core::ResourceKey::new(
-                    helio_portal_api::PORTAL_CHAINS,
-                ));
-            let stages = ctx
-                .registry
-                .get::<&wgpu::Buffer>(helio_core::ResourceKey::new(
-                    helio_portal_api::PORTAL_STAGES,
-                ));
-            let mask = ctx.resource_pool.get_view(helio_portal_api::PORTAL_MASK);
-            let (Some(chains), Some(stages), Some(mask)) = (chains, stages, mask) else {
+            let Some(portals) = self.io.portals else {
+                return Ok(());
+            };
+            let chains = ctx.buffer(portals.chains);
+            let stages = ctx.buffer(portals.stages);
+            let Some(mask) = ctx.try_view(portals.mask) else {
                 return Ok(());
             };
             let Some(occurrence_chains) = occurrences.inputs.chains.get() else {
@@ -1182,11 +1169,11 @@ impl RenderPass for FoliageGBufferPass {
                     layout: &occurrences.layout_3,
                     entries: &[
                         entry(0, occurrence_chains),
-                        entry(1, chains),
-                        entry(2, stages),
+                        entry(1, &chains),
+                        entry(2, &stages),
                         wgpu::BindGroupEntry {
                             binding: 3,
-                            resource: wgpu::BindingResource::TextureView(mask),
+                            resource: wgpu::BindingResource::TextureView(&mask),
                         },
                         entry(4, &occurrences.inputs.chain_views),
                     ],
@@ -1345,6 +1332,8 @@ impl FoliageGBufferPass {
 /// corners a box (`vs_box`). Made by [`FoliageGBufferPass::boxes_pass`]; one expansion
 /// per draw it serves (the frame's, and what portal chains show).
 pub struct FoliageBoxesPass {
+    decls: Vec<PortDecl>,
+    io: BoxesPorts,
     shader: wgpu::ShaderModule,
     layout: wgpu::PipelineLayout,
     occurrence_layout: wgpu::PipelineLayout,
@@ -1438,7 +1427,10 @@ impl FoliageBoxesPass {
             &shader,
             "cs_boxes_finish",
         );
+        let (decls, io) = BoxesPorts::declared(Vec::new());
         Self {
+            decls,
+            io,
             shader,
             layout,
             occurrence_layout,
@@ -1522,33 +1514,17 @@ impl RenderPass for FoliageBoxesPass {
         "FoliageBoxes"
     }
 
-    fn reads(&self) -> &'static [&'static str] {
-        &["foliage_draws"]
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
 
-    fn writes(&self) -> &'static [&'static str] {
-        &["foliage_boxes"]
-    }
-
-    fn render_pass_descriptor<'a>(
-        &'a self,
-        _target: &'a wgpu::TextureView,
-        _depth: &'a wgpu::TextureView,
-        _resources: &'a helio_core::ResourceRegistry<'a>,
-    ) -> Option<wgpu::RenderPassDescriptor<'a>> {
-        None
+    fn publish(&self, ports: &mut PassIo<'_>) {
+        ports.publish(self.io.boxes, ());
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
         // As the draw: no type rows or no wind, no foliage.
-        self.active = ctx
-            .scene_buffers
-            .get(helio_foliage_api::FOLIAGE_TYPES.key())
-            .is_some()
-            && ctx
-                .scene_buffers
-                .get(helio_foliage_api::FOLIAGE_WIND.key())
-                .is_some();
+        self.active = ctx.rows(self.io.types).is_some() && ctx.rows(self.io.wind).is_some();
         Ok(())
     }
 
@@ -1557,10 +1533,9 @@ impl RenderPass for FoliageBoxesPass {
             return Ok(());
         }
         let types = ctx
-            .scene_buffers
-            .get(helio_foliage_api::FOLIAGE_TYPES.key())
-            .map(|h| &h.buffer)
-            .unwrap_or(&self.placeholder_type);
+            .rows(self.io.types)
+            .map(|h| h.buffer)
+            .unwrap_or_else(|| self.placeholder_type.clone());
         let key = (ctx.camera.clone(), types.clone());
         for expansion in &mut self.expansions {
             let producer = &expansion.producer;
@@ -1602,7 +1577,7 @@ impl RenderPass for FoliageBoxesPass {
                         entry(0, ctx.camera),
                         entry(1, &expansion.globals),
                         entry(2, &producer.wind),
-                        entry(3, types),
+                        entry(3, &types),
                         entry(4, blades),
                         entry(5, &producer.tile_table),
                         entry(6, visible),

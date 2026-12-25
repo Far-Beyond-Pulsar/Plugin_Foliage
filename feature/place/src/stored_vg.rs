@@ -39,19 +39,23 @@
 //! the object rows would, the cull's Clade budget is lowered ([`crate::CladeRowBudget`]), so the
 //! nearest plants keep their Clade and the rest are listed far, and the pass reports it.
 
+use helio_core::graph::ports::{Buffer, Io, Opt, Port, PortDecl, Ports, Texture};
+use helio_core::{PassIo, PortReads};
+use crate::stored_pass::PoolPorts;
+use helio_mesh_api::{vg_published_instances, VgPublishedInstances};
+use helio_foliage_api::{STORED_CELLS, STORED_INSTANCES, STORED_LAYER_ROWS, STORED_TYPES, STORED_TYPE_GEOMETRY};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use helio_core::graph::ResourceBuilder;
-use helio_core::{PassContext, PrepareContext, RenderPass, ResourceKey, Result as HelioResult};
+use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
 use helio_foliage_api::{
     StoredCell, StoredCounters, StoredVisible, STORED_CELLS_BUFFER, STORED_COUNTERS, STORED_INSTANCES_BUFFER,
     STORED_LAYER_FLAGS, STORED_LAYER_FLAG_HANDLES, STORED_NEAR_LIST, STORED_NEAR_LIST_HEADER_WORDS, STORED_TYPES_BUFFER,
     STORED_TYPES_HANDLES, STORED_TYPE_GEOMETRY_BUFFER, STORED_VISIBLE,
 };
 use helio_mesh_api::{
-    GpuVgInstance, OwnedComposedRow, OwnedPlacement, StaticObjectRow, VgPublished, VgRun, VgRunGate, OWNED_COMPOSED, OWNED_COMPOSED_PARTS,
+    GpuVgInstance, OwnedComposedRow, OwnedPlacement, StaticObjectRow, VgRun, VgRunGate, OWNED_COMPOSED, OWNED_COMPOSED_PARTS,
     OWNED_GEOMETRY, OWNED_GEOMETRY_SECTIONS, OWNED_PLACEMENTS,
 };
 
@@ -152,9 +156,9 @@ pub struct StoredVgUniforms {
 
 const _: () = assert!(std::mem::size_of::<StoredVgUniforms>() == 80);
 
-/// Where the frame's virtual-geometry run reads this pass's rows.
-const PUBLISHED: VgPublished = match VgRun::DIRECT.published() {
-    Some(keys) => keys,
+/// The columns the frame's virtual-geometry run reads this pass's rows from.
+const PUBLISHED: VgPublishedInstances = match vg_published_instances(&VgRun::DIRECT) {
+    Some(columns) => columns,
     None => panic!("the frame's run draws published instances"),
 };
 
@@ -541,10 +545,6 @@ fn hiz_mips(width: u32, height: u32) -> u32 {
     (u32::BITS - width.max(height).max(1).leading_zeros()).max(1)
 }
 
-fn key(name: &'static str) -> helio_core::BufferKey {
-    helio_core::BufferKey::of(name)
-}
-
 type Readback = (helio_core::gpu_cache::PooledBuffer, Arc<AtomicBool>, bool);
 
 /// What a bind group was built over: rebuilt when any of it is replaced.
@@ -559,6 +559,8 @@ struct Bound {
 
 /// The stored foliage virtual-geometry expansion pass.
 pub struct StoredVgPass {
+    decls: Vec<PortDecl>,
+    io: VgPorts,
     stages: StoredVgStages,
     bgl: wgpu::BindGroupLayout,
     buffers: StoredVgBuffers,
@@ -592,12 +594,62 @@ pub struct StoredVgPass {
     cut: u32,
 }
 
+/// What the composed expansion reads and writes.
+#[derive(Clone)]
+pub struct VgPorts {
+    pools: PoolPorts,
+    visible: Opt<Buffer>,
+    counters: Opt<Buffer>,
+    /// The last frame's depth pyramid and the cull's near list, where the frame has them: a
+    /// stand-in otherwise (no depth test; one lane a listed plant).
+    hiz: Opt<Texture>,
+    near_list: Opt<Buffer>,
+    instances: Port<Buffer>,
+    objects: Port<Buffer>,
+    count: Port<Buffer>,
+    composed_parts: Port<Buffer>,
+}
+
+impl Ports for VgPorts {
+    fn declare(io: &mut Io) -> Self {
+        let mut pools = PoolPorts::default();
+        pools.add(io, STORED_INSTANCES);
+        pools.add(io, STORED_CELLS);
+        pools.add(io, STORED_TYPES);
+        pools.add(io, STORED_TYPES_HANDLES);
+        pools.add(io, STORED_LAYER_FLAGS);
+        pools.add(io, STORED_LAYER_FLAG_HANDLES);
+        pools.add(io, STORED_TYPE_GEOMETRY);
+        pools.add(io, OWNED_GEOMETRY);
+        pools.add(io, OWNED_GEOMETRY_SECTIONS);
+        pools.add(io, OWNED_COMPOSED);
+        pools.add(io, OWNED_PLACEMENTS);
+        pools.add(io, OWNED_COMPOSED_PARTS);
+        // Whether the owner lists a layer to draw.
+        pools.add(io, STORED_LAYER_ROWS);
+        Self {
+            pools,
+            visible: io.maybe("stored_visible", STORED_VISIBLE),
+            counters: io.maybe("stored_counters", STORED_COUNTERS),
+            hiz: io.maybe("hiz", helio_frame_api::depth::HIZ),
+            near_list: io.maybe("stored_near_list", STORED_NEAR_LIST),
+            instances: io.publish("vg_instances", PUBLISHED.instances),
+            objects: io.publish("vg_objects", PUBLISHED.objects),
+            count: io.publish("vg_instance_count", PUBLISHED.count),
+            composed_parts: io.publish("vg_composed_parts", PUBLISHED.composed_parts),
+        }
+    }
+}
+
 impl StoredVgPass {
     /// The pass; it opens `gate` (some layer draws with virtual geometry) while it is a member.
     pub fn new(device: &wgpu::Device, gate: VgRunGate) -> Self {
         let bgl = vg_layout(device);
         gate.set(false);
+        let (decls, io) = VgPorts::declared(Vec::new());
         Self {
+            decls,
+            io,
             stages: vg_pipelines(device, &bgl),
             buffers: StoredVgBuffers::new(device, MIN_INSTANCES, MIN_OBJECTS),
             bgl,
@@ -713,7 +765,7 @@ impl RenderPass for StoredVgPass {
     /// non-zero word. The cull reads the gate.
     fn is_member(&mut self, scene: &mut helio_core::SceneContent<'_>) -> bool {
         // Every layer hidden: the run leaves the graph until one shows again.
-        self.wanted = scene.holds_rows(STORED_LAYER_FLAGS)
+        self.wanted = scene.holds_rows(STORED_LAYER_FLAGS.name())
             && scene.scene_buffers().is_some_and(crate::stored_pass::lists_layers);
         self.gate.set(self.wanted);
         self.wanted
@@ -733,61 +785,17 @@ impl RenderPass for StoredVgPass {
         })
     }
 
-    fn scene_buffers(&self) -> &'static [&'static str] {
-        const LIST: &[&str] = &[
-            STORED_INSTANCES_BUFFER,
-            STORED_CELLS_BUFFER,
-            STORED_TYPES_BUFFER,
-            STORED_TYPES_HANDLES,
-            STORED_LAYER_FLAGS,
-            STORED_LAYER_FLAG_HANDLES,
-            STORED_TYPE_GEOMETRY_BUFFER,
-            OWNED_GEOMETRY.name(),
-            OWNED_GEOMETRY_SECTIONS.name(),
-            OWNED_COMPOSED.name(),
-            OWNED_PLACEMENTS.name(),
-            OWNED_COMPOSED_PARTS.name(),
-        ];
-        LIST
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
 
-    fn reads(&self) -> &'static [&'static str] {
-        &[STORED_VISIBLE, STORED_COUNTERS]
-    }
-
-    fn declare_resources(&self, builder: &mut ResourceBuilder) {
-        // The last frame's depth pyramid and the cull's near list, where the frame has them: a
-        // stand-in otherwise (no depth test; one lane a listed plant).
-        builder.read_optional(helio_frame_api::depth::HIZ);
-        builder.read_optional(STORED_NEAR_LIST);
-        for key in [PUBLISHED.instances, PUBLISHED.objects, PUBLISHED.count, PUBLISHED.composed_parts] {
-            builder.write_buffer(key);
-        }
-    }
-
-    fn publish<'a>(&self, frame: &mut helio_core::ResourceRegistry<'a>) {
-        // SAFETY: the buffers are this pass's, owned by the graph past the frame's registry, as
-        // every pass's publication (a rebuilt buffer is replaced only in `prepare`).
-        let own = |buffer: &wgpu::Buffer| -> &'a wgpu::Buffer { unsafe { std::mem::transmute(buffer) } };
+    fn publish(&self, ports: &mut PassIo<'_>) {
+        ports.publish_buffer(self.io.instances, &self.buffers.instances);
+        ports.publish_buffer(self.io.objects, &self.buffers.objects);
+        ports.publish_buffer(self.io.count, &self.buffers.count);
         // The part table is the meshes' (`OWNED_COMPOSED_PARTS`), else a stand-in no instance reads.
         let parts = self.composed_parts.as_ref().unwrap_or(&self.parts_stand_in);
-        for (key, buffer) in [
-            (PUBLISHED.instances, &self.buffers.instances),
-            (PUBLISHED.objects, &self.buffers.objects),
-            (PUBLISHED.count, &self.buffers.count),
-            (PUBLISHED.composed_parts, parts),
-        ] {
-            frame.write_buffer(ResourceKey::new(key), own(buffer), "StoredFoliageVg");
-        }
-    }
-
-    fn render_pass_descriptor<'a>(
-        &'a self,
-        _target: &'a wgpu::TextureView,
-        _depth: &'a wgpu::TextureView,
-        _resources: &'a helio_core::ResourceRegistry<'a>,
-    ) -> Option<wgpu::RenderPassDescriptor<'a>> {
-        None
+        ports.publish_buffer(self.io.composed_parts, parts);
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
@@ -796,17 +804,17 @@ impl RenderPass for StoredVgPass {
         if let Some((stats, slot)) = &self.stats {
             stats.add(*slot, u64::from(self.last_instances));
         }
-        self.composed_parts = ctx.scene_buffers.get(key(OWNED_COMPOSED_PARTS.name())).map(|handle| handle.buffer.clone());
+        self.composed_parts = self.io.pools.buffer(ctx, OWNED_COMPOSED_PARTS.name());
         Ok(())
     }
 
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
-        let pool = |name: &'static str| ctx.scene_buffers.get(key(name)).map(|handle| handle.buffer.clone());
+        let pool = |name: &'static str| self.io.pools.buffer(ctx, name);
         let (visible, counters) = match (
-            ctx.registry.buffer_binding(STORED_VISIBLE),
-            ctx.registry.buffer_binding(STORED_COUNTERS),
+            ctx.try_buffer(self.io.visible),
+            ctx.try_buffer(self.io.counters),
         ) {
-            (Some(visible), Some(counters)) => (Some(visible.clone()), Some(counters.clone())),
+            (Some(visible), Some(counters)) => (Some(visible), Some(counters)),
             _ => (None, None),
         };
         let inputs = (
@@ -815,15 +823,15 @@ impl RenderPass for StoredVgPass {
             pool(STORED_INSTANCES_BUFFER),
             pool(STORED_CELLS_BUFFER),
             pool(STORED_TYPES_BUFFER),
-            pool(STORED_TYPES_HANDLES),
+            pool(STORED_TYPES_HANDLES.name()),
             pool(STORED_TYPE_GEOMETRY_BUFFER),
-            pool(STORED_LAYER_FLAGS),
-            pool(STORED_LAYER_FLAG_HANDLES),
+            pool(STORED_LAYER_FLAGS.name()),
+            pool(STORED_LAYER_FLAG_HANDLES.name()),
             pool(OWNED_GEOMETRY.name()),
             pool(OWNED_GEOMETRY_SECTIONS.name()),
         );
         // No layer to draw: the cull's list is not current, so nothing is expanded from it.
-        let visible_listed = crate::stored_pass::lists_layers(ctx.scene_buffers);
+        let visible_listed = self.io.pools.lists_layers(ctx);
         let (
             Some(visible),
             Some(counters),
@@ -867,13 +875,13 @@ impl RenderPass for StoredVgPass {
             held.push(placements.clone());
         }
         // The cull's near list, when it writes one.
-        let near_list = ctx.registry.buffer_binding(STORED_NEAR_LIST).cloned();
+        let near_list = ctx.try_buffer(self.io.near_list);
         if let Some(list) = &near_list {
             held.push(list.clone());
         }
         // The pyramid is the last frame's depth, relative to the last frame's origin: tested only
         // when this frame follows one this pass recorded at the same origin.
-        let hiz = ctx.resource_pool.get_view_2d(helio_frame_api::depth::HIZ).cloned();
+        let hiz = ctx.try_view(self.io.hiz);
         let hiz_valid = Self::tests_depth(self.live.get().clade_placement_depth_cull, hiz.is_some(), ctx.frame_num, self.last_origin, ctx.world_origin);
         self.last_origin = Some(ctx.world_origin);
         let wind = self.sway.buffer();

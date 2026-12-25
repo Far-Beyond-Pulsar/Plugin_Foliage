@@ -68,6 +68,15 @@ pub use components::{
 /// ([`WIND_SOURCE_ROW_BYTES`]): read by foliage and by water.
 pub const WIND_SOURCES_BUFFER: &str = "wind_sources";
 
+/// Placement ran: what orders the foliage draws after it (their buffers are
+/// shared when the passes are built).
+#[cfg(feature = "gpu")]
+pub const FOLIAGE_DRAWS: helio_core::graph::ports::Contract<helio_core::graph::ports::Value<()>> =
+    helio_core::graph::ports::Contract::<helio_core::graph::ports::Value<()>>::value(
+        "foliage_draws",
+        "helio.foliage.draws",
+    );
+
 /// Marker opting a shader into [`WIND`]. Must appear in the source.
 pub const WIND_MARKER: &str = "//!use helio_foliage_wind";
 

@@ -4,15 +4,50 @@
 
 use std::sync::Arc;
 
+use helio_core::graph::ports::{Access, Io, Ports};
+
 use helio_feature_api::{missing, pass_node, Feature, FeatureRegistrar, NodeBuild};
 use helio_frame_api::{FrameNode, Phase};
 use helio_pass_foliage_place::{
-    FoliagePlacePass, FoliageRange, FoliageSettings, OfferedGrounds, StoredCullPass, StoredExpandPass, StoredLive,
+    FoliagePlaceNode, FoliagePlaceNodePorts, FoliagePlacePass, FoliageRange, FoliageSettings, OfferedGrounds, StoredCullPass, StoredExpandPass, StoredLive,
     StoredSway, StoredWind, DEFAULT_INSTANCE_CAPACITY,
 };
-use helio_pass_foliage_place::StoredVgPass;
+use helio_pass_foliage_place::{
+    CullLatePorts, CullPorts, ExpandPorts, LatePorts, NearPorts, PointsPorts, StoredVgPass, VgPorts,
+    STORED_LATE_HIZ,
+};
 
-use crate::{FoliageBoxesPass, FoliageGBufferPass, OccurrenceInputs};
+use crate::points_resolve::ResolvePorts;
+use crate::{BoxesPorts, DrawPorts, FoliageBoxesPass, FoliageGBufferPass, OccurrenceDrawPorts, OccurrenceInputs};
+
+/// The ports of a mid-frame depth pyramid (`HiZBuildPass::mid_frame`) into `output`, which
+/// its node declares beside the pass that reads it.
+fn declare_pyramid(io: &mut Io, output: helio_core::graph::ports::Contract<helio_core::graph::ports::Texture>) {
+    io.read_as("depth", helio_frame_api::gbuffer::DEPTH, Access::CopySrc);
+    io.write(output.name, output, Access::StorageReadWrite);
+}
+
+/// Foliage: Recover Stored Plants: its pyramid and the cull's second half.
+struct LateCullNodePorts;
+
+impl Ports for LateCullNodePorts {
+    fn declare(io: &mut Io) -> Self {
+        declare_pyramid(io, StoredCullPass::LATE_HIZ);
+        CullLatePorts::declare(io);
+        Self
+    }
+}
+
+/// Foliage: Occlude Far Stored Impostors: its pyramid and the pass.
+struct LateNodePorts;
+
+impl Ports for LateNodePorts {
+    fn declare(io: &mut Io) -> Self {
+        declare_pyramid(io, STORED_LATE_HIZ);
+        LatePorts::declare(io);
+        Self
+    }
+}
 
 /// The foliage passes `settings` asks for, which share the placement's buffers.
 pub struct FoliagePasses {
@@ -234,24 +269,10 @@ impl Feature for FoliageFeature {
         registrar.untraced_geometry(helio_foliage_api::FOLIAGE_LAYERS.name());
         // What shader hot reload may swap without rebuilding the graph.
         registrar.swap_group(&[
-            helio_core::graph::type_name_of::<FoliagePlacePass>(),
+            helio_core::graph::type_name_of::<FoliagePlaceNode>(),
             helio_core::graph::type_name_of::<FoliageGBufferPass>(),
             helio_core::graph::type_name_of::<FoliageBoxesPass>(),
         ]);
-        // Foliage grows on the first present ground a terrain offered while
-        // the graph was built (the voxel terrain's, a terrain mesh's); with
-        // none, on its built-in one.
-        registrar.finish(Arc::new(|env, graph| {
-            let grounds = env
-                .shared_existing::<OfferedGrounds>()
-                .map(|offered| offered.0.clone())
-                .unwrap_or_default();
-            if let Some(place) = graph.find_pass_mut::<FoliagePlacePass>() {
-                place.set_grounds(grounds);
-            }
-            Ok(())
-        }));
-
         const CATEGORY: &str = "Passes: Geometry";
 
         registrar.node(
@@ -277,10 +298,15 @@ impl Feature for FoliageFeature {
                         build.env.stats,
                         helio_frame_api::view::view_of(build.env),
                     );
+                    // Foliage grows on the first present ground a terrain offers this
+                    // list, whether its node runs before this one or after.
+                    passes
+                        .place
+                        .set_grounds(build.env.shared(OfferedGrounds::default).clone());
                     if settings.stored_sway > 0.0 {
                         passes.place.set_stored_wind(build.env.shared(StoredWind::default).clone());
                     }
-                    build.graph.add_pass(Box::new(passes.place));
+                    build.graph.add_pass(Box::new(FoliagePlaceNode::new(passes.place)));
                     let pending = build.env.shared(PendingFoliage::default);
                     pending.boxes = Some(passes.boxes);
                     pending.draw = Some(passes.draw);
@@ -288,6 +314,7 @@ impl Feature for FoliageFeature {
                     Ok(())
                 },
             )
+            .with_ports::<FoliagePlaceNodePorts>()
             .before_phase(Phase::GBuffer, 0),
         );
 
@@ -337,6 +364,7 @@ impl Feature for FoliageFeature {
                     Ok(())
                 },
             )
+            .with_ports::<CullPorts>()
             .before_phase(Phase::GBuffer, 1),
         );
 
@@ -350,6 +378,7 @@ impl Feature for FoliageFeature {
                  the atlases it holds. A plant whose atlas is not resident draws nothing here.",
                 |build| add_stored_expand(build, false),
             )
+            .with_ports::<ExpandPorts>()
             .before_phase(Phase::GBuffer, 2),
         );
 
@@ -376,6 +405,7 @@ impl Feature for FoliageFeature {
                     Ok(())
                 },
             )
+            .with_ports::<LateCullNodePorts>()
             .drawer(Phase::GBuffer, STORED_CULL_LATE_ORDER),
         );
 
@@ -387,6 +417,7 @@ impl Feature for FoliageFeature {
                 "Foliage: Stored Plants As Impostors, run inside the G-buffer phase after Foliage: Recover Stored Plants so the plants that node lists are drawn in the frame it lists them. A member only with `foliage.stored_cull_occlusion`, in place of the node before the phase.",
                 |build| add_stored_expand(build, true),
             )
+            .with_ports::<ExpandPorts>()
             .drawer(Phase::GBuffer, STORED_EXPAND_LATE_ORDER),
         );
 
@@ -417,12 +448,13 @@ impl Feature for FoliageFeature {
                         width,
                         height,
                         "StoredFoliageHiZ",
-                        helio_pass_foliage_place::STORED_LATE_HIZ,
+                        STORED_LATE_HIZ,
                     )));
                     build.graph.add_pass(Box::new(late));
                     Ok(())
                 },
             )
+            .with_ports::<LateNodePorts>()
             // After the impostor drawer, before its late one.
             .drawer(Phase::GBuffer, helio_mesh_api::IMPOSTOR_DRAWER_ORDER + 2),
         );
@@ -462,6 +494,7 @@ impl Feature for FoliageFeature {
                     Ok(())
                 },
             )
+            .with_ports::<NearPorts>()
             .before_phase(Phase::GBuffer, 4),
         );
 
@@ -501,6 +534,7 @@ impl Feature for FoliageFeature {
                     Ok(())
                 },
             )
+            .with_ports::<VgPorts>()
             .before_phase(Phase::GBuffer, 3),
         );
 
@@ -512,6 +546,7 @@ impl Feature for FoliageFeature {
                 "Rasterises the stored plants the cull handed over as points (a far plant under the handover size) by compute from their atlas's thumbs (16 x 16 texels a view), nearest sample per pixel, for the resolve that writes them into the G-buffer. A member only while `foliage.far_point_size` is above 0.",
                 |build| add_stored_points(build, false),
             )
+            .with_ports::<PointsPorts>()
             .before_phase(Phase::GBuffer, 4),
         );
 
@@ -523,6 +558,7 @@ impl Feature for FoliageFeature {
                 "Foliage: Stored Far Points, run inside the G-buffer phase after Foliage: Recover Stored Plants and before the points' resolve. A member only with `foliage.stored_cull_occlusion` and `foliage.far_point_size` above 0, in place of the node before the phase.",
                 |build| add_stored_points(build, true),
             )
+            .with_ports::<PointsPorts>()
             .drawer(Phase::GBuffer, STORED_POINTS_LATE_ORDER),
         );
 
@@ -545,6 +581,7 @@ impl Feature for FoliageFeature {
                     Ok(())
                 },
             )
+            .with_ports::<ResolvePorts>()
             .drawer(Phase::GBuffer, 21),
         );
 
@@ -571,6 +608,7 @@ impl Feature for FoliageFeature {
                     Ok(())
                 },
             )
+            .with_ports::<BoxesPorts>()
             .before_phase(Phase::GBuffer, 5),
         );
 
@@ -597,6 +635,7 @@ impl Feature for FoliageFeature {
                     Ok(())
                 },
             )
+            .with_ports::<DrawPorts>()
             .drawer(Phase::GBuffer, 20),
         );
 
@@ -625,6 +664,7 @@ impl Feature for FoliageFeature {
                     Ok(())
                 },
             )
+            .with_ports::<OccurrenceDrawPorts>()
             .drawer(Phase::GBuffer, helio_portal_api::OCCURRENCE_ORDER),
         );
     }
