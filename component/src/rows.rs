@@ -2,15 +2,12 @@
 
 use super::*;
 
-use crate::{MAX_PLANT_TYPES, PlantType, plant};
+use crate::{PlantType, plant};
 use pulsar_scenedb::gpu::{GpuMirrorHandle, SceneGpuStore};
 use pulsar_scenedb_derive::SceneStore;
 
 /// Where the foliage components' source rows live.
 pub const FOLIAGE_SOURCES_BUFFER: &str = helio_foliage_api::FOLIAGE_SOURCES.name();
-
-/// Words of one plant record: the foliage type row (32), the layer (4), the wind (12).
-pub const PLANT_RECORD_WORDS: usize = 48;
 
 /// A foliage volume's procedural plant types as the passes' rows: a record per type, each
 /// the foliage type row (density, size, slope and altitude ranges, LOD distances and wind
@@ -30,7 +27,7 @@ pub const PLANT_RECORD_WORDS: usize = 48;
 #[gpu(layout = packed, buffer = "foliage_sources")]
 pub struct FoliageSourceRow {
     #[gpu]
-    pub records: [[u32; PLANT_RECORD_WORDS]; MAX_PLANT_TYPES],
+    pub records: helio_foliage_api::FoliageSourceRecords,
 }
 
 /// The level's global wind: the foliage passes' wind row
@@ -226,10 +223,9 @@ pub(crate) fn project_foliage_settings() -> helio_pass_foliage_place::FoliageSet
     ))
 }
 
-// The join reads rows of these sizes.
-const _: () = assert!(
-    size_of::<FoliageSourceRow>() as u64 == helio_pass_foliage_place::scene_rows::FOLIAGE_SOURCE_ROW_BYTES
-);
+// The passes and the join read rows of these sizes.
+const _: () =
+    helio_foliage_api::FOLIAGE_SOURCES.assert_producer::<FoliageSourceRow>("foliage_sources");
 const _: () = assert!(
     size_of::<GlobalWindSourceRow>() as u64 == helio_foliage_api::WIND_SOURCE_ROW_BYTES
 );
@@ -242,7 +238,7 @@ mod tests {
     fn rows_have_the_documented_word_counts() {
         assert_eq!(
             std::mem::size_of::<FoliageSourceRow>(),
-            48 * 4 * MAX_PLANT_TYPES
+            48 * 4 * crate::MAX_PLANT_TYPES
         );
         assert_eq!(std::mem::size_of::<GlobalWindSourceRow>(), 12 * 4);
         assert_eq!(
@@ -252,10 +248,6 @@ mod tests {
         assert_eq!(
             std::mem::size_of::<helio_pass_foliage_place::components::FoliageWindRow>(),
             12 * 4
-        );
-        assert_eq!(
-            std::mem::size_of::<FoliageSourceRow>() as u64,
-            helio_pass_foliage_place::scene_rows::FOLIAGE_SOURCE_ROW_BYTES
         );
         assert_eq!(
             std::mem::size_of::<GlobalWindSourceRow>() as u64,
