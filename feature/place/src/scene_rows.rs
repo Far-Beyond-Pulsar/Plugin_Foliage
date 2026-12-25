@@ -9,13 +9,10 @@ use helio_scene_join::{placement::*, BufferKey, Placement, RowJoin, RowJoinKeys,
 
 use helio_foliage_api::{GLOBAL_WIND_MARK_WORD, WIND_SOURCE_ROW_BYTES};
 
-/// One record of `FoliageSourceRow`: the foliage type row (32 words; its density first),
-/// the layer (half extent, infinite flag, altitude min and max) and the wind row.
-const FOLIAGE_RECORD_BYTES: u64 = (FOLIAGE_TYPE_WORDS + 4 + WIND_WORDS) as u64 * 4;
 /// Records of a volume's source row, a plant type each.
 const RECORDS: u32 = helio_foliage_api::FOLIAGE_VOLUME_PLANT_TYPES as u32;
-/// `FoliageSourceRow`: a foliage volume's records.
-pub const FOLIAGE_SOURCE_ROW_BYTES: u64 = FOLIAGE_RECORD_BYTES * RECORDS as u64;
+/// A foliage volume's records.
+const FOLIAGE_SOURCE_ROW_BYTES: u64 = size_of::<helio_foliage_api::FoliageSourceRecords>() as u64;
 /// Words of a foliage type row ([`crate::GpuFoliageType`]).
 const FOLIAGE_TYPE_WORDS: u32 = (std::mem::size_of::<crate::GpuFoliageType>() / 4) as u32;
 /// Words of a wind row.

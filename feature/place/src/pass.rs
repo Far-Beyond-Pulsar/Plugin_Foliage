@@ -1019,7 +1019,7 @@ impl FoliagePlacePass {
             warned_type_overflow: false,
             type_liveness: crate::foliage_type_liveness().keyed(),
             layer_contents: helio_core::SceneBufferLiveness::default().keyed(),
-            source_liveness: crate::foliage_type_liveness(),
+            source_liveness: crate::foliage_source_liveness(),
             commands_recorded: 0,
             counters_readback: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Foliage Counters Readback"),
