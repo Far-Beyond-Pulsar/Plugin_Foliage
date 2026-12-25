@@ -3,7 +3,10 @@
 
 use engine_backend::scene::level_rules::LevelSingletonRegistration;
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
-use foliage_component::{FoliageComponent, FoliageVolume, WIND_CLASS_NAME, WindComponent};
+use foliage_component::{
+    FoliageComponent, FoliageVolume, MESH_PLANT_KIND, PlantKindRegistration, WIND_CLASS_NAME,
+    WindComponent,
+};
 
 /// Everything the plugin registers for a game (and the editor).
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
@@ -20,6 +23,14 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         .class::<FoliageComponent>(ClassSpec::default())
         .class::<WindComponent>(ClassSpec::default())
         .class::<FoliageVolume>(ClassSpec::default());
+
+    // ── Plant kinds ─────────────────────────────────────────────────────────
+
+    p.add(PlantKindRegistration {
+        origin: p.origin(),
+        id: MESH_PLANT_KIND,
+        label: "Mesh",
+    });
 
     // ── Level rules ─────────────────────────────────────────────────────────
 
@@ -71,6 +82,12 @@ mod tests {
             pulsar_world_registry::component_id_for_class("FoliageComponent"),
             Some(pulsar_scenedb::component_id::<FoliageComponent>())
         );
+    }
+
+    #[test]
+    fn registers_the_mesh_plant_kind() {
+        let kind = foliage_component::plant_kind(MESH_PLANT_KIND).expect("registered");
+        assert_eq!(kind.origin, pulsar_plugins::origin!());
     }
 
     /// Every registration of the plugin names this root, so it resolves to

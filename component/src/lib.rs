@@ -31,6 +31,7 @@ pub use rows::*;
 #[cfg(feature = "gpu")]
 pub mod canopy;
 pub mod foliage;
+pub mod plant_kind;
 #[cfg(feature = "gpu")]
 mod settings_findings;
 #[cfg(feature = "gpu")]
@@ -46,6 +47,7 @@ pub mod stored_pick;
 pub mod wind;
 
 pub use foliage::*;
+pub use plant_kind::{MESH_PLANT_KIND, PlantKindRegistration, plant_kind};
 pub use stored::{
     FOLIAGE_VOLUME_CLASS_NAME, FoliageVolume, STORED_FOLIAGE_ASSET_KIND, StoredLayerKey,
 };
