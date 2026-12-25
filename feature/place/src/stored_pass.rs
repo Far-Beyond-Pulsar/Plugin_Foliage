@@ -1522,7 +1522,12 @@ mod tests {
 
     /// A `const NAME: u32 = <n>u;` of the cull's shader.
     fn shader_constant(name: &str) -> u32 {
-        let source = include_str!("../shaders/stored_cull.wgsl");
+        // The cull's own file and the snippet prepended to it.
+        let source = [
+            include_str!("../shaders/stored_cull.wgsl"),
+            helio_foliage_api::STORED_VISIBLE_SNIPPET.source,
+        ]
+        .concat();
         let declared = format!("const {name}: u32 = ");
         let at = source
             .find(&declared)
@@ -1560,7 +1565,7 @@ mod tests {
     /// the second half's too.
     #[test]
     fn the_lists_are_held_only_with_a_stored_layer() {
-        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let (device, _queue) = crate::test_device::noop();
         let entry = std::mem::size_of::<StoredVisible>() as u64;
         let mut pass =
             StoredCullPass::new(&device, ImpostorSwitch::default(), 0.0).with_list_capacity(4096);
