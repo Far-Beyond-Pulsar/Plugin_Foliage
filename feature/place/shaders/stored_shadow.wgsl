@@ -1,8 +1,16 @@
+//!use helio_prelude
 //!use shadow_atlas
 //!use mesh_frustum
 //!use helio_foliage_stored
 //!use mesh_instance_record
 //!use helio_foliage_stored_visible
+//!use helio_foliage_stored_geometry
+//!use helio_foliage_stored_layers
+//!use mesh_owned_geometry
+//!use mesh_impostor_ready
+//!use mesh_owned_composed
+//!use mesh_representation
+//!use helio_foliage_clade_caster
 
 // Stored foliage as casters of the sun's shadow faces. The stored plants have no entity, so
 // the mesh shadow drawer's caster lists (built from the object batch) never hold them; it asks
@@ -40,6 +48,11 @@ struct ShadowCullParams {
     // w: how much farther than its own distance a plant casts, so that none in view lacks its shadow while the
     // point is held.
     eye: vec4<f32>,
+    // The cluster casters' held eye, frame space, and the impostor switch in pixels; w under 0: the
+    // faces hold none, so every plant is listed (`stored_clade_casters.rs`).
+    clade_eye: vec4<f32>,
+    // x: the view's height in pixels.
+    clade_view: vec4<f32>,
 }
 
 const WG_SIZE: u32 = 64u;
@@ -60,6 +73,12 @@ const WG_SIZE: u32 = 64u;
 @group(0) @binding(11) var<storage, read_write> cell_args: array<atomic<u32>, 4>;
 @group(0) @binding(12) var<storage, read_write> counters: array<atomic<u32>, 8>;
 @group(0) @binding(13) var<storage, read_write> visible: array<StoredVisible>;
+@group(0) @binding(14) var<storage, read> layer_flags: array<u32>;
+@group(0) @binding(15) var<storage, read> layer_flag_handles: array<vec2<u32>>;
+@group(0) @binding(16) var<storage, read> type_geometry: array<StoredTypeGeometry>;
+@group(0) @binding(17) var<storage, read> owned_geometry: array<OwnedGeometry>;
+@group(0) @binding(18) var<storage, read> owned_composed: array<OwnedComposed>;
+@group(0) @binding(19) var<storage, read> cameras: array<Camera, 2>;
 
 // Whether the job's face is a sun's, and listed this frame.
 fn face_listed() -> bool {
@@ -174,6 +193,11 @@ fn cs_plants(
         }
         // A plant past its kind's draw distance casts nothing.
         if distance(sphere.xyz, job.eye.xyz) >= stored_draw_end(info, instance) + job.eye.w {
+            continue;
+        }
+        // Its clusters cast it.
+        if job.clade_eye.w >= 0.0 && stored_casts_clade(layer, kind, info, instance, sphere,
+            job.clade_eye.xyz, job.clade_view.x, job.clade_eye.w) {
             continue;
         }
         let slot = atomicAdd(&counters[C_VISIBLE], 1u);

@@ -81,6 +81,7 @@ mod lazy_buffer;
 mod pass;
 mod reference;
 mod residency;
+mod stored_clade_casters;
 mod stored_expand;
 mod stored_hold;
 mod stored_late;
@@ -129,6 +130,10 @@ pub use stored_points::{
     points_layout, points_pipelines, record_points, StoredPointsBuffers, StoredPointsInputs,
     StoredPointsPass, StoredPointsStages, StoredPointsUniforms, STORED_POINTS_SNIPPETS,
     STORED_POINTS_SOURCE,
+};
+pub use stored_clade_casters::{
+    CladeCasterInputs, CladeCasterPools, StoredCladeCasters, CASTER_EYE_STEP,
+    STORED_CLADE_CASTERS_SNIPPETS, STORED_CLADE_CASTERS_SOURCE,
 };
 pub use stored_shadow::{
     shadow_cull_layout, shadow_cull_pipelines, stored_sun_shadows, StoredShadowParams,

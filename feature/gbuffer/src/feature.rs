@@ -184,6 +184,23 @@ fn stored_sway(build: &mut NodeBuild<'_, '_>) -> StoredSway {
     StoredSway::new(build.env.device, wind, strength)
 }
 
+/// Whether the graph's surfaces take the sun's shadow from rays, not from its maps.
+fn surfaces_traced(build: &NodeBuild<'_, '_>) -> bool {
+    build
+        .env
+        .setting::<helio_light_api::ShadowSettings>()
+        .copied()
+        .unwrap_or_default()
+        .sun_mode
+        .traces(build.env.device)
+        && helio_frame_api::view::view_of(build.env).is_primary()
+}
+
+/// The stored plants' cluster casters, shared by the node that lists their impostors and the node
+/// that feeds them.
+#[derive(Default)]
+struct StoredCladeShadows(std::sync::Arc<helio_pass_foliage_place::StoredCladeCasters>);
+
 /// The impostor expansion of the stored plants, where `in_phase` says this node is the one that builds
 /// it (see [`stored_settings`]).
 fn add_stored_expand(build: &mut NodeBuild<'_, '_>, in_phase: bool) -> Result<(), String> {
@@ -229,13 +246,7 @@ fn add_stored_expand(build: &mut NodeBuild<'_, '_>, in_phase: bool) -> Result<()
     // (each plant's atlas along the ray to the sun), drawn into the sun's static faces, or
     // both where rays shadow the surfaces and the faces serve only fog, flare and
     // transparency (`stored_sun_shadows`): no surface counts a plant twice.
-    let shadows = build
-        .env
-        .setting::<helio_light_api::ShadowSettings>()
-        .copied()
-        .unwrap_or_default();
-    let surfaces_traced = shadows.sun_mode.traces(build.env.device)
-        && helio_frame_api::view::view_of(build.env).is_primary();
+    let surfaces_traced = surfaces_traced(build);
     let casts = helio_pass_foliage_place::stored_sun_shadows(&settings, surfaces_traced);
     let proxies = build
         .env
@@ -248,6 +259,8 @@ fn add_stored_expand(build: &mut NodeBuild<'_, '_>, in_phase: bool) -> Result<()
         );
     }
     if casts.faces {
+        pass.shadow_source()
+            .set_clade_casters(build.env.shared(StoredCladeShadows::default).0.clone());
         pass.shadow_source()
             .set_row_limit(helio_pass_foliage_place::rows_in(
                 settings.stored_shadow_row_budget_mb,
@@ -577,13 +590,34 @@ impl Feature for FoliageFeature {
                     // has no second chance, and the run's own depth test has two passes.
                     let live = stored_live(build);
                     let sway = stored_sway(build);
-                    build.graph.add_pass(Box::new(
-                        StoredVgPass::new(build.env.device, gate)
-                            .with_live(live)
-                            .with_sway(sway)
-                            .with_stats(build.env.stats)
-                            .with_row_budget(build.env.shared(helio_pass_foliage_place::CladeRowBudget::default).clone()),
-                    ));
+                    let mut pass = StoredVgPass::new(build.env.device, gate)
+                        .with_live(live)
+                        .with_sway(sway)
+                        .with_stats(build.env.stats)
+                        .with_row_budget(build.env.shared(helio_pass_foliage_place::CladeRowBudget::default).clone());
+                    // Their clusters cast into the sun's faces where the stored plants are in them
+                    // (`clade.shadow_source`); the expansion node offered the impostor side.
+                    let in_faces = helio_pass_foliage_place::stored_sun_shadows(
+                        &stored_settings(build).0,
+                        surfaces_traced(build),
+                    )
+                    .faces;
+                    if let Some(link) = build.env.setting::<helio_mesh_api::OwnedGeometryLink>().cloned() {
+                        if in_faces {
+                            let casters = build.env.shared(StoredCladeShadows::default).0.clone();
+                            let switch = build
+                                .env
+                                .setting::<helio_mesh_api::ImpostorSwitch>()
+                                .copied()
+                                .unwrap_or_default();
+                            build
+                                .env
+                                .shared(helio_mesh_api::ShadowProxies::default)
+                                .offer_cluster_source(casters.clone());
+                            pass = pass.with_clade_shadows(casters, link, switch);
+                        }
+                    }
+                    build.graph.add_pass(Box::new(pass));
                     Ok(())
                 },
             )
