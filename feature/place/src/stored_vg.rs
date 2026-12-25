@@ -557,6 +557,41 @@ struct Bound {
     group: wgpu::BindGroup,
 }
 
+/// Read-backs in a row that must find dropped rows before it is a finding: growth takes one or two.
+const DROPS_PERSIST: u32 = 30;
+
+/// What was dropped for want of rows, followed over the read-backs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Drops {
+    /// Plants and placements the last read-back counted.
+    last: u32,
+    /// Read-backs in a row, up to the last, that counted any.
+    streak: u32,
+    /// Read-backs that ever counted any.
+    frames: u64,
+}
+
+impl Drops {
+    fn follow(&mut self, dropped: u32) {
+        self.last = dropped;
+        self.streak = if dropped > 0 {
+            self.streak.saturating_add(1)
+        } else {
+            0
+        };
+        self.frames += u64::from(dropped > 0);
+    }
+
+    /// The finding, while rows keep being dropped past what growth explains.
+    fn warning(&self) -> Option<String> {
+        (self.streak >= DROPS_PERSIST).then(|| {
+            "WARNING: Some nearby plants are not drawn: there are more of their parts than the graphics card has room \
+             for. Lower the foliage density, or Near Tree Detail."
+                .to_string()
+        })
+    }
+}
+
 /// The stored foliage virtual-geometry expansion pass.
 pub struct StoredVgPass {
     decls: Vec<PortDecl>,
@@ -592,6 +627,9 @@ pub struct StoredVgPass {
     clock: [f32; 4],
     /// Placements past [`MAX_PLACEMENTS_PER_PLANT`] of their plant, as last read back.
     cut: u32,
+    drops: Drops,
+    /// The dropped-rows stats: the count and the frames.
+    drop_slots: Option<[helio_core::stats::StatSlot; 2]>,
 }
 
 /// What the composed expansion reads and writes.
@@ -678,6 +716,8 @@ impl StoredVgPass {
             sway: crate::StoredSway::off(device),
             clock: [0.0; 4],
             cut: 0,
+            drops: Drops::default(),
+            drop_slots: None,
         }
     }
 
@@ -712,6 +752,10 @@ impl StoredVgPass {
     /// Reports the instances written (`helio_foliage_api::stats::STORED_VG_INSTANCES`) as a frame stat.
     pub fn with_stats(mut self, stats: &helio_core::FrameStats) -> Self {
         self.stats = Some((stats.clone(), stats.slot(helio_foliage_api::stats::STORED_VG_INSTANCES)));
+        self.drop_slots = Some([
+            stats.slot(helio_foliage_api::stats::STORED_VG_DROPPED),
+            stats.slot(helio_foliage_api::stats::STORED_VG_DROPPED_FRAMES),
+        ]);
         self
     }
 
@@ -733,14 +777,21 @@ impl StoredVgPass {
                     let i = i as usize * 4;
                     u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]])
                 };
-                [word(0), word(VG_W_OBJECTS - VG_W_INSTANCES), word(VG_W_JOBS - VG_W_INSTANCES), word(VG_W_CUT - VG_W_INSTANCES)]
+                [
+                    word(0),
+                    word(VG_W_OBJECTS - VG_W_INSTANCES),
+                    word(VG_W_JOBS - VG_W_INSTANCES),
+                    word(VG_W_CUT - VG_W_INSTANCES),
+                    word(VG_W_OVERFLOW - VG_W_INSTANCES),
+                ]
             })
-            .unwrap_or([0; 4])
+            .unwrap_or([0; 5])
         };
         buffer.unmap();
         self.readback = None;
-        let [asked, rows, jobs, cut] = totals;
+        let [asked, rows, jobs, cut, dropped] = totals;
         self.cut = cut;
+        self.drops.follow(dropped);
         self.rows.follow_rows(rows, self.limits.objects);
         self.last_instances = asked.min(self.buffers.instance_capacity);
         let held = (self.buffers.instance_capacity, self.buffers.object_capacity, self.buffers.job_capacity);
@@ -778,11 +829,16 @@ impl RenderPass for StoredVgPass {
     }
 
     fn diagnostics(&self) -> Option<String> {
-        (self.wanted && self.cut > 0).then(|| {
-            "WARNING: A plant has more parts than one plant may place. Its remaining parts are not drawn: make it from \
-             fewer, larger parts."
-                .to_string()
-        })
+        if !self.wanted {
+            return None;
+        }
+        (self.cut > 0)
+            .then(|| {
+                "WARNING: A plant has more parts than one plant may place. Its remaining parts are not drawn: make it from \
+                 fewer, larger parts."
+                    .to_string()
+            })
+            .or_else(|| self.drops.warning())
     }
 
     fn ports(&self) -> &[PortDecl] {
@@ -803,6 +859,10 @@ impl RenderPass for StoredVgPass {
         self.clock = self.sway.clock(ctx.time, ctx.time_delta);
         if let Some((stats, slot)) = &self.stats {
             stats.add(*slot, u64::from(self.last_instances));
+            if let Some([count, frames]) = self.drop_slots {
+                stats.add(count, u64::from(self.drops.last));
+                stats.add(frames, self.drops.frames);
+            }
         }
         self.composed_parts = self.io.pools.buffer(ctx, OWNED_COMPOSED_PARTS.name());
         Ok(())
@@ -1064,5 +1124,24 @@ mod tests {
         assert_eq!(hiz_mips(0, 0), 1);
         assert_eq!(hiz_mips(256, 128), 9);
         assert_eq!(hiz_mips(2560, 1440), 12);
+    }
+
+    /// A drop while the buffers grow is counted but no finding; drops that persist are one, and it
+    /// goes when they stop.
+    #[test]
+    fn dropped_rows_are_counted_and_reported_only_when_they_persist() {
+        let mut drops = Drops::default();
+        drops.follow(7);
+        assert_eq!((drops.last, drops.frames), (7, 1));
+        assert!(drops.warning().is_none());
+        drops.follow(0);
+        assert_eq!((drops.last, drops.streak, drops.frames), (0, 0, 1));
+        for _ in 0..DROPS_PERSIST {
+            drops.follow(1);
+        }
+        assert!(drops.warning().is_some_and(|w| w.starts_with("WARNING:")));
+        assert_eq!(drops.frames, 1 + u64::from(DROPS_PERSIST));
+        drops.follow(0);
+        assert!(drops.warning().is_none());
     }
 }
