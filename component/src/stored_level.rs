@@ -184,7 +184,7 @@ pub fn gltf_size(json: &Value) -> Option<(f32, f32)> {
 /// else `<folder>.gltf`); a placeholder of 8 m by 16 m, with a warning, when there is none.
 pub fn mesh_size(root: &std::path::Path, mesh: &str) -> (f32, f32) {
     let read = |path: std::path::PathBuf| {
-        gltf_size(&serde_json::from_slice(&std::fs::read(path).ok()?).ok()?)
+        gltf_size(&serde_json::from_slice(&engine_fs::virtual_fs::read_file(&path).ok()?).ok()?)
     };
     let path = root.join(mesh);
     read(path.with_extension("gltf"))
