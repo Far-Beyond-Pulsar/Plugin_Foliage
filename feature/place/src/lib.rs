@@ -122,8 +122,8 @@ pub use stored_near::{
 };
 pub use stored_pass::{
     cull_layout, cull_pipelines, lists_layers, origin_of, StoredCullBuffers, StoredCullLatePass,
-    StoredCullPass, StoredCullStages, StoredCullUniforms, StoredListRevision, CELL_CAPACITY,
-    STORED_CULL_SNIPPETS,
+    StoredCullPass, StoredCullStages, StoredCullUniforms, StoredListRevision, StoredListing,
+    CELL_CAPACITY, STORED_CULL_SNIPPETS,
 };
 pub use stored_points::{
     points_layout, points_pipelines, record_points, StoredPointsBuffers, StoredPointsInputs,
