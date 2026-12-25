@@ -60,7 +60,10 @@ pub use stored_record::*;
 pub mod components;
 #[cfg(feature = "host-rows")]
 pub mod host_rows;
-pub use components::{FoliageInteractorRow, FoliageLayerRow, FoliageTypeRow, FoliageWindRow};
+pub use components::{
+    FoliageInteractorRow, FoliageLayerRow, FoliageSourceRecords, FoliageTypeRow, FoliageWindRow,
+    FOLIAGE_RECORD_WORDS,
+};
 #[cfg(feature = "gpu")]
 pub use components::{
     FOLIAGE_INTERACTORS, FOLIAGE_LAYERS, FOLIAGE_SOURCES, FOLIAGE_TYPES, FOLIAGE_WIND,

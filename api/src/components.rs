@@ -50,14 +50,23 @@ pub struct FoliageLayerRow {
 // pattern valid. Lets an engine's SceneDB component embed it.
 unsafe impl pulsar_scenedb::Pod for FoliageLayerRow {}
 
-/// The buffer the renderer reads [`FoliageLayerRow`]s from. Engines produce it
-/// (a SceneDB component stored under this key, or a scene derivation).
-/// The authored foliage source rows the type, layer and wind tables are derived from: 48
-/// words a row, the type's density first. Only foliage writes it.
+/// Words of one plant type's record in a source row: its [`FoliageTypeRow`] (the density
+/// first), its layer (half extent, infinite flag, altitude min and max) and its
+/// [`FoliageWindRow`].
+pub const FOLIAGE_RECORD_WORDS: usize =
+    (size_of::<FoliageTypeRow>() + size_of::<[f32; 4]>() + size_of::<FoliageWindRow>()) / 4;
+
+/// A foliage volume's source row: a record per plant type, zero where it has none.
+pub type FoliageSourceRecords = [[u32; FOLIAGE_RECORD_WORDS]; crate::FOLIAGE_VOLUME_PLANT_TYPES];
+
+/// The authored foliage source rows the type, layer and wind tables are derived from. Only
+/// foliage writes it.
 #[cfg(feature = "gpu")]
-pub const FOLIAGE_SOURCES: helio_core::BufferContract<[u32; 48]> =
+pub const FOLIAGE_SOURCES: helio_core::BufferContract<FoliageSourceRecords> =
     helio_core::BufferContract::new("foliage_sources");
 
+/// The buffer the renderer reads [`FoliageLayerRow`]s from. Engines produce it
+/// (a SceneDB component stored under this key, or a scene derivation).
 #[cfg(feature = "gpu")]
 pub const FOLIAGE_LAYERS: helio_core::BufferContract<FoliageLayerRow> =
     helio_core::BufferContract::new("foliage_layers");

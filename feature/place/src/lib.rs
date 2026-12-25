@@ -332,10 +332,24 @@ pub fn foliage_scene_is_present(buffers: &helio_core::SceneBufferProjection) -> 
 /// fixed-capacity table whose rows are all empty (no foliage authored, or all of it
 /// disabled), and that table must cost nothing, the same as an absent column.
 pub fn foliage_type_liveness() -> helio_core::SceneBufferLiveness {
-    helio_core::SceneBufferLiveness::with_row_predicate(|row| {
-        row.get(..4)
-            .is_some_and(|density| f32::from_le_bytes(density.try_into().unwrap()) > 0.0)
-    })
+    helio_core::SceneBufferLiveness::with_row_predicate(has_density)
+}
+
+/// Whether a foliage type row (or a record that begins with one) has a density, its first word.
+fn has_density(row: &[u8]) -> bool {
+    row.get(..4)
+        .is_some_and(|density| f32::from_le_bytes(density.try_into().unwrap()) > 0.0)
+}
+
+/// Whether any plant type of any authored source row is live. The row holds a record per plant
+/// type (`helio_foliage_api::FOLIAGE_SOURCES`), and the first may be empty where a later one grows.
+pub(crate) fn foliage_source_liveness() -> helio_core::SceneBufferLiveness {
+    helio_core::SceneBufferLiveness::with_row_predicate(source_row_is_live)
+}
+
+fn source_row_is_live(row: &[u8]) -> bool {
+    row.chunks_exact(helio_foliage_api::FOLIAGE_RECORD_WORDS * 4)
+        .any(has_density)
 }
 
 /// Mirror of [`wgpu::util::DrawIndirectArgs`] used only for layout assertions and tests.
@@ -366,6 +380,17 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_source_row_is_live_by_any_of_its_records() {
+        let mut row: helio_foliage_api::FoliageSourceRecords = bytemuck::Zeroable::zeroed();
+        assert!(!source_row_is_live(bytemuck::bytes_of(&row)));
+        // A word that is no density keeps the row empty.
+        row[2][1] = 1.0f32.to_bits();
+        assert!(!source_row_is_live(bytemuck::bytes_of(&row)));
+        row[2][0] = 256.0f32.to_bits();
+        assert!(source_row_is_live(bytemuck::bytes_of(&row)));
+    }
 
     #[test]
     fn lod_regions_are_contiguous_and_in_lod_order() {
