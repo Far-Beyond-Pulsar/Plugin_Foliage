@@ -81,7 +81,11 @@ const CAP_SETTLES: u32 = 4;
 
 impl Default for CladeRowBudget {
     fn default() -> Self {
-        Self(Arc::new(RowShared { kept: AtomicU32::new(0), cap: AtomicU32::new(u32::MAX), hold: AtomicU32::new(0) }))
+        Self(Arc::new(RowShared {
+            kept: AtomicU32::new(0),
+            cap: AtomicU32::new(u32::MAX),
+            hold: AtomicU32::new(0),
+        }))
     }
 }
 
@@ -146,7 +150,8 @@ pub fn held_eye(held: Option<DVec3>, eye: DVec3) -> DVec3 {
 
 /// `held`, until `eye` is more than `step` metres away from it: then `eye`.
 pub(crate) fn held_within(held: Option<DVec3>, eye: DVec3, step: f64) -> DVec3 {
-    held.filter(|held| held.distance_squared(eye) <= step * step).unwrap_or(eye)
+    held.filter(|held| held.distance_squared(eye) <= step * step)
+        .unwrap_or(eye)
 }
 
 #[cfg(test)]
@@ -158,28 +163,57 @@ mod tests {
     #[test]
     fn the_budget_always_fits_a_bin_and_the_setting_only_lowers_it() {
         for capacity in [0, 1, 16, 4096, 1 << 20] {
-            let default = clade_clusters(crate::FoliageSettings::default().clade_max_clusters, capacity);
-            assert_eq!(default, capacity / CLADE_BIN_DIVISOR, "by default what the bin allows");
+            let default = clade_clusters(
+                crate::FoliageSettings::default().clade_max_clusters,
+                capacity,
+            );
+            assert_eq!(
+                default,
+                capacity / CLADE_BIN_DIVISOR,
+                "by default what the bin allows"
+            );
             for limit in [0, 1, 1000, 1 << 19, u32::MAX] {
-                assert!(clade_clusters(limit, capacity) <= default, "{limit} of {capacity}");
+                assert!(
+                    clade_clusters(limit, capacity) <= default,
+                    "{limit} of {capacity}"
+                );
             }
         }
         assert_eq!(clade_clusters(1000, 1 << 20), 1000);
         assert_eq!(clade_clusters(0, 0), 0, "no run: no Clade");
         // The uniform carries it as a float: exact for every budget.
-        assert_eq!((clade_clusters(0, 1 << 20) - 1) as f32 as u32, (1 << 19) - 1);
+        assert_eq!(
+            (clade_clusters(0, 1 << 20) - 1) as f32 as u32,
+            (1 << 19) - 1
+        );
     }
 
     /// Rows within the device's limit cap nothing. Past it the cap is what fits, it holds while the rows
     /// sit near the limit, and it lifts again when they fall well under.
     #[test]
     fn the_rows_cap_the_clusters_only_past_the_device_s_limit() {
-        assert_eq!(row_capped(u32::MAX, 1000, 500, 800), u32::MAX, "within the limit: no cap");
-        assert_eq!(row_capped(u32::MAX, 1000, 1600, 800), 437, "half of seven eighths");
+        assert_eq!(
+            row_capped(u32::MAX, 1000, 500, 800),
+            u32::MAX,
+            "within the limit: no cap"
+        );
+        assert_eq!(
+            row_capped(u32::MAX, 1000, 1600, 800),
+            437,
+            "half of seven eighths"
+        );
         assert_eq!(row_capped(437, 437, 700, 800), 437, "near the limit: held");
         assert!(row_capped(437, 437, 400, 800) > 437, "well under: raised");
-        assert_eq!(row_capped(437, 437, 0, 800), u32::MAX, "nothing asked: no cap");
-        assert_eq!(row_capped(u32::MAX, 0, 900, 800), u32::MAX, "no Clade kept: the rows are not the Clades'");
+        assert_eq!(
+            row_capped(437, 437, 0, 800),
+            u32::MAX,
+            "nothing asked: no cap"
+        );
+        assert_eq!(
+            row_capped(u32::MAX, 0, 900, 800),
+            u32::MAX,
+            "no Clade kept: the rows are not the Clades'"
+        );
 
         let budget = CladeRowBudget::default();
         assert_eq!(budget.cap(), u32::MAX);
@@ -201,13 +235,21 @@ mod tests {
         let mut held = held_eye(None, start);
         assert_eq!(held, start, "the first eye is taken as it is");
         for i in 0..200 {
-            let sway = DVec3::new((f64::from(i) * 0.37).sin(), 0.1, (f64::from(i) * 0.21).cos()) * 0.6;
+            let sway = DVec3::new(
+                (f64::from(i) * 0.37).sin(),
+                0.1,
+                (f64::from(i) * 0.21).cos(),
+            ) * 0.6;
             held = held_eye(Some(held), start + sway);
             assert_eq!(held, start, "a sway of under a step");
         }
         let far = start + DVec3::X * 1.5;
         held = held_eye(Some(held), far);
         assert_eq!(held, far);
-        assert_eq!(held_eye(Some(held), far - DVec3::X * 0.9), far, "a small return does not flip it back");
+        assert_eq!(
+            held_eye(Some(held), far - DVec3::X * 0.9),
+            far,
+            "a small return does not flip it back"
+        );
     }
 }

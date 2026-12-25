@@ -211,7 +211,9 @@ pub fn render_features() -> helio_feature_api::FeatureSet {
 pub fn configure_renderer(config: helio::RendererConfig) -> helio::RendererConfig {
     use helio_pass_foliage_place::{StoredLive, StoredLiveValues};
     let mut config = config.with_feature(project_foliage_settings());
-    config.features.insert(StoredLive::from_source(|| StoredLiveValues::from(&project_foliage_settings())));
+    config.features.insert(StoredLive::from_source(|| {
+        StoredLiveValues::from(&project_foliage_settings())
+    }));
     config
 }
 
@@ -226,9 +228,8 @@ pub(crate) fn project_foliage_settings() -> helio_pass_foliage_place::FoliageSet
 // The passes and the join read rows of these sizes.
 const _: () =
     helio_foliage_api::FOLIAGE_SOURCES.assert_producer::<FoliageSourceRow>("foliage_sources");
-const _: () = assert!(
-    size_of::<GlobalWindSourceRow>() as u64 == helio_foliage_api::WIND_SOURCE_ROW_BYTES
-);
+const _: () =
+    assert!(size_of::<GlobalWindSourceRow>() as u64 == helio_foliage_api::WIND_SOURCE_ROW_BYTES);
 
 #[cfg(test)]
 mod tests {

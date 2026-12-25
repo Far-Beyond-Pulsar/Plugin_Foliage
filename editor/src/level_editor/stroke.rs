@@ -27,17 +27,16 @@ pub fn on_pointer(event: &ToolPointerEvent, ctx: &mut ToolModeContext) -> ToolPo
             return ToolPointerResult::PassThrough;
         }
         Gesture::Hover => (BrushAction::Hover, false),
-        Gesture::Stroke { starts } => match action_of(domain(ctx.state), &ctx.state.scene.world()) {
-            Some(action) => (action, starts),
-            None => return ToolPointerResult::PassThrough,
-        },
+        Gesture::Stroke { starts } => {
+            match action_of(domain(ctx.state), &ctx.state.scene.world()) {
+                Some(action) => (action, starts),
+                None => return ToolPointerResult::PassThrough,
+            }
+        }
     };
     let brush = ctx.state.editor.plugins.get_mut::<FoliageDomain>();
     brush.stroking |= starts;
-    ToolPointerResult::Ray(foliage_component::stored::brush_ray(
-        action,
-        brush.radius_m,
-    ))
+    ToolPointerResult::Ray(foliage_component::stored::brush_ray(action, brush.radius_m))
 }
 
 /// What a pointer event means to the brush.

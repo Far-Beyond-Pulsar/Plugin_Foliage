@@ -951,8 +951,8 @@ impl RenderPass for FoliageGBufferPass {
         // returns `None` on per-frame state can never participate in subpass fusion, because
         // the executor probes chain membership once at lock time (see the crate docs).
         // The views are the frame's G-buffer in target order, so drawers fuse.
-        let color_attachments: &'a [Option<wgpu::RenderPassColorAttachment<'a>>] = storage
-            .retain_boxed_slice(Box::new(target_attachments(ctx, &self.io.targets)));
+        let color_attachments: &'a [Option<wgpu::RenderPassColorAttachment<'a>>] =
+            storage.retain_boxed_slice(Box::new(target_attachments(ctx, &self.io.targets)));
         Some(wgpu::RenderPassDescriptor {
             label: Some("FoliageGBuffer"),
             color_attachments,
@@ -1192,7 +1192,10 @@ impl RenderPass for FoliageGBufferPass {
         pass.set_bind_group(0, self.bind_group_0.as_ref().unwrap(), &[]);
         for lod in 0..self.decision.draw_count {
             pass.set_bind_group(1, &self.bind_group_1, &[lod * LOD_UNIFORM_STRIDE]);
-            pass.draw_indirect(&self.producer.foliage_indirect, lod as u64 * DRAW_INDIRECT_STRIDE);
+            pass.draw_indirect(
+                &self.producer.foliage_indirect,
+                lod as u64 * DRAW_INDIRECT_STRIDE,
+            );
         }
         // Blocky foliage: the boxes `FoliageBoxesPass` expanded this frame.
         pass.set_pipeline(&self.box_pipeline);
@@ -1547,15 +1550,16 @@ impl RenderPass for FoliageBoxesPass {
             };
             if expansion.group_2.is_none() {
                 let boxes = expansion.boxes.allocate(ctx.device);
-                expansion.group_2 = Some(ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("FoliageBoxes BG 2"),
-                    layout: &self.layout_2,
-                    entries: &[
-                        entry(0, boxes),
-                        entry(1, &expansion.box_state),
-                        entry(2, &producer.foliage_indirect),
-                    ],
-                }));
+                expansion.group_2 =
+                    Some(ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("FoliageBoxes BG 2"),
+                        layout: &self.layout_2,
+                        entries: &[
+                            entry(0, boxes),
+                            entry(1, &expansion.box_state),
+                            entry(2, &producer.foliage_indirect),
+                        ],
+                    }));
             }
             if expansion.group_3.is_none() {
                 if let Some((chains, chain_views)) = &expansion.chains {

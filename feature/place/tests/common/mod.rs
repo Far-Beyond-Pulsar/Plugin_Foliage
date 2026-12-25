@@ -20,7 +20,11 @@ fn make_device() -> Option<(wgpu::Device, wgpu::Queue)> {
     let real = std::env::var_os("HELIO_TEST_REAL_ADAPTER").is_some();
     let instance = wgpu::Instance::default();
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: if real { wgpu::PowerPreference::HighPerformance } else { wgpu::PowerPreference::LowPower },
+        power_preference: if real {
+            wgpu::PowerPreference::HighPerformance
+        } else {
+            wgpu::PowerPreference::LowPower
+        },
         force_fallback_adapter: !real,
         compatible_surface: None,
         ..Default::default()
@@ -39,12 +43,19 @@ pub fn upload<T: bytemuck::Pod>(device: &wgpu::Device, label: &str, rows: &[T]) 
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some(label),
         contents: bytemuck::cast_slice(rows),
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+        usage: wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_DST
+            | wgpu::BufferUsages::COPY_SRC,
     })
 }
 
 /// The first `bytes` of `buffer` (which needs `COPY_SRC`).
-pub fn read(device: &wgpu::Device, queue: &wgpu::Queue, buffer: &wgpu::Buffer, bytes: u64) -> Vec<u8> {
+pub fn read(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    buffer: &wgpu::Buffer,
+    bytes: u64,
+) -> Vec<u8> {
     let staging = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("readback"),
         size: bytes,
@@ -54,8 +65,16 @@ pub fn read(device: &wgpu::Device, queue: &wgpu::Queue, buffer: &wgpu::Buffer, b
     let mut encoder = device.create_command_encoder(&Default::default());
     encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, bytes);
     queue.submit([encoder.finish()]);
-    staging.slice(..).map_async(wgpu::MapMode::Read, |result| result.expect("maps"));
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("polls");
-    let data = staging.slice(..).get_mapped_range().expect("range").to_vec();
+    staging
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, |result| result.expect("maps"));
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("polls");
+    let data = staging
+        .slice(..)
+        .get_mapped_range()
+        .expect("range")
+        .to_vec();
     data
 }

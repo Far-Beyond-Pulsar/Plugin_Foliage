@@ -6,12 +6,16 @@
 use glam::Vec3;
 use helio_core::GpuCameraUniforms;
 use helio_foliage_api::{
-    PlacedInstance, StoredFoliage, StoredType, StoredTypeAtlas, StoredTypeGpu, StoredVisible, CLASS_FAR,
+    PlacedInstance, StoredFoliage, StoredType, StoredTypeAtlas, StoredTypeGpu, StoredVisible,
+    CLASS_FAR,
 };
-use helio_mesh_api::{ImpostorMeanRow, ImpostorReadyRow, ImpostorThumbTexel, IMPOSTOR_MAX_SLOTS, IMPOSTOR_THUMB_TEXELS};
+use helio_mesh_api::{
+    ImpostorMeanRow, ImpostorReadyRow, ImpostorThumbTexel, IMPOSTOR_MAX_SLOTS,
+    IMPOSTOR_THUMB_TEXELS,
+};
 use helio_pass_foliage_place::{
-    points_layout, points_pipelines, record_points, StoredPointsBuffers, StoredPointsInputs, StoredPointsStages,
-    StoredPointsUniforms,
+    points_layout, points_pipelines, record_points, StoredPointsBuffers, StoredPointsInputs,
+    StoredPointsStages, StoredPointsUniforms,
 };
 mod common;
 use common::{read, software_device, upload};
@@ -28,7 +32,10 @@ const UP: [u8; 2] = [128, 128];
 const SOUTH: [u8; 2] = [128, 255];
 /// A thumb texel of the plainest view: linear albedo (0.2, 0.4, 0.1), half covered, facing up, occlusion 0.8, at the
 /// plant's middle.
-const TEXEL: ImpostorThumbTexel = ImpostorThumbTexel { look: [114, 161, 81, 128], shape: [UP[0], UP[1], 204, 128] };
+const TEXEL: ImpostorThumbTexel = ImpostorThumbTexel {
+    look: [114, 161, 81, 128],
+    shape: [UP[0], UP[1], 204, 128],
+};
 
 /// What is published for the one atlas: its slot row's `views` words after the first (the grid, the mapping and the
 /// radius, the frame's half extent), and its views' thumbs.
@@ -50,8 +57,14 @@ const RADIUS_3: u32 = 0x4200_0000;
 /// A 2 x 2 upper-hemisphere atlas over a sphere of 3 m, view `v`'s texel (column, row up) being `texel(v, x, y)`.
 fn atlas(texel: impl Fn(u32, u32, u32) -> ImpostorThumbTexel) -> Atlas {
     let side = IMPOSTOR_THUMB_TEXELS;
-    let thumbs = (0..4 * side * side).map(|i| texel(i / (side * side), i % side, i / side % side)).collect();
-    Atlas { views: [2, RADIUS_3, HALF_3], thumbs, through: 0 }
+    let thumbs = (0..4 * side * side)
+        .map(|i| texel(i / (side * side), i % side, i / side % side))
+        .collect();
+    Atlas {
+        views: [2, RADIUS_3, HALF_3],
+        thumbs,
+        through: 0,
+    }
 }
 
 /// [`TEXEL`] all over every view.
@@ -62,7 +75,10 @@ fn plain() -> Atlas {
 /// [`TEXEL`] with the coverage `share`.
 fn covered(share: u8) -> ImpostorThumbTexel {
     let [r, g, b, _] = TEXEL.look;
-    ImpostorThumbTexel { look: [r, g, b, share], ..TEXEL }
+    ImpostorThumbTexel {
+        look: [r, g, b, share],
+        ..TEXEL
+    }
 }
 
 struct Frame {
@@ -95,8 +111,15 @@ fn run_listed(
 ) -> Frame {
     let layer = StoredFoliage::build(
         128.0,
-        vec![StoredType { mesh: "a.mesh".into(), materials: String::new(), radius: 2.0, height: 6.0 }],
-        places.iter().map(|&(x, z)| PlacedInstance::upright(0, [x, 0.0, z], 0.0, 1.0)),
+        vec![StoredType {
+            mesh: "a.mesh".into(),
+            materials: String::new(),
+            radius: 2.0,
+            height: 6.0,
+        }],
+        places
+            .iter()
+            .map(|&(x, z)| PlacedInstance::upright(0, [x, 0.0, z], 0.0, 1.0)),
     );
     assert_eq!(layer.cells.len(), 1, "one cell");
     let n = places.len() as u32;
@@ -114,23 +137,53 @@ fn run_listed(
     let m = listed_instances.len() as u32;
     let plants: Vec<StoredVisible> = listed_instances
         .iter()
-        .map(|&instance| StoredVisible { instance, cell: 0, layer: 0, kind_class: CLASS_FAR << 16 })
+        .map(|&instance| StoredVisible {
+            instance,
+            cell: 0,
+            layer: 0,
+            kind_class: CLASS_FAR << 16,
+        })
         .collect();
     let visible = upload(device, "visible", &plants);
     let counters = upload(device, "counters", &[0u32, 0, 0, 0, 0, 0, 0, m]);
     let instances = upload(device, "instances", &layer.instances);
     let cells = upload(device, "cells", &layer.cells);
-    let types = upload(device, "types", &[StoredTypeGpu { radius: 2.0, height: 6.0, draw_ends: 0, flags: helio_mesh_api::INSTANCE_FLAG_NO_DECALS }]);
+    let types = upload(
+        device,
+        "types",
+        &[StoredTypeGpu {
+            radius: 2.0,
+            height: 6.0,
+            draw_ends: 0,
+            flags: helio_mesh_api::INSTANCE_FLAG_NO_DECALS,
+        }],
+    );
     let type_handles = upload(device, "type handles", &[[0u32, 1]]);
     let type_atlas = upload(device, "type atlas", &[StoredTypeAtlas { key: ATLAS }]);
-    let key = ATLAS.iter().rev().fold(0u128, |all, &word| all << 32 | u128::from(word));
-    let ready = upload(device, "ready", &[ImpostorReadyRow::new(key, SLOT), ImpostorReadyRow::PADDING]);
+    let key = ATLAS
+        .iter()
+        .rev()
+        .fold(0u128, |all, &word| all << 32 | u128::from(word));
+    let ready = upload(
+        device,
+        "ready",
+        &[ImpostorReadyRow::new(key, SLOT), ImpostorReadyRow::PADDING],
+    );
     // The slot rows, then the view rows and thumbs the atlas's slot names.
     let mut means = vec![ImpostorMeanRow::default(); IMPOSTOR_MAX_SLOTS as usize];
     let mut thumbs = vec![ImpostorThumbTexel::default()];
-    if let Some(Atlas { views: [grid, mapping, half_extent], thumbs: held, through }) = atlas {
+    if let Some(Atlas {
+        views: [grid, mapping, half_extent],
+        thumbs: held,
+        through,
+    }) = atlas
+    {
         means[SLOT as usize].views = [IMPOSTOR_MAX_SLOTS, *grid, *mapping, *half_extent];
-        means.extend((0..grid * grid).map(|_| ImpostorMeanRow { surface: SURFACE, views: [*through, 0, 0, 0], ..Default::default() }));
+        means.extend((0..grid * grid).map(|_| ImpostorMeanRow {
+            surface: SURFACE,
+            views: [*through, 0, 0, 0],
+            ..Default::default()
+        }));
         thumbs = held.clone();
     }
     let means = upload(device, "means", &means);
@@ -140,7 +193,12 @@ fn run_listed(
     queue.write_buffer(
         &buffers.uniforms,
         0,
-        bytemuck::bytes_of(&StoredPointsUniforms { screen: [WIDTH, HEIGHT], capacity: m, frame, origin: [0.0; 4] }),
+        bytemuck::bytes_of(&StoredPointsUniforms {
+            screen: [WIDTH, HEIGHT],
+            capacity: m,
+            frame,
+            origin: [0.0; 4],
+        }),
     );
     static STAGES: OnceLock<(wgpu::BindGroupLayout, StoredPointsStages)> = OnceLock::new();
     let (layout, stages) = STAGES.get_or_init(|| {
@@ -166,7 +224,12 @@ fn run_listed(
         },
     );
     let mut encoder = device.create_command_encoder(&Default::default());
-    record_points(&mut helio_core::CommandRecorder::from_encoder(&mut encoder), stages, &group, &buffers);
+    record_points(
+        &mut helio_core::CommandRecorder::from_encoder(&mut encoder),
+        stages,
+        &group,
+        &buffers,
+    );
     queue.submit([encoder.finish()]);
     let pixels = u64::from(WIDTH * HEIGHT);
     Frame {
@@ -179,12 +242,18 @@ fn run_listed(
 /// Linear colour of a shared-exponent word (`pack_rgb9e5`).
 fn unpack_rgb9e5(word: u32) -> [f32; 3] {
     let scale = 2f32.powi((word >> 27) as i32 - 16 - 9);
-    [(word & 511) as f32 * scale, ((word >> 9) & 511) as f32 * scale, ((word >> 18) & 511) as f32 * scale]
+    [
+        (word & 511) as f32 * scale,
+        ((word >> 9) & 511) as f32 * scale,
+        ((word >> 18) & 511) as f32 * scale,
+    ]
 }
 
 /// Ten plants 12 m apart along x, a plant a few pixels wide at this distance, so none overlaps another.
 fn row() -> Vec<(f64, f64)> {
-    (0..10).map(|i| (10.0 + f64::from(i) * 12.0, 60.0)).collect()
+    (0..10)
+        .map(|i| (10.0 + f64::from(i) * 12.0, 60.0))
+        .collect()
 }
 
 #[test]
@@ -194,18 +263,37 @@ fn points_own_the_pixels_their_rectangles_hold_with_their_texel_s_colour() {
         return;
     };
     let out = run(&device, &queue, &row(), Some(&plain()), 0);
-    let owned: Vec<usize> = out.ids.iter().enumerate().filter(|(_, &id)| id != 0).map(|(i, _)| i).collect();
+    let owned: Vec<usize> = out
+        .ids
+        .iter()
+        .enumerate()
+        .filter(|(_, &id)| id != 0)
+        .map(|(i, _)| i)
+        .collect();
     // Ten rectangles about 3.6 pixels wide, covered by half: about 65 pixels in all.
-    assert!((25..=130).contains(&owned.len()), "{} pixels owned", owned.len());
+    assert!(
+        (25..=130).contains(&owned.len()),
+        "{} pixels owned",
+        owned.len()
+    );
     for &i in &owned {
         let [r, g, b] = unpack_rgb9e5(out.pixels[i][0]);
         assert_eq!(out.pixels[i][2] & 1, 1, "the plant's type takes no decals");
         // The texel's albedo, as an impostor of a plant with no tint seed.
-        assert!((r / 0.2 - 1.0).abs() < 0.02 && (g / 0.4 - 1.0).abs() < 0.02 && (b / 0.1 - 1.0).abs() < 0.02, "{r} {g} {b}");
+        assert!(
+            (r / 0.2 - 1.0).abs() < 0.02
+                && (g / 0.4 - 1.0).abs() < 0.02
+                && (b / 0.1 - 1.0).abs() < 0.02,
+            "{r} {g} {b}"
+        );
         assert!(out.depth[i] != 0, "an owned pixel has a depth");
     }
     // A pixel nobody owns packs nothing.
-    let empty = out.ids.iter().position(|&id| id == 0).expect("most pixels are empty");
+    let empty = out
+        .ids
+        .iter()
+        .position(|&id| id == 0)
+        .expect("most pixels are empty");
     assert_eq!(out.pixels[empty], [0; 4]);
     // The same frame, the same pixels; another frame samples other points of the rectangles.
     let again = run(&device, &queue, &row(), Some(&plain()), 0);
@@ -240,8 +328,16 @@ fn the_nearest_of_two_plants_on_a_pixel_wins() {
         let both = run(&device, &queue, &places, atlas, frame);
         for i in 0..both.ids.len() {
             // Reversed depth: nearer is larger; 0 where nobody draws.
-            assert_eq!(both.depth[i], a.depth[i].max(b.depth[i]), "frame {frame} pixel {i}: the nearest of the two plants owns it");
-            assert_eq!(both.ids[i] != 0, a.ids[i] != 0 || b.ids[i] != 0, "frame {frame} pixel {i}: owned exactly where one plant draws");
+            assert_eq!(
+                both.depth[i],
+                a.depth[i].max(b.depth[i]),
+                "frame {frame} pixel {i}: the nearest of the two plants owns it"
+            );
+            assert_eq!(
+                both.ids[i] != 0,
+                a.ids[i] != 0 || b.ids[i] != 0,
+                "frame {frame} pixel {i}: owned exactly where one plant draws"
+            );
             if a.ids[i] != 0 && b.ids[i] != 0 {
                 shared += 1;
             }
@@ -251,7 +347,12 @@ fn the_nearest_of_two_plants_on_a_pixel_wins() {
             break;
         }
     }
-    assert!(shared > 0, "the two plants share no pixel in 32 frames ({} and {} owned), the test says nothing", seen.0, seen.1);
+    assert!(
+        shared > 0,
+        "the two plants share no pixel in 32 frames ({} and {} owned), the test says nothing",
+        seen.0,
+        seen.1
+    );
 }
 
 #[test]
@@ -267,12 +368,24 @@ fn a_slot_with_no_thumbs_yet_draws_nothing() {
 
 /// The pixels one plant owns over `frames` frames, 480 m from the eye (its 6 m are 8 pixels), as
 /// (columns, rows) either side of its centre column and row.
-fn shape(device: &wgpu::Device, queue: &wgpu::Queue, atlas: &Atlas, frames: u32) -> Vec<(i32, i32)> {
+fn shape(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    atlas: &Atlas,
+    frames: u32,
+) -> Vec<(i32, i32)> {
     (0..frames)
         .flat_map(|frame| {
             let out = run_listed(device, queue, &[(60.0, 1020.0)], Some(atlas), frame, None);
-            let owned: Vec<_> = (0..out.ids.len() as i32).filter(|&i| out.ids[i as usize] != 0).collect();
-            owned.into_iter().map(|i| (i % WIDTH as i32 - WIDTH as i32 / 2, i / WIDTH as i32 - HEIGHT as i32 / 2))
+            let owned: Vec<_> = (0..out.ids.len() as i32)
+                .filter(|&i| out.ids[i as usize] != 0)
+                .collect();
+            owned.into_iter().map(|i| {
+                (
+                    i % WIDTH as i32 - WIDTH as i32 / 2,
+                    i / WIDTH as i32 - HEIGHT as i32 / 2,
+                )
+            })
         })
         .collect()
 }
@@ -285,26 +398,58 @@ fn a_point_has_the_size_of_its_frame_and_the_shape_of_its_views() {
     };
     // Covered all over: the 8 x 8 pixels of its square.
     let whole = shape(&device, &queue, &atlas(|_, _, _| covered(255)), 1);
-    assert!((49..=81).contains(&whole.len()), "{} pixels owned", whole.len());
+    assert!(
+        (49..=81).contains(&whole.len()),
+        "{} pixels owned",
+        whole.len()
+    );
     let extent = |pixels: &[(i32, i32)]| {
         let span = |v: Vec<i32>| v.iter().max().unwrap() - v.iter().min().unwrap() + 1;
-        (span(pixels.iter().map(|p| p.0).collect()), span(pixels.iter().map(|p| p.1).collect()))
+        (
+            span(pixels.iter().map(|p| p.0).collect()),
+            span(pixels.iter().map(|p| p.1).collect()),
+        )
     };
     // A frame 2 m wide and 6 m high (halves 1 and 3): under 3 by 8 pixels.
-    let narrow = Atlas { views: [2, RADIUS_3, 0x4200_3c00], ..atlas(|_, _, _| covered(255)) };
+    let narrow = Atlas {
+        views: [2, RADIUS_3, 0x4200_3c00],
+        ..atlas(|_, _, _| covered(255))
+    };
     let (wide, high) = extent(&shape(&device, &queue, &narrow, 1));
-    assert!((2..=4).contains(&wide) && (7..=9).contains(&high), "{wide} x {high}");
+    assert!(
+        (2..=4).contains(&wide) && (7..=9).contains(&high),
+        "{wide} x {high}"
+    );
     // Foliage only in the upper half: the crown, above the plant's middle (rows go down the screen).
     let middle = |pixels: &[(i32, i32)]| {
         let n = pixels.len() as f32;
-        (pixels.iter().map(|p| p.0 as f32).sum::<f32>() / n, pixels.iter().map(|p| p.1 as f32).sum::<f32>() / n)
+        (
+            pixels.iter().map(|p| p.0 as f32).sum::<f32>() / n,
+            pixels.iter().map(|p| p.1 as f32).sum::<f32>() / n,
+        )
     };
     let whole = middle(&whole);
-    let crown = middle(&shape(&device, &queue, &atlas(|_, _, y| covered(if y >= MIDDLE { 255 } else { 0 })), 1));
-    assert!((1.0..=3.0).contains(&(whole.1 - crown.1)) && (crown.0 - whole.0).abs() < 0.5, "whole {whole:?}, crown {crown:?}");
+    let crown = middle(&shape(
+        &device,
+        &queue,
+        &atlas(|_, _, y| covered(if y >= MIDDLE { 255 } else { 0 })),
+        1,
+    ));
+    assert!(
+        (1.0..=3.0).contains(&(whole.1 - crown.1)) && (crown.0 - whole.0).abs() < 0.5,
+        "whole {whole:?}, crown {crown:?}"
+    );
     // Only in the right half, as the eye sees the view.
-    let right = middle(&shape(&device, &queue, &atlas(|_, x, _| covered(if x >= MIDDLE { 255 } else { 0 })), 1));
-    assert!((1.0..=3.0).contains(&(right.0 - whole.0)) && (right.1 - whole.1).abs() < 0.5, "whole {whole:?}, right {right:?}");
+    let right = middle(&shape(
+        &device,
+        &queue,
+        &atlas(|_, x, _| covered(if x >= MIDDLE { 255 } else { 0 })),
+        1,
+    ));
+    assert!(
+        (1.0..=3.0).contains(&(right.0 - whole.0)) && (right.1 - whole.1).abs() < 0.5,
+        "whole {whole:?}, right {right:?}"
+    );
 }
 
 #[test]
@@ -331,34 +476,65 @@ fn a_point_takes_the_look_of_the_views_facing_the_eye() {
     };
     // The eye is far along +z of every plant, level with them: the direction to it maps to cell (1, 0), view 1,
     // whose sharpened weight is all but 1. That view is red below and green above, facing the eye; the others blue.
-    let texel = |look: [u8; 4], normal: [u8; 2]| ImpostorThumbTexel { look, shape: [normal[0], normal[1], 128, 128] };
+    let texel = |look: [u8; 4], normal: [u8; 2]| ImpostorThumbTexel {
+        look,
+        shape: [normal[0], normal[1], 128, 128],
+    };
     let atlas = atlas(|view, _, y| match (view, y) {
         (1, 0..MIDDLE) => texel([181, 0, 0, 255], SOUTH),
         (1, _) => texel([0, 181, 0, 255], SOUTH),
         _ => texel([0, 0, 181, 255], UP),
     });
     let out = run_listed(&device, &queue, &[(60.0, 1020.0)], Some(&atlas), 0, None);
-    let owned: Vec<usize> = out.ids.iter().enumerate().filter(|(_, &id)| id != 0).map(|(i, _)| i).collect();
-    assert!((49..=81).contains(&owned.len()), "{} pixels owned", owned.len());
-    let (top, bottom) = (owned[0] / WIDTH as usize, owned[owned.len() - 1] / WIDTH as usize);
+    let owned: Vec<usize> = out
+        .ids
+        .iter()
+        .enumerate()
+        .filter(|(_, &id)| id != 0)
+        .map(|(i, _)| i)
+        .collect();
+    assert!(
+        (49..=81).contains(&owned.len()),
+        "{} pixels owned",
+        owned.len()
+    );
+    let (top, bottom) = (
+        owned[0] / WIDTH as usize,
+        owned[owned.len() - 1] / WIDTH as usize,
+    );
     for &i in &owned {
         let [r, g, b] = unpack_rgb9e5(out.pixels[i][0]);
         assert_eq!(out.pixels[i][2] & 1, 1, "the plant's type takes no decals");
-        assert!(b < 0.05 && r.max(g) > 0.4 && r.min(g) < 0.01, "the eye's view: {r} {g} {b}");
+        assert!(
+            b < 0.05 && r.max(g) > 0.4 && r.min(g) < 0.01,
+            "the eye's view: {r} {g} {b}"
+        );
         if i / WIDTH as usize == top {
             assert!(g > r, "the frame's top is the screen's");
         } else if i / WIDTH as usize == bottom {
             assert!(r > g, "the frame's foot is the screen's");
         }
         // The texel's normal, unit, toward the eye.
-        let xz = [(out.pixels[i][1] & 0xffff) as i16 as f32 / 32767.0, (out.pixels[i][1] >> 16) as i16 as f32 / 32767.0];
+        let xz = [
+            (out.pixels[i][1] & 0xffff) as i16 as f32 / 32767.0,
+            (out.pixels[i][1] >> 16) as i16 as f32 / 32767.0,
+        ];
         let y = f32::from_bits(out.pixels[i][2]);
-        assert!(xz[1] > 0.99 && y.abs() < 0.05 && xz[0].abs() < 0.05, "normal {xz:?} {y}");
+        assert!(
+            xz[1] > 0.99 && y.abs() < 0.05 && xz[0].abs() < 0.05,
+            "normal {xz:?} {y}"
+        );
         // The view's roughness, the texel's occlusion, the view's spread and transmission.
         let look = out.pixels[i][3].to_le_bytes().map(|v| f32::from(v) / 255.0);
-        assert!((look[0] - SURFACE[1]).abs() < 0.01 && (look[1] - 0.5).abs() < 0.01, "{look:?}");
+        assert!(
+            (look[0] - SURFACE[1]).abs() < 0.01 && (look[1] - 0.5).abs() < 0.01,
+            "{look:?}"
+        );
         // Transmission is stored over its range (`IMPOSTOR_TRANSMISSION_SCALE`, 8), which the resolve restores.
-        assert!((look[2] - SURFACE[0]).abs() < 0.01 && (look[3] - SURFACE[3] / 8.0).abs() < 0.01, "{look:?}");
+        assert!(
+            (look[2] - SURFACE[0]).abs() < 0.01 && (look[3] - SURFACE[3] / 8.0).abs() < 0.01,
+            "{look:?}"
+        );
     }
 }
 
@@ -380,11 +556,22 @@ fn a_point_carries_its_atlas_s_light_through() {
     assert!(!owned.is_empty());
     for i in owned {
         let (held, plain) = (out.pixels[i], even.pixels[i]);
-        assert_eq!([held[0], held[1], held[3]], [plain[0], plain[1], plain[3]], "all else is the same");
+        assert_eq!(
+            [held[0], held[1], held[3]],
+            [plain[0], plain[1], plain[3]],
+            "all else is the same"
+        );
         assert_eq!((held[2] & 3, plain[2] & 3), (3, 1), "marked, and no decals");
         let share = held[2] >> 3 & 31;
-        assert_eq!((held[2] >> 1 & 0x7fff_ff80) | share << 2 | share >> 3, through);
-        assert_eq!(held[2] & 4 != 0, f32::from_bits(plain[2]) < 0.0, "the normal's sign");
+        assert_eq!(
+            (held[2] >> 1 & 0x7fff_ff80) | share << 2 | share >> 3,
+            through
+        );
+        assert_eq!(
+            held[2] & 4 != 0,
+            f32::from_bits(plain[2]) < 0.0,
+            "the normal's sign"
+        );
     }
 }
 
@@ -397,14 +584,28 @@ fn a_point_is_as_deep_as_its_texels() {
     // The left half a radius (3 m) toward the eye, the right half as far behind the plant's middle.
     let atlas = atlas(|_, x, _| {
         let [u, v, occlusion, _] = TEXEL.shape;
-        ImpostorThumbTexel { look: covered(255).look, shape: [u, v, occlusion, if x < MIDDLE { 255 } else { 0 }] }
+        ImpostorThumbTexel {
+            look: covered(255).look,
+            shape: [u, v, occlusion, if x < MIDDLE { 255 } else { 0 }],
+        }
     });
     let out = run_listed(&device, &queue, &[(60.0, 1020.0)], Some(&atlas), 0, None);
     // Infinite reversed depth: near / distance.
-    let distances: Vec<f32> = out.depth.iter().filter(|&&d| d != 0).map(|&d| 0.1 / f32::from_bits(d)).collect();
+    let distances: Vec<f32> = out
+        .depth
+        .iter()
+        .filter(|&&d| d != 0)
+        .map(|&d| 0.1 / f32::from_bits(d))
+        .collect();
     assert!(!distances.is_empty());
-    let near = distances.iter().filter(|d| (**d - 477.0).abs() < 0.3).count();
-    let far = distances.iter().filter(|d| (**d - 483.0).abs() < 0.3).count();
+    let near = distances
+        .iter()
+        .filter(|d| (**d - 477.0).abs() < 0.3)
+        .count();
+    let far = distances
+        .iter()
+        .filter(|d| (**d - 483.0).abs() < 0.3)
+        .count();
     assert_eq!(near + far, distances.len(), "{distances:?}");
     assert!(near >= 20 && far >= 20, "{near} near, {far} far");
 }
