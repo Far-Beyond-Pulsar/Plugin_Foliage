@@ -168,7 +168,7 @@ fn stored_live(build: &NodeBuild<'_, '_>) -> StoredLive {
         .env
         .setting::<StoredLive>()
         .cloned()
-        .unwrap_or_else(|| StoredLive::fixed(&stored_settings(build).0, build.env.frame.render_scale()))
+        .unwrap_or_else(|| StoredLive::fixed(&stored_settings(build).0))
 }
 
 /// The level's wind as the stored passes lean their plants in it (`foliage.stored_sway`; the

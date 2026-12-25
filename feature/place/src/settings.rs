@@ -9,7 +9,7 @@
 //! the few choices under it, which settings here and in the meshes' groups follow
 //! (`helio_settings::Follows`, `helio_mesh_api::quality`). Everything else is advanced.
 //!
-//! Sizes on screen are in display pixels; [`crate::StoredLiveValues::at_scale`] converts them.
+//! Sizes on screen are in display pixels; the passes convert them each frame ([`crate::StoredLiveValues`]).
 
 use helio_mesh_api::quality;
 use helio_settings::{

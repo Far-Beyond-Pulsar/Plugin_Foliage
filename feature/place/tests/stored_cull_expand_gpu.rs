@@ -137,7 +137,7 @@ fn run_scene(
     let cull = StoredCullStages::buffers(device, VISIBLE_CAPACITY, 1, 1);
     let (visible, counters) = (cull.visible.clone(), cull.counters.clone());
     // An impostor takes a plant whose bounding sphere is no wider than 200 pixels.
-    let switch = ImpostorSwitch { pixels: 200.0, dissolve_band: 0.0 };
+    let switch = ImpostorSwitch { size: helio_core::DisplayPixels(200.0), dissolve_band: 0.0 };
     queue.write_buffer(
         &uniforms,
         0,
@@ -156,7 +156,7 @@ fn run_scene(
             stand_in_slots: 0,
             _pad: [0; 3],
             view_height: 1080.0,
-            switch_pixels: switch.pixels,
+            switch_pixels: switch.size.0,
             dissolve_band: switch.dissolve_band,
             draw_distance: 0.0,
         }),
