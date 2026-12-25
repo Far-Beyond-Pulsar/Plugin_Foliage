@@ -177,6 +177,7 @@ fn list(
             face_dirty: &scene.dirty,
             origin,
             write: &write,
+            cluster_casters: false,
         },
         jobs,
     );

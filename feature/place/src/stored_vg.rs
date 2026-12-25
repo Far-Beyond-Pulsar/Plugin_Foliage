@@ -135,7 +135,7 @@ const RUN_COUNT_WORDS: u64 = 4;
 const OBJECT_ROW_BYTES: u64 = std::mem::size_of::<StaticObjectRow>() as u64;
 const INSTANCE_BYTES: u64 = std::mem::size_of::<GpuVgInstance>() as u64;
 
-/// Mirrors `VgExpandUniforms` (80 bytes).
+/// Mirrors `VgExpandUniforms` (96 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct StoredVgUniforms {
@@ -157,9 +157,11 @@ pub struct StoredVgUniforms {
     pub limits: [f32; 4],
     /// The wind clock of the plants' lean (`StoredSway::clock`); zeros: nothing leans.
     pub sway: [f32; 4],
+    /// `w` over 0: the rows are shadow casters, around the eye in `xyz` (frame space).
+    pub eye: [f32; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<StoredVgUniforms>() == 80);
+const _: () = assert!(std::mem::size_of::<StoredVgUniforms>() == 96);
 
 /// The columns the frame's virtual-geometry run reads this pass's rows from.
 const PUBLISHED: VgPublishedInstances = match vg_published_instances(&VgRun::DIRECT) {
@@ -440,6 +442,7 @@ impl StoredVgBuffers {
                 PLACEMENT_GROWTH_PIXELS,
             ],
             sway: [0.0; 4],
+            eye: [0.0; 4],
         }
     }
 
@@ -718,6 +721,16 @@ pub struct StoredVgPass {
     drops: Drops,
     /// The dropped-rows stats: the count and the frames.
     drop_slots: Option<[helio_core::stats::StatSlot; 2]>,
+    /// The cluster casters this pass feeds ([`Self::with_clade_shadows`]).
+    clade: Option<CladeShadows>,
+}
+
+#[derive(Clone)]
+struct CladeShadows {
+    casters: Arc<crate::StoredCladeCasters>,
+    /// Says whether the project asked for them (`clade.shadow_source`).
+    link: helio_mesh_api::OwnedGeometryLink,
+    switch: helio_mesh_api::ImpostorSwitch,
 }
 
 /// What the composed expansion reads and writes.
@@ -740,7 +753,9 @@ impl Ports for VgPorts {
     fn declare(io: &mut Io) -> Self {
         let mut pools = PoolPorts::default();
         pools.add(io, STORED_INSTANCES);
+        pools.add(io, helio_foliage_api::STORED_INSTANCES_HANDLES);
         pools.add(io, STORED_CELLS);
+        pools.add(io, helio_foliage_api::STORED_CELLS_HANDLES);
         pools.add(io, STORED_TYPES);
         pools.add(io, STORED_TYPES_HANDLES);
         pools.add(io, STORED_LAYER_FLAGS);
@@ -809,7 +824,63 @@ impl StoredVgPass {
             cut: 0,
             drops: Drops::default(),
             drop_slots: None,
+            clade: None,
         }
+    }
+
+    /// Feeds `casters` with what this pass expands from, while `link` says the project asked for
+    /// Clade geometry shadows; `switch` sets how near a plant casts them.
+    pub fn with_clade_shadows(
+        mut self,
+        casters: Arc<crate::StoredCladeCasters>,
+        link: helio_mesh_api::OwnedGeometryLink,
+        switch: helio_mesh_api::ImpostorSwitch,
+    ) -> Self {
+        self.clade = Some(CladeShadows {
+            casters,
+            link,
+            switch,
+        });
+        self
+    }
+
+    /// What the casters are listed from this frame: `None` with the setting off, or while anything
+    /// of it is not there.
+    fn clade_inputs(&self, ctx: &PassContext) -> Option<crate::CladeCasterInputs> {
+        let clade = self.clade.as_ref().filter(|clade| clade.link.clade_geometry_shadows())?;
+        if !self.wanted || !self.io.pools.lists_layers(ctx) {
+            return None;
+        }
+        let pool = |name: &'static str| self.io.pools.buffer(ctx, name);
+        let pools = crate::CladeCasterPools {
+            instances: pool(STORED_INSTANCES_BUFFER)?,
+            instance_handles: pool(helio_foliage_api::STORED_INSTANCES_HANDLES.name())?,
+            cells: pool(STORED_CELLS_BUFFER)?,
+            cell_handles: pool(helio_foliage_api::STORED_CELLS_HANDLES.name())?,
+            types: pool(STORED_TYPES_BUFFER)?,
+            type_handles: pool(STORED_TYPES_HANDLES.name())?,
+            type_geometry: pool(STORED_TYPE_GEOMETRY_BUFFER)?,
+            layer_rows: pool(STORED_LAYER_ROWS.name())?,
+            layer_flags: pool(STORED_LAYER_FLAGS.name())?,
+            layer_flag_handles: pool(STORED_LAYER_FLAG_HANDLES.name())?,
+            owned_geometry: pool(OWNED_GEOMETRY.name())?,
+            sections: pool(OWNED_GEOMETRY_SECTIONS.name())?,
+            owned_composed: pool(OWNED_COMPOSED.name())?,
+            placements: pool(OWNED_PLACEMENTS.name())?,
+            composed_parts: pool(OWNED_COMPOSED_PARTS.name())?,
+            cameras: ctx.camera.clone(),
+        };
+        let [x, y, z, _] = ctx.camera_data.position_near;
+        let eye = ctx.world_origin + glam::DVec3::new(x.into(), y.into(), z.into());
+        Some(crate::CladeCasterInputs {
+            pools,
+            content_signature: self.io.pools.signature(ctx),
+            view_height: ctx.height as f32,
+            switch_pixels: clade.switch.size.at(ctx.render_scale()),
+            proj_scale: ctx.camera_data.proj[5],
+            origin: crate::stored_pass::origin_of(ctx.world_origin),
+            eye: clade.casters.held_eye(eye),
+        })
     }
 
     /// The plants lean in `sway`'s wind, with the same lean as their impostors'.
@@ -939,6 +1010,9 @@ impl RenderPass for StoredVgPass {
         self.gate.set(false);
         // The next frame recorded is not the one after the last: its pyramid is not tested.
         self.last_origin = None;
+        if let Some(clade) = &self.clade {
+            clade.casters.set_inputs(None);
+        }
     }
 
     fn diagnostics(&self) -> Option<String> {
@@ -982,6 +1056,9 @@ impl RenderPass for StoredVgPass {
     }
 
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
+        if let Some(clade) = &self.clade {
+            clade.casters.set_inputs(self.clade_inputs(ctx));
+        }
         let pool = |name: &'static str| self.io.pools.buffer(ctx, name);
         let (visible, counters) = match (
             ctx.try_buffer(self.io.visible),

@@ -86,12 +86,19 @@ pub fn stored_sun_shadows(
 }
 
 /// The snippets `stored_shadow.wgsl` is compiled with.
-pub const STORED_SHADOW_SNIPPETS: [helio_core::shader::ShaderSnippet; 5] = [
+pub const STORED_SHADOW_SNIPPETS: [helio_core::shader::ShaderSnippet; 12] = [
     helio_light_api::SHADOW_ATLAS_SNIPPET,
     helio_mesh_api::FRUSTUM_SNIPPET,
     helio_mesh_api::MESH_INSTANCE_RECORD_SNIPPET,
     helio_foliage_api::STORED_SNIPPET,
     helio_foliage_api::STORED_VISIBLE_SNIPPET,
+    helio_foliage_api::STORED_GEOMETRY_SNIPPET,
+    helio_mesh_api::OWNED_GEOMETRY_SNIPPET,
+    helio_mesh_api::IMPOSTOR_READY_SNIPPET,
+    helio_mesh_api::OWNED_COMPOSED_SNIPPET,
+    helio_mesh_api::REPRESENTATION_SNIPPET,
+    helio_foliage_api::STORED_LAYERS_SNIPPET,
+    crate::stored_clade_casters::CLADE_CASTER_SNIPPET,
 ];
 
 /// The shader as given to the shader loader.
@@ -128,9 +135,13 @@ pub struct StoredShadowParams {
     pub _pad: [u32; 3],
     pub origin: [f32; 4],
     pub eye: [f32; 4],
+    /// The cluster casters' held eye (frame space) and the impostor switch in pixels; `w` under 0:
+    /// there are none.
+    pub clade_eye: [f32; 4],
+    pub clade_view: [f32; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<StoredShadowParams>() == 64);
+const _: () = assert!(std::mem::size_of::<StoredShadowParams>() == 96);
 
 fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
@@ -159,6 +170,7 @@ pub fn shadow_cull_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     }];
     entries.extend((1..=9).map(|binding| storage_entry(binding, true)));
     entries.extend((10..=13).map(|binding| storage_entry(binding, false)));
+    entries.extend((14..=19).map(|binding| storage_entry(binding, true)));
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Stored Foliage Shadow Cull BGL"),
         entries: &entries,
@@ -268,6 +280,8 @@ impl StoredShadowPools {
 
 /// The frame's faces: what the first stage of each job reads.
 struct Frame {
+    /// The buffers the cluster casters' test reads (bindings 14 to 19); stand-ins with none.
+    clade: [wgpu::Buffer; 6],
     shadow_matrices: wgpu::Buffer,
     face_dirty: wgpu::Buffer,
     /// Jobs [`ShadowCasterSource::prepare_faces`] took.
@@ -279,6 +293,8 @@ struct Resources {
     stages: StoredShadowStages,
     cull_bgl: wgpu::BindGroupLayout,
     params: wgpu::Buffer,
+    /// Bound as the cluster casters' test's buffers while there are none: never read.
+    no_clade: wgpu::Buffer,
     cell_list: wgpu::Buffer,
     cell_args: wgpu::Buffer,
     cell_dispatch: wgpu::Buffer,
@@ -314,6 +330,12 @@ impl Resources {
         let cull_bgl = shadow_cull_layout(device);
         let expand_bgl = expand_layout(device);
         Self {
+            // Room for a pair of cameras, the largest binding it stands for.
+            no_clade: buffer(
+                "Stored Foliage Shadow No Casters",
+                2048,
+                wgpu::BufferUsages::STORAGE,
+            ),
             stages: shadow_cull_pipelines(device, &cull_bgl),
             params: buffer(
                 "Stored Foliage Shadow Params",
@@ -369,6 +391,8 @@ struct Inner {
     /// Face builds in a row under a quarter of the rows before they shrink (0: never), and how many so far.
     shrink_after: u32,
     quiet_builds: u32,
+    /// The plants cast from clusters, which the faces' lists leave out while the drawer draws them.
+    clade: Option<Arc<crate::StoredCladeCasters>>,
     /// Moves when the pools change or the rows grow: a cached face holds casters from before.
     revision: u64,
     readbacks: helio_core::gpu_cache::ReadbackPool,
@@ -390,6 +414,7 @@ impl StoredShadowSource {
         Arc::new(Self {
             inner: Mutex::new(Inner {
                 pools: None,
+                clade: None,
                 frame: None,
                 resources: None,
                 rows: DEFAULT_INSTANCE_CAPACITY,
@@ -419,6 +444,11 @@ impl StoredShadowSource {
             inner.revision += 1;
             inner.pools = pools;
         }
+    }
+
+    /// Leaves `casters`' plants out of the faces while the shadow drawer draws them from clusters.
+    pub fn set_clade_casters(&self, casters: Arc<crate::StoredCladeCasters>) {
+        self.lock().clade = Some(casters);
     }
 
     /// The most rows the lists may grow to (`rows_in` of the memory budget).
@@ -555,7 +585,25 @@ impl ShadowCasterSource for StoredShadowSource {
                 jobs: jobs.len(),
             });
         }
+        let skip = inner
+            .clade
+            .as_ref()
+            .filter(|_| frame.cluster_casters)
+            .and_then(|casters| casters.skip());
         let resources = inner.resources.as_ref().expect("made above");
+        let clade = match &skip {
+            Some(s) => [
+                s.layer_flags.clone(),
+                s.layer_flag_handles.clone(),
+                s.type_geometry.clone(),
+                s.owned_geometry.clone(),
+                s.owned_composed.clone(),
+                s.cameras.clone(),
+            ],
+            None => std::array::from_fn(|_| resources.no_clade.clone()),
+        };
+        let clade_eye = skip.as_ref().map_or([0.0, 0.0, 0.0, -1.0], |s| s.eye);
+        let clade_view = [skip.as_ref().map_or(0.0, |s| s.view_height), 0.0, 0.0, 0.0];
         for (index, job) in jobs.iter().enumerate() {
             let params = StoredShadowParams {
                 face: job.face,
@@ -566,6 +614,8 @@ impl ShadowCasterSource for StoredShadowSource {
                 _pad: [0; 3],
                 origin: frame.origin,
                 eye,
+                clade_eye,
+                clade_view,
             };
             (frame.write)(
                 &resources.params,
@@ -579,6 +629,7 @@ impl ShadowCasterSource for StoredShadowSource {
             .uniforms_banded(rows, false, frame.origin, 1);
         (frame.write)(&resources.expand.uniforms, 0, bytemuck::bytes_of(&uniforms));
         inner.frame = Some(Frame {
+            clade,
             shadow_matrices: frame.shadow_matrices.clone(),
             face_dirty: frame.face_dirty.clone(),
             jobs: jobs.len(),
@@ -601,7 +652,7 @@ impl ShadowCasterSource for StoredShadowSource {
         if job >= frame.jobs {
             return None;
         }
-        let held = vec![
+        let mut held = vec![
             resources.params.clone(),
             frame.shadow_matrices.clone(),
             frame.face_dirty.clone(),
@@ -617,6 +668,7 @@ impl ShadowCasterSource for StoredShadowSource {
             resources.counters.clone(),
             resources.visible.clone(),
         ];
+        held.extend(frame.clade.iter().cloned());
         if resources
             .cull_group
             .as_ref()
@@ -740,9 +792,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_parameters_are_the_shaders_sixty_four_bytes_and_a_job_has_room_for_them() {
-        assert_eq!(std::mem::size_of::<StoredShadowParams>(), 64);
-        const { assert!(JOB_STRIDE >= 64 && JOB_STRIDE.is_multiple_of(256)) };
+    fn the_parameters_are_the_shaders_ninety_six_bytes_and_a_job_has_room_for_them() {
+        assert_eq!(std::mem::size_of::<StoredShadowParams>(), 96);
+        const { assert!(JOB_STRIDE >= 96 && JOB_STRIDE.is_multiple_of(256)) };
         assert_eq!(std::mem::offset_of!(StoredShadowParams, origin), 32);
     }
 
