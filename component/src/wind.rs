@@ -1,6 +1,6 @@
 //! The level's global wind (Pulsar-Native #1123): one wind every foliage
 //! component sways in, each foliage type by its own per-band response
-//! (`FoliageComponent`'s trunk sway, branch flutter and leaf jitter).
+//! (a plant type's trunk sway, branch flutter and leaf jitter).
 //!
 //! A level has at most one (`engine_backend::scene::level_rules`), edited
 //! in World Settings like the sky. The wind is a world-space direction and

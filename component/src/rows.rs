@@ -2,43 +2,35 @@
 
 use super::*;
 
+use crate::{MAX_PLANT_TYPES, PlantType, plant};
 use pulsar_scenedb::gpu::{GpuMirrorHandle, SceneGpuStore};
 use pulsar_scenedb_derive::SceneStore;
 
 /// Where the foliage components' source rows live.
 pub const FOLIAGE_SOURCES_BUFFER: &str = helio_foliage_api::FOLIAGE_SOURCES.name();
 
-/// Foliage: the foliage type row (density, size, slope and altitude ranges,
-/// LOD distances and wind response in `type_params`; the interaction
-/// stiffness, material, density layer and kind/flags words in `type_ids`;
-/// the impostor id, colour and ground mask in `type_tail`; blades a tuft,
-/// lean, curve, fall, tip colour and patches in `type_tuft`), its layer
-/// (half extent, infinite-extent flag, altitude min and max) and its wind
-/// row. A disabled component derives a zero row, which the join skips (it
-/// places only rows with a density).
+/// Words of one plant record: the foliage type row (32), the layer (4), the wind (12).
+pub const PLANT_RECORD_WORDS: usize = 48;
+
+/// A foliage volume's procedural plant types as the passes' rows: a record per type, each
+/// the foliage type row (density, size, slope and altitude ranges, LOD distances and wind
+/// response; the interaction stiffness, material and kind/flags words; the colour and
+/// ground mask; blades a tuft, lean, curve, fall, tip colour and patches), its layer (half
+/// extent, infinite-extent flag, altitude min and max) and its wind row. The record of a
+/// disabled type, of a disabled volume or of a kind that is not procedural is zero, which
+/// the join skips (it places only records with a density).
 ///
-/// The layer is a world-aligned square centred on the owner. The foliage
-/// passes grow every type in every layer and read one wind row: the first
-/// component that opts out of the global wind (its wind's `_pad[0]`, word
-/// 46 of this row, is 1), else the level's global wind, else the first
-/// component's own wind. So with several foliage components their types
-/// share their layers and one wind applies to all of them.
+/// The layer is a world-aligned square centred on the owner. The foliage passes grow every
+/// type in every layer and read one wind row: the first type that opts out of the global
+/// wind (its wind's `_pad[0]`, word 46 of the record, is 1), else the level's global wind,
+/// else the first type's own wind. So with several plant types their types share their
+/// layers and one wind applies to all of them.
 #[derive(SceneStore, bytemuck::Pod, bytemuck::Zeroable, Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
 #[gpu(layout = packed, buffer = "foliage_sources")]
 pub struct FoliageSourceRow {
     #[gpu]
-    pub type_params: [f32; 16],
-    #[gpu]
-    pub type_ids: [u32; 4],
-    #[gpu]
-    pub type_tail: [u32; 4],
-    #[gpu]
-    pub type_tuft: [u32; 8],
-    #[gpu]
-    pub layer: [f32; 4],
-    #[gpu]
-    pub wind: [f32; 12],
+    pub records: [[u32; PLANT_RECORD_WORDS]; MAX_PLANT_TYPES],
 }
 
 /// The level's global wind: the foliage passes' wind row
@@ -59,30 +51,37 @@ fn read<T: bytemuck::Pod>(bytes: &[u8]) -> T {
 }
 
 impl FoliageSourceRow {
-    pub fn of(foliage: &FoliageComponent) -> Self {
-        if !foliage.general.enabled {
-            return bytemuck::Zeroable::zeroed();
+    pub fn of(volume: &crate::FoliageVolume) -> Self {
+        let mut row: Self = bytemuck::Zeroable::zeroed();
+        if !volume.enabled {
+            return row;
         }
-        let foliage_type = foliage::row::gpu_type(foliage);
-        let layer = [
-            foliage.placement.layer_extent,
-            if foliage.placement.has_infinite_extent {
-                1.0
-            } else {
-                0.0
-            },
-            foliage.placement.altitude_min,
-            foliage.placement.altitude_max,
-        ];
-        let wind = foliage::row::wind(foliage);
-        read(
-            &[
-                bytemuck::bytes_of(&foliage_type),
-                bytemuck::bytes_of(&layer),
-                bytemuck::bytes_of(&wind),
-            ]
-            .concat(),
-        )
+        let plants = volume.plants.iter().filter(|plant| plant.general.enabled);
+        for (record, plant) in row.records.iter_mut().zip(plants) {
+            let Some(foliage_type) = plant.type_row() else {
+                continue;
+            };
+            let layer = [
+                plant.placement.layer_extent,
+                if plant.placement.has_infinite_extent {
+                    1.0
+                } else {
+                    0.0
+                },
+                plant.placement.altitude_min,
+                plant.placement.altitude_max,
+            ];
+            let wind = plant::row::wind(plant);
+            *record = read(
+                &[
+                    bytemuck::bytes_of(&foliage_type),
+                    bytemuck::bytes_of(&layer),
+                    bytemuck::bytes_of(&wind),
+                ]
+                .concat(),
+            );
+        }
+        row
     }
 }
 
@@ -127,7 +126,7 @@ macro_rules! derived_row {
 }
 
 derived_row!(
-    FoliageComponent,
+    crate::FoliageVolume,
     FoliageSourceRow,
     foliage_dispatch,
     foliage_clear
@@ -165,34 +164,32 @@ pub fn derivation(
     ))
 }
 
-/// The foliage passes' one wind (as the join picks it): a foliage
-/// component's own wind when one opts out of the global wind, else the
-/// level's global wind, else the components' own. Approximated by the
-/// fastest candidate at the deciding level. Foliage in a wind faster than
-/// calm keeps a realtime viewport drawing.
+/// The foliage passes' one wind (as the join picks it): a plant type's own wind when one
+/// opts out of the global wind, else the level's global wind, else the types' own.
+/// Approximated by the fastest candidate at the deciding level. Foliage in a wind faster
+/// than calm keeps a realtime viewport drawing.
 pub fn foliage_in_wind(world: &World) -> bool {
     use pulsar_scene_model::attachments;
-    let foliage: Vec<&FoliageComponent> = world
-        .query::<&FoliageComponent>()
-        .filter(|(instance, foliage)| {
-            foliage.general.enabled && attachments::is_enabled(world, *instance)
-        })
-        .map(|(_, foliage)| foliage)
+    let plants: Vec<&PlantType> = world
+        .query::<&crate::FoliageVolume>()
+        .filter(|(instance, volume)| volume.enabled && attachments::is_enabled(world, *instance))
+        .flat_map(|(_, volume)| volume.plants.iter())
+        .filter(|plant| plant.general.enabled && plant.procedural_kind().is_some())
         .collect();
-    if foliage.is_empty() {
+    if plants.is_empty() {
         return false;
     }
-    let own_speed = |foliage: &FoliageComponent| {
-        if foliage.wind.wind_enabled {
-            foliage.wind.wind_speed
+    let own_speed = |plant: &PlantType| {
+        if plant.wind.wind_enabled {
+            plant.wind.wind_speed
         } else {
             0.0
         }
     };
-    let opted_out: Vec<f32> = foliage
+    let opted_out: Vec<f32> = plants
         .iter()
-        .filter(|foliage| !foliage.wind.use_global_wind)
-        .map(|foliage| own_speed(foliage))
+        .filter(|plant| !plant.wind.use_global_wind)
+        .map(|plant| own_speed(plant))
         .collect();
     if !opted_out.is_empty() {
         return opted_out.iter().any(|speed| *speed > 0.0);
@@ -203,7 +200,7 @@ pub fn foliage_in_wind(world: &World) -> bool {
         .map(|(_, wind)| wind.speed);
     match global {
         Some(speed) => speed > 0.0,
-        None => foliage.iter().any(|foliage| own_speed(foliage) > 0.0),
+        None => plants.iter().any(|plant| own_speed(plant) > 0.0),
     }
 }
 
@@ -243,7 +240,10 @@ mod tests {
 
     #[test]
     fn rows_have_the_documented_word_counts() {
-        assert_eq!(std::mem::size_of::<FoliageSourceRow>(), 48 * 4);
+        assert_eq!(
+            std::mem::size_of::<FoliageSourceRow>(),
+            48 * 4 * MAX_PLANT_TYPES
+        );
         assert_eq!(std::mem::size_of::<GlobalWindSourceRow>(), 12 * 4);
         assert_eq!(
             std::mem::size_of::<helio_pass_foliage_place::components::FoliageTypeRow>(),
@@ -261,22 +261,5 @@ mod tests {
             std::mem::size_of::<GlobalWindSourceRow>() as u64,
             helio_foliage_api::WIND_SOURCE_ROW_BYTES
         );
-    }
-
-    #[test]
-    fn a_foliage_row_holds_its_type_layer_and_wind() {
-        let mut foliage = FoliageComponent::default();
-        foliage.general.enabled = true;
-        foliage.general.density = 12.0;
-        foliage.placement.layer_extent = 25.0;
-        let row = FoliageSourceRow::of(&foliage);
-        let foliage_type = foliage::row::gpu_type(&foliage);
-        let type_bytes = bytemuck::bytes_of(&foliage_type);
-        assert_eq!(&bytemuck::bytes_of(&row)[..type_bytes.len()], type_bytes);
-        assert_eq!(row.type_params[0], 12.0, "density first: the join's gate");
-        assert_eq!(row.layer[0], 25.0);
-        foliage.general.enabled = false;
-        let row = FoliageSourceRow::of(&foliage);
-        assert!(bytemuck::bytes_of(&row).iter().all(|byte| *byte == 0));
     }
 }

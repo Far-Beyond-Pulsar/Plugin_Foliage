@@ -15,7 +15,7 @@
 //!   features and their settings, the scene rows, the one-wind level rule
 //!   and the realtime redraw while foliage sways.
 //! - `editor` (with the `editor` feature): what the editor adds. The Foliage
-//!   tool mode, its palette saved with the level, and the level wind's
+//!   tool mode, and the level wind's
 //!   Create entry and World Settings section.
 //!
 //! Every registration names this crate as its origin

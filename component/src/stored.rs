@@ -7,11 +7,13 @@
 //! only takes the finished `Arc` ([`bind`] runs during `World::pump_assets`),
 //! so a level's trees never cost a frame.
 
+mod brush_rule;
 mod draw_distance;
 #[cfg(feature = "gpu")]
 mod edit;
 #[cfg(feature = "gpu")]
 mod file;
+pub use brush_rule::*;
 pub use draw_distance::*;
 #[cfg(feature = "gpu")]
 pub use edit::*;
@@ -41,9 +43,10 @@ pub const STORED_FOLIAGE_ASSET_KIND: &str = "pulsar.foliage.stored";
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct StoredLayerKey(pub u128);
 
-/// A foliage volume: plants of the `mesh` kind (trees, bushes, rocks) stored one
-/// by one in a binary file and drawn from their packed records without a level
-/// object each.
+/// A foliage volume: all of a level's foliage. Plants of the `mesh` kind (trees,
+/// bushes, rocks) are stored one by one in a binary file and drawn from their packed
+/// records without a level object each; procedural types (`plants`: blades and blocky
+/// grass) are placed on the GPU around the camera and pushed aside, swaying in the wind.
 #[engine_class(
     category = "Rendering",
     clone,
@@ -75,6 +78,18 @@ pub struct FoliageVolume {
     #[property]
     #[serde(default = "enabled")]
     pub receives_decals: bool,
+
+    /// The procedural plant types grown around the camera (blades, blocky grass), at most
+    /// [`crate::MAX_PLANT_TYPES`]. A volume with none draws only its file.
+    #[property]
+    #[serde(default)]
+    pub plants: Vec<crate::PlantType>,
+
+    /// How the Foliage brush puts each of the file's meshes down; a mesh without a rule takes
+    /// the defaults.
+    #[property]
+    #[serde(default)]
+    pub brush_rules: Vec<PlantBrushRule>,
 
     /// How far the plants of each kind are drawn. Their Clade, their impostor and the shadow they
     /// cast end at the same distance. Empty: every plant is drawn at any distance.
@@ -167,6 +182,8 @@ impl Default for FoliageVolume {
             enabled: false,
             virtual_geometry: false,
             receives_decals: true,
+            plants: Vec::new(),
+            brush_rules: Vec::new(),
             draw_distances: Vec::new(),
             asset: AssetId::ZERO,
             key: StoredLayerKey::default(),

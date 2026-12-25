@@ -18,33 +18,6 @@ target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
 test = "plugins/installed/tests/render_acceptance.rs (foliage_sways_in_the_global_wind_on_the_frame_clock); plugins/vendor/foliage/tests/scene_rows.rs (foliage_sways_in_the_global_wind_unless_it_opts_out)"
 status = "verified"
 
-[[class]]
-name = "FoliageComponent"
-category = "Rendering"
-world_registered = true
-own_gpu_columns = true
-owner = "foliage_component::foliage"
-disposition = "render, Phase 4. Its derived source row is written on every insert, write, removal and replay; the environment join gates and packs its type, layer and wind into the foliage passes' tables. Blades sway in the level's global wind (WindComponent) by their per-band response, on the renderer's frame clock (#1123, #1109); a component may opt out for its own wind (use_global_wind), and a level without a global wind uses the components' own. Grass grows on flat ground at Y 0, no terrain capture in the editor (#1064). Limits, each tracked: types share layers and one wind applies to all foliage (#1123), and the interactor and material colour fields have no consumer (#1063)"
-target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
-test = "plugins/vendor/foliage/tests/scene_rows.rs; plugins/installed/tests/render_acceptance.rs (foliage_reaches_the_frame, foliage_sways_in_the_global_wind_on_the_frame_clock)"
-status = "verified"
-
-# ── GPU-bearing schemas ─────────────────────────────────────────
-
-[[schema]]
-type = "FoliageComponentGpuMirror"
-path = "foliage_component::foliage::component::FoliageComponentGpuMirror"
-buffers = []
-clears_on_remove = true
-releases_var_len = false
-registered = false
-writer = "none: the generated companion uploads a GPU row only for an #[engine_class(gpu_rows)] class (Phase 4); no engine class opts in"
-owner = "foliage_component::foliage::component"
-disposition = "keep as a CPU mapping type (LightComponent's derived LightSourceRow is built from its mirror); nothing is uploaded"
-target_contract = "Phase 1; 03-gpu-reflection-and-rendering.md"
-test = "crates/core/engine_class_derive/tests/gpu_mirror_derive.rs (without_gpu_rows_the_companion_uploads_nothing)"
-status = "verified"
-
 [[schema]]
 type = "WindComponent"
 path = "foliage_component::wind::WindComponent"
@@ -74,27 +47,13 @@ test = "plugins/installed/tests/render_acceptance.rs (foliage_sways_in_the_globa
 status = "verified"
 
 [[schema]]
-type = "FoliageComponent"
-path = "foliage_component::foliage::component::FoliageComponent"
-buffers = []
-clears_on_remove = true
-releases_var_len = false
-registered = false
-writer = "the authored value's SceneDB GPU dispatch is its derived FoliageSourceRow (environment_rows), on every insert, write, removal and replay; the generated companion uploads nothing (Phase 4)"
-owner = "foliage_component::foliage::component"
-disposition = "keep: the authored type's GPU row is FoliageSourceRow, the environment join's input"
-target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
-test = "plugins/vendor/foliage/tests/scene_rows.rs"
-status = "verified"
-
-[[schema]]
 type = "FoliageSourceRow"
 path = "foliage_component::rows::FoliageSourceRow"
 buffers = ["foliage_sources"]
 clears_on_remove = true
 releases_var_len = false
 registered = true
-writer = "FoliageComponent's derived GPU registration (type row, layer, wind row; zero when disabled), on every insert, write, removal and replay"
+writer = "FoliageVolume's derived GPU registration (a record a procedural plant type: type row, layer, wind row; zero when the volume or the type is off), on every insert, write, removal and replay"
 owner = "foliage_component"
 disposition = "keep: the environment join's foliage input (Phase 4)"
 target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
@@ -174,7 +133,7 @@ key = "foliage_sources"
 producers = ["FoliageSourceRow"]
 consumers = ["foliage_component", "helio-pass-foliage-place"]
 owner = "helio_component::components::environment_rows"
-disposition = "keep: FoliageComponent's type, layer and wind, derived on every write; the environment join packs them into foliage_types, foliage_layers and foliage_wind"
+disposition = "keep: the plant types' rows, layers and wind, derived on every write; the environment join packs them into foliage_types, foliage_layers and foliage_wind"
 target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
 test = "plugins/vendor/foliage/tests/scene_rows.rs"
 status = "verified"
@@ -186,7 +145,7 @@ crate = "helio-pass-foliage-gbuffer"
 in_default_graph = false
 reads = ["foliage_layers", "foliage_types", "foliage_wind"]
 owner = "helio-presets (mapping); helio-pass-foliage-gbuffer (algorithm)"
-disposition = "keep: reads the environment join's foliage outputs, derived from FoliageComponent and the level's WindComponent (Phase 4); the wind's clock is the renderer's frame clock (#1109, #1123); limitations #1063, #1064 and one wind for all foliage (#1123)"
+disposition = "keep: reads the environment join's foliage outputs, derived from FoliageVolume and the level's WindComponent (Phase 4); the wind's clock is the renderer's frame clock (#1109, #1123); limitations #1063, #1064 and one wind for all foliage (#1123)"
 target_contract = "Phase 6; 03-gpu-reflection-and-rendering.md"
 test = "plugins/installed/tests/render_acceptance.rs (foliage_reaches_the_frame, foliage_sways_in_the_global_wind_on_the_frame_clock); plugins/installed/tests/render_acceptance.rs (every_pass_of_the_editor_graph_runs)"
 status = "verified"
@@ -196,7 +155,7 @@ crate = "helio-pass-foliage-place"
 in_default_graph = false
 reads = ["foliage_interactors", "foliage_layers", "foliage_sources", "foliage_stored_cells::handles", "foliage_stored_instances::handles", "foliage_stored_layer_flags", "foliage_stored_layer_flags::handles", "foliage_stored_layer_rows", "foliage_stored_limited_rows", "foliage_stored_type_atlas", "foliage_stored_types::handles", "foliage_types", "foliage_wind", "impostor_mean", "impostor_ready", "impostor_thumbs", "owned_composed", "owned_composed_parts", "owned_geometry", "owned_geometry_sections", "owned_placements"]
 owner = "helio-presets (mapping); helio-pass-foliage-place (algorithm)"
-disposition = "keep: reads the environment join's foliage outputs, derived from FoliageComponent (Phase 4); limitations #1061-#1064"
+disposition = "keep: reads the environment join's foliage outputs, derived from FoliageVolume (Phase 4); limitations #1061-#1064"
 target_contract = "Phase 6; 03-gpu-reflection-and-rendering.md"
 test = "plugins/installed/tests/render_acceptance.rs (foliage_reaches_the_frame); plugins/installed/tests/render_acceptance.rs (every_pass_of_the_editor_graph_runs)"
 status = "verified"
@@ -351,19 +310,19 @@ category = "Rendering"
 world_registered = true
 own_gpu_columns = true
 owner = "foliage_component::stored"
-disposition = "render: stored foliage instances read from the level's binary file into pools of its own"
+disposition = "render: all foliage. Stored plants read from the level's binary file into pools of its own; procedural plant types (blades, blocks) reach the foliage passes by the derived FoliageSourceRow and the environment join. Limits, each tracked: plant types share layers and one wind applies to all foliage (#1123), grass grows on flat ground at Y 0 in the editor (#1064), and the interactor and material colour fields have no consumer (#1063)"
 target_contract = ".agents/FOLIAGE_STORED_PLAN.md"
-test = "plugins/vendor/foliage/tests/volume_v1_fixtures.rs (a_version_1_level_and_file_load_as_a_volume_with_the_same_rows)"
+test = "plugins/vendor/foliage/tests/volume_v1_fixtures.rs (a_version_1_level_and_file_load_as_a_volume_with_the_same_rows); plugins/vendor/foliage/tests/scene_rows.rs; plugins/installed/tests/render_acceptance.rs (foliage_reaches_the_frame, foliage_sways_in_the_global_wind_on_the_frame_clock)"
 status = "unverified"
 
 [[schema]]
 type = "FoliageVolume"
 path = "foliage_component::stored::FoliageVolume"
 buffers = ["foliage_stored_cells", "foliage_stored_instances", "foliage_stored_layer_flags", "foliage_stored_type_geometry", "foliage_stored_types"]
-clears_on_remove = false
+clears_on_remove = true
 releases_var_len = true
 registered = true
-writer = "its own SceneDB dispatch (content-interned instance, cell, type and geometry pools, and the layer flags), on every insert, write and replay; removal releases the pool allocations"
+writer = "its own SceneDB dispatch (content-interned instance, cell, type and geometry pools, and the layer flags), and the derived FoliageSourceRow of its plant types, on every insert, write and replay; removal releases the pool allocations and clears the row"
 owner = "foliage_component::stored"
 disposition = "keep: the stored foliage's pools, read by the placement pass and the foliage api"
 target_contract = ".agents/FOLIAGE_STORED_PLAN.md"
