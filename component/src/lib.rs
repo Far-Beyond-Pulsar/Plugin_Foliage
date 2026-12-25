@@ -1,11 +1,10 @@
 //! Foliage (`pulsar.foliage`): the component crate of the plugin that owns
 //! scattered foliage and the level's wind.
 //!
-//! - The components: [`FoliageComponent`] (a foliage type grown over its
-//!   layer) and [`WindComponent`] (the level's global wind, at most one a
-//!   level).
-//! - [`FoliageVolume`]: plants stored one by one in a file. A level may hold
-//!   any number of them.
+//! - The components: [`FoliageVolume`] (all foliage: plants stored one by one
+//!   in a file, and procedural [`PlantType`]s grown around the camera; a level
+//!   may hold any number of them) and [`WindComponent`] (the level's global
+//!   wind, at most one a level).
 //! - Their rows ([`FoliageSourceRow`], [`GlobalWindSourceRow`]): the foliage
 //!   type, layer and wind rows SceneDB derives from the authored values; the
 //!   plugin's row join places them (`helio_pass_foliage_place::scene_rows`).
@@ -30,7 +29,7 @@ pub use rows::*;
 
 #[cfg(feature = "gpu")]
 pub mod canopy;
-pub mod foliage;
+pub mod plant;
 #[cfg(feature = "gpu")]
 mod settings_findings;
 #[cfg(feature = "gpu")]
@@ -45,7 +44,11 @@ pub mod stored_level;
 pub mod stored_pick;
 pub mod wind;
 
-pub use foliage::*;
+pub use plant::{
+    BLADES_PLANT_KIND, BLOCKS_PLANT_KIND, GeneralFoliageProps, InteractionFoliageProps,
+    MAX_PLANT_TYPES, MESH_PLANT_KIND, PlacementFoliageProps, PlantKindRegistration, PlantType,
+    RegisteredPlantType, RenderingFoliageProps, TuftFoliageProps, WindFoliageProps, plant_kind,
+};
 pub use stored::{
     FOLIAGE_VOLUME_CLASS_NAME, FoliageVolume, STORED_FOLIAGE_ASSET_KIND, StoredLayerKey,
 };

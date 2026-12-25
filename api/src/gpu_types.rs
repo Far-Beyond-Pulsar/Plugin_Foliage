@@ -460,11 +460,6 @@ pub enum FoliageKind {
     /// is bound — see the plan's §6.3.
     #[default]
     Blade = 0,
-    /// Single textured cutout card, camera- or yaw-oriented.
-    Card = 1,
-    /// A virtual-geometry mesh, culled and LOD-selected by the existing meshlet path.
-    /// `mesh_or_impostor_id` is a `VirtualMeshId` for this kind.
-    Mesh = 2,
     /// Voxel worlds' grass: a stack of cubes (edge `width_range[0]`, as many as the
     /// height rounds to, at most [`crate::FOLIAGE_STACK_CUBES`]) upright on one grid,
     /// no yaw. Placement stands each on a cube's centre (no two share one) and shapes
@@ -484,8 +479,6 @@ impl FoliageKind {
     pub const fn from_u32(raw: u32) -> Option<Self> {
         match raw {
             0 => Some(FoliageKind::Blade),
-            1 => Some(FoliageKind::Card),
-            2 => Some(FoliageKind::Mesh),
             3 => Some(FoliageKind::Block),
             _ => None,
         }
@@ -674,7 +667,7 @@ pub struct GpuFoliageType {
     /// [`GpuFoliageType::flags`].
     pub kind_and_flags: u32,
 
-    /// `VirtualMeshId` when the kind is [`FoliageKind::Mesh`], impostor atlas page
+    /// Unused by both kinds that exist (kept for the row's layout); was a mesh id or an impostor atlas page
     /// otherwise. Overloading one slot costs nothing: no type is ever both.
     pub mesh_or_impostor_id: u32,
 

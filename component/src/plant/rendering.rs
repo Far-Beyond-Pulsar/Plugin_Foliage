@@ -1,5 +1,4 @@
 use engine_class_derive::engine_class;
-use serde_json::Value;
 
 #[engine_class(no_register, clone, debug, serialize, deserialize)]
 #[category("Rendering", category_color = "#FB7185", default_collapsed = true)]
@@ -51,45 +50,6 @@ impl Default for RenderingFoliageProps {
             roughness: 0.85,
             metallic: 0.0,
             ground_colour: false,
-        }
-    }
-}
-
-impl RenderingFoliageProps {
-    pub(crate) fn apply_from_component_data(&mut self, obj: &serde_json::Map<String, Value>) {
-        if let Some(v) = obj.get("two_sided").and_then(|v| v.as_bool()) {
-            self.two_sided = v;
-        }
-        if let Some(v) = obj.get("casts_shadow").and_then(|v| v.as_bool()) {
-            self.casts_shadow = v;
-        }
-        if let Some(v) = obj.get("lod_distance_0").and_then(|v| v.as_f64()) {
-            self.lod_distance_0 = v as f32;
-        }
-        if let Some(v) = obj.get("lod_distance_1").and_then(|v| v.as_f64()) {
-            self.lod_distance_1 = v as f32;
-        }
-        if let Some(v) = obj.get("lod_distance_2").and_then(|v| v.as_f64()) {
-            self.lod_distance_2 = v as f32;
-        }
-        if let Some(v) = obj.get("lod_distance_3").and_then(|v| v.as_f64()) {
-            self.lod_distance_3 = v as f32;
-        }
-        if let Some(arr) = obj.get("base_color").and_then(|v| v.as_array())
-            && arr.len() >= 4
-        {
-            self.base_color = [
-                arr[0].as_f64().unwrap_or(1.0) as f32,
-                arr[1].as_f64().unwrap_or(1.0) as f32,
-                arr[2].as_f64().unwrap_or(1.0) as f32,
-                arr[3].as_f64().unwrap_or(1.0) as f32,
-            ];
-        }
-        if let Some(v) = obj.get("roughness").and_then(|v| v.as_f64()) {
-            self.roughness = v as f32;
-        }
-        if let Some(v) = obj.get("metallic").and_then(|v| v.as_f64()) {
-            self.metallic = v as f32;
         }
     }
 }

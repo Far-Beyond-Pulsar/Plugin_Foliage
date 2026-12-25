@@ -1,11 +1,12 @@
-//! A foliage component as the foliage passes' rows, and back.
+//! A plant type as the foliage passes' rows, and back.
 
-use super::FoliageComponent;
+use super::PlantType;
 
 pub(crate) fn gpu_type(
-    component: &FoliageComponent,
+    component: &PlantType,
+    kind: helio_pass_foliage_place::FoliageKind,
 ) -> helio_pass_foliage_place::components::FoliageTypeRow {
-    use helio_pass_foliage_place::{FoliageKind, pack_kind_and_flags};
+    use helio_pass_foliage_place::pack_kind_and_flags;
 
     let flags = (u32::from(component.rendering.two_sided)
         * helio_pass_foliage_place::FOLIAGE_FLAG_TWO_SIDED)
@@ -15,10 +16,6 @@ pub(crate) fn gpu_type(
             * helio_pass_foliage_place::FOLIAGE_FLAG_RECEIVES_INTERACTION)
         | (u32::from(component.rendering.ground_colour)
             * helio_pass_foliage_place::FOLIAGE_FLAG_GROUND_COLOUR);
-    let kind = match component.general.kind {
-        super::FoliageForm::Blade => FoliageKind::Blade,
-        super::FoliageForm::Block => FoliageKind::Block,
-    };
     // A bit per ground id below 32; 0 grows on any.
     let ground_mask = component
         .placement
@@ -89,7 +86,7 @@ pub(crate) fn gpu_type(
 /// join gives such a component's wind precedence over the global one. The
 /// wind clock (`time_prev_time`) is unused: the foliage passes read the
 /// renderer's frame clock.
-pub(crate) fn wind(component: &FoliageComponent) -> helio_pass_foliage_place::GpuWind {
+pub(crate) fn wind(component: &PlantType) -> helio_pass_foliage_place::GpuWind {
     let mut wind = helio_pass_foliage_place::Wind {
         direction: glam::Vec3::from_array(component.wind.wind_direction),
         speed: if component.wind.wind_enabled {
@@ -111,17 +108,22 @@ pub(crate) fn wind(component: &FoliageComponent) -> helio_pass_foliage_place::Gp
     wind
 }
 
-impl FoliageComponent {
-    /// The foliage type row the component derives ([`Self::from_type`]'s
-    /// inverse).
-    pub fn type_row(&self) -> helio_pass_foliage_place::components::FoliageTypeRow {
-        gpu_type(self)
+impl PlantType {
+    /// The kind the type is procedural as, if its kind is one.
+    pub fn procedural_kind(&self) -> Option<helio_pass_foliage_place::FoliageKind> {
+        super::plant_kind(&self.kind)?.procedural
     }
 
-    /// A foliage type row as authored: the component whose type row is
+    /// The foliage type row the type derives ([`Self::from_type`]'s inverse),
+    /// if its kind is procedural.
+    pub fn type_row(&self) -> Option<helio_pass_foliage_place::components::FoliageTypeRow> {
+        Some(gpu_type(self, self.procedural_kind()?))
+    }
+
+    /// A foliage type row as authored: the type whose row is
     /// `row` (`gpu_type`), growing everywhere (a row has no layer) in the
     /// level's global wind. A row without an authored material takes the
-    /// component's default colour.
+    /// default colour.
     pub fn from_type(row: &helio_pass_foliage_place::GpuFoliageType) -> Self {
         use helio_pass_foliage_place::{
             FOLIAGE_FLAG_CASTS_SHADOW, FOLIAGE_FLAG_GROUND_COLOUR,
@@ -131,10 +133,11 @@ impl FoliageComponent {
         let flags = row.flags();
         component.general.density = row.density;
         component.general.seed = row.seed;
-        component.general.kind = match row.kind() {
-            Some(FoliageKind::Block) => super::FoliageForm::Block,
-            _ => super::FoliageForm::Blade,
-        };
+        component.kind = match row.kind() {
+            Some(FoliageKind::Block) => super::BLOCKS_PLANT_KIND,
+            _ => super::BLADES_PLANT_KIND,
+        }
+        .to_string();
         let placement = &mut component.placement;
         [placement.height_min, placement.height_max] = row.height_range;
         [placement.width_min, placement.width_max] = row.width_range;
@@ -148,7 +151,7 @@ impl FoliageComponent {
                 .collect(),
         );
         let [blades_min, blades_max] = row.blades_per_tuft();
-        component.tufts = super::sub_props::TuftFoliageProps {
+        component.tufts = super::TuftFoliageProps {
             blades_min,
             blades_max,
             lean_center: row.lean_range[0],

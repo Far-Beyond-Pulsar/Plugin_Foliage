@@ -1,31 +1,23 @@
 //! What the foliage plugin registers for the editor (the `editor` feature):
-//! the Foliage tool mode and its palette, and the level wind's Create entry
+//! the Foliage tool mode, and the level wind's Create entry
 //! and World Settings section.
 
 use foliage_editor::labels;
 use foliage_editor::level_editor::{self, wind};
 use ui_level_editor::extend::{
-    CreateEntry, EditorData, Interaction, LevelComponentSection, SaveHook, ToolModeRegistration,
+    CreateEntry, Interaction, LevelComponentSection, SaveHook, ToolModeRegistration,
 };
 
 /// Everything the plugin registers for the editor.
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     // ── Foliage mode ────────────────────────────────────────────────────────
 
-    // The Foliage tool mode: the palette of foliage sets and its brush.
+    // The Foliage tool mode: the brush over the volumes' meshes.
     p.add(ToolModeRegistration {
         origin: p.origin(),
         id: "foliage.mode",
         order: 30,
         make: level_editor::foliage_mode,
-    });
-
-    // The palette, saved in the level file's editor section.
-    p.add(EditorData {
-        origin: p.origin(),
-        key: level_editor::FOLIAGE_SETS_KEY,
-        save: level_editor::save_foliage_sets,
-        load: level_editor::load_foliage_sets,
     });
 
     // ── Edited plants ───────────────────────────────────────────────────────

@@ -3,7 +3,11 @@
 
 use engine_backend::scene::level_rules::LevelSingletonRegistration;
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
-use foliage_component::{FoliageComponent, FoliageVolume, WIND_CLASS_NAME, WindComponent};
+use foliage_component::{
+    BLADES_PLANT_KIND, BLOCKS_PLANT_KIND, FoliageVolume, MESH_PLANT_KIND, PlantKindRegistration,
+    WIND_CLASS_NAME, WindComponent,
+};
+use helio_foliage_api::FoliageKind;
 
 /// Everything the plugin registers for a game (and the editor).
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
@@ -17,9 +21,23 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     // ── Component classes ───────────────────────────────────────────────────
 
     p.components()
-        .class::<FoliageComponent>(ClassSpec::default())
         .class::<WindComponent>(ClassSpec::default())
         .class::<FoliageVolume>(ClassSpec::default());
+
+    // ── Plant kinds ─────────────────────────────────────────────────────────
+
+    for (id, label, procedural) in [
+        (MESH_PLANT_KIND, "Mesh", None),
+        (BLADES_PLANT_KIND, "Blades", Some(FoliageKind::Blade)),
+        (BLOCKS_PLANT_KIND, "Blocks", Some(FoliageKind::Block)),
+    ] {
+        p.add(PlantKindRegistration {
+            origin: p.origin(),
+            id,
+            label,
+            procedural,
+        });
+    }
 
     // ── Level rules ─────────────────────────────────────────────────────────
 
@@ -66,10 +84,18 @@ mod tests {
     }
 
     #[test]
+    fn registers_its_plant_kinds() {
+        for id in [MESH_PLANT_KIND, BLADES_PLANT_KIND, BLOCKS_PLANT_KIND] {
+            let kind = foliage_component::plant_kind(id).expect("registered");
+            assert_eq!(kind.origin, pulsar_plugins::origin!());
+        }
+    }
+
+    #[test]
     fn registers_under_its_class_name() {
         assert_eq!(
-            pulsar_world_registry::component_id_for_class("FoliageComponent"),
-            Some(pulsar_scenedb::component_id::<FoliageComponent>())
+            pulsar_world_registry::component_id_for_class("FoliageVolume"),
+            Some(pulsar_scenedb::component_id::<FoliageVolume>())
         );
     }
 
