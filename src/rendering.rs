@@ -6,7 +6,7 @@ use engine_backend::subsystems::render::helio_renderer::{
     PickRegistration, RenderHostPartRegistration,
 };
 use engine_backend::subsystems::render::{AnimatedContentRegistration, RenderFeatureRegistration};
-use foliage_component::{FoliageComponent, WindComponent};
+use foliage_component::{FoliageVolume, WindComponent};
 use helio_component::asset_component::AssetLoaderRegistration;
 use pulsar_settings::project::rendering::SettingsGroupRegistration;
 
@@ -62,7 +62,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     p.add(AnimatedContentRegistration {
         origin: p.origin(),
         name: "foliage.foliage_changes",
-        watch: |world| world.open_change_cursor::<FoliageComponent>(),
+        watch: |world| world.open_change_cursor::<FoliageVolume>(),
         animated: foliage_component::foliage_in_wind,
     });
 

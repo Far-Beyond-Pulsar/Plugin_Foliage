@@ -133,6 +133,9 @@ pub const GROUND_MARKER: &str = "//!use helio_foliage_ground";
 pub const GROUND_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!(GROUND_MARKER, "shaders/foliage_ground.wgsl");
 
+/// Procedural plant types one foliage volume holds: the records of its source row.
+pub const FOLIAGE_VOLUME_PLANT_TYPES: usize = 8;
+
 /// Cubes in the tallest blocky blade ([`FoliageKind::Block`]): a stack of the type's
 /// cube (`width_range[0]`) as tall as its height rounds to, at most this many.
 pub const FOLIAGE_STACK_CUBES: u32 = 24;

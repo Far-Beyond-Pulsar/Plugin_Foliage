@@ -9,7 +9,8 @@ use ui_level_editor::{
     LevelEditorState, PointerKind, ToolModeContext, ToolPointerEvent, ToolPointerResult,
 };
 
-use super::foliage_sets::FoliageSelection;
+use pulsar_scenedb::World;
+
 use super::{FoliageDomain, FoliageTool, domain};
 
 /// The brush's ray while the pointer moves over the viewport; anything else passes through.
@@ -26,7 +27,7 @@ pub fn on_pointer(event: &ToolPointerEvent, ctx: &mut ToolModeContext) -> ToolPo
             return ToolPointerResult::PassThrough;
         }
         Gesture::Hover => (BrushAction::Hover, false),
-        Gesture::Stroke { starts } => match action_of(domain(ctx.state)) {
+        Gesture::Stroke { starts } => match action_of(domain(ctx.state), &ctx.state.scene.world()) {
             Some(action) => (action, starts),
             None => return ToolPointerResult::PassThrough,
         },
@@ -35,7 +36,7 @@ pub fn on_pointer(event: &ToolPointerEvent, ctx: &mut ToolModeContext) -> ToolPo
     brush.stroking |= starts;
     ToolPointerResult::Ray(foliage_component::stored::brush_ray(
         action,
-        brush.foliage.radius_m,
+        brush.radius_m,
     ))
 }
 
@@ -70,43 +71,37 @@ fn gesture_of(event: &ToolPointerEvent, stroking: bool, gizmo_under_pointer: boo
     }
 }
 
-/// What the current tool does with the current palette; `None` when it has nothing to do.
-fn action_of(domain: &FoliageDomain) -> Option<BrushAction> {
-    match domain.foliage_tool {
-        FoliageTool::Erase => Some(BrushAction::Erase(domain.foliage_erase_density.0)),
+/// What the current tool does with the meshes the volumes hold; `None` when it has nothing
+/// to do.
+fn action_of(domain: &FoliageDomain, world: &World) -> Option<BrushAction> {
+    match domain.tool {
+        FoliageTool::Erase => Some(BrushAction::Erase(domain.erase_density.0)),
         FoliageTool::Paint | FoliageTool::Scatter => {
-            let strength = domain.foliage_paint_density.0;
-            let plants: Vec<BrushPlant> = domain
-                .foliage_sets
-                .paintable_members()
-                .map(|(_, member)| {
-                    let rules = member.placement;
+            let strength = domain.paint_density.0;
+            let plants: Vec<BrushPlant> = foliage_component::stored::plant_meshes(world)
+                .into_iter()
+                .filter(|mesh| !domain.skipped.contains(mesh))
+                .map(|mesh| {
+                    let rule = foliage_component::stored::brush_rule(world, &mesh);
                     BrushPlant {
-                        mesh: member.mesh.clone(),
-                        per_square_metre: rules.density * strength / 100.0,
-                        scale: (rules.scale_min, rules.scale_max),
-                        random_yaw: rules.random_yaw,
-                        align_to_normal: rules.align_to_normal,
-                        ground_offset: rules.ground_offset_m,
+                        per_square_metre: rule.per_100_m2 * strength / 100.0,
+                        scale: (rule.scale_min.min(rule.scale_max), rule.scale_max),
+                        random_yaw: rule.random_yaw,
+                        align_to_normal: rule.align_to_normal,
+                        ground_offset: rule.ground_offset,
+                        mesh,
                     }
                 })
                 .collect();
             (!plants.is_empty()).then(|| {
-                if domain.foliage_tool == FoliageTool::Scatter {
+                if domain.tool == FoliageTool::Scatter {
                     BrushAction::Scatter(plants)
                 } else {
                     BrushAction::Paint(plants)
                 }
             })
         }
-        FoliageTool::Replace => {
-            let library = &domain.foliage_sets;
-            let Some(FoliageSelection::Member(set, member)) = library.selection else {
-                return None;
-            };
-            let member = library.set(set)?.members.iter().find(|m| m.id == member)?;
-            (!member.mesh.is_empty()).then(|| BrushAction::Replace(member.mesh.clone()))
-        }
+        FoliageTool::Replace => domain.selected.clone().map(BrushAction::Replace),
     }
 }
 

@@ -1,5 +1,4 @@
 use engine_class_derive::engine_class;
-use serde_json::Value;
 
 #[engine_class(no_register, clone, debug, serialize, deserialize)]
 #[category("Wind", category_color = "#7EE787")]
@@ -56,50 +55,6 @@ impl Default for WindFoliageProps {
             gust_amplitude: 0.6,
             gust_frequency: 0.25,
             turbulence_scale: 0.05,
-        }
-    }
-}
-
-impl WindFoliageProps {
-    pub(crate) fn apply_from_component_data(&mut self, obj: &serde_json::Map<String, Value>) {
-        if let Some(v) = obj.get("trunk_sway").and_then(|v| v.as_f64()) {
-            self.trunk_sway = v as f32;
-        }
-        if let Some(v) = obj.get("branch_flutter").and_then(|v| v.as_f64()) {
-            self.branch_flutter = v as f32;
-        }
-        if let Some(v) = obj.get("leaf_jitter").and_then(|v| v.as_f64()) {
-            self.leaf_jitter = v as f32;
-        }
-        if let Some(v) = obj.get("interaction_stiffness").and_then(|v| v.as_f64()) {
-            self.interaction_stiffness = v as f32;
-        }
-        if let Some(v) = obj.get("use_global_wind").and_then(|v| v.as_bool()) {
-            self.use_global_wind = v;
-        }
-        if let Some(v) = obj.get("wind_enabled").and_then(|v| v.as_bool()) {
-            self.wind_enabled = v;
-        }
-        if let Some(arr) = obj.get("wind_direction").and_then(|v| v.as_array())
-            && arr.len() >= 3
-        {
-            self.wind_direction = [
-                arr[0].as_f64().unwrap_or(1.0) as f32,
-                arr[1].as_f64().unwrap_or(0.0) as f32,
-                arr[2].as_f64().unwrap_or(0.0) as f32,
-            ];
-        }
-        if let Some(v) = obj.get("wind_speed").and_then(|v| v.as_f64()) {
-            self.wind_speed = v as f32;
-        }
-        if let Some(v) = obj.get("gust_amplitude").and_then(|v| v.as_f64()) {
-            self.gust_amplitude = v as f32;
-        }
-        if let Some(v) = obj.get("gust_frequency").and_then(|v| v.as_f64()) {
-            self.gust_frequency = v as f32;
-        }
-        if let Some(v) = obj.get("turbulence_scale").and_then(|v| v.as_f64()) {
-            self.turbulence_scale = v as f32;
         }
     }
 }

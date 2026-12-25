@@ -2,7 +2,7 @@
 name = "foliage_editor"
 version = "0.1.0"
 edition = "2024"
-description = "Foliage (pulsar.foliage): the editor crate -- the Foliage tool mode and its palette, the level's wind entry and World Settings section, over the plugin's component crate; the plugin's root crate registers them"
+description = "Foliage (pulsar.foliage): the editor crate -- the Foliage tool mode, the level's wind entry and World Settings section, over the plugin's component crate; the plugin's root crate registers them"
 
 [lib]
 name = "foliage_editor"

@@ -1,5 +1,4 @@
 use engine_class_derive::engine_class;
-use serde_json::Value;
 
 #[engine_class(no_register, clone, debug, serialize, deserialize)]
 #[category("Placement", category_color = "#6EC5FF")]
@@ -58,41 +57,6 @@ impl Default for PlacementFoliageProps {
             layer_extent: 120.0,
             has_infinite_extent: false,
             grows_on: helio_component::GroundMaterialList::default(),
-        }
-    }
-}
-
-impl PlacementFoliageProps {
-    pub(crate) fn apply_from_component_data(&mut self, obj: &serde_json::Map<String, Value>) {
-        if let Some(v) = obj.get("height_min").and_then(|v| v.as_f64()) {
-            self.height_min = v as f32;
-        }
-        if let Some(v) = obj.get("height_max").and_then(|v| v.as_f64()) {
-            self.height_max = v as f32;
-        }
-        if let Some(v) = obj.get("width_min").and_then(|v| v.as_f64()) {
-            self.width_min = v as f32;
-        }
-        if let Some(v) = obj.get("width_max").and_then(|v| v.as_f64()) {
-            self.width_max = v as f32;
-        }
-        if let Some(v) = obj.get("slope_min_degrees").and_then(|v| v.as_f64()) {
-            self.slope_min_degrees = v as f32;
-        }
-        if let Some(v) = obj.get("slope_max_degrees").and_then(|v| v.as_f64()) {
-            self.slope_max_degrees = v as f32;
-        }
-        if let Some(v) = obj.get("altitude_min").and_then(|v| v.as_f64()) {
-            self.altitude_min = v as f32;
-        }
-        if let Some(v) = obj.get("altitude_max").and_then(|v| v.as_f64()) {
-            self.altitude_max = v as f32;
-        }
-        if let Some(v) = obj.get("layer_extent").and_then(|v| v.as_f64()) {
-            self.layer_extent = v as f32;
-        }
-        if let Some(v) = obj.get("has_infinite_extent").and_then(|v| v.as_bool()) {
-            self.has_infinite_extent = v;
         }
     }
 }

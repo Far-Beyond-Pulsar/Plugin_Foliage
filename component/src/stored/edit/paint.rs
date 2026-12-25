@@ -28,7 +28,7 @@ const MAX_SAMPLE_PLANTS: f32 = 20_000.0;
 /// How far above the brush the ground is looked for.
 const PROBE_HEIGHT: f64 = 100.0;
 
-/// One type a brush puts down, from a palette member.
+/// One type a brush puts down, from a mesh's brush rule.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BrushPlant {
     /// The mesh asset of the volume's type to put down.
