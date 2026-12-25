@@ -32,6 +32,8 @@ pub static STORED_SUB_OBJECTS: SubObjectFns = SubObjectFns {
     pick_ray: stored_pick_ray,
     resolve: stored_resolve,
     count: stored_count,
+    // No undo step holds a plant's handle while `apply` is absent.
+    numbering: None,
     pick_volume: Some(stored_pick_volume),
     // Moving, deleting or duplicating plants needs a cell overlay over the base file
     // (`.agents/FOLIAGE_VOLUME_PLAN.md`, V4).
