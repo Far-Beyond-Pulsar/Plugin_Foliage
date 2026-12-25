@@ -24,9 +24,10 @@ dll = ["editor", "dep:plugin_editor_api", "plugin_editor_api/editor", "plugin_ed
 # file, the level wind's Create entry and World Settings section) and the
 # crates they need. A game links the root without it, so it takes no editor
 # dependency.
-editor = ["gpu", "dep:foliage_editor", "dep:ui_level_editor"]
+editor = ["gpu", "dep:foliage_editor", "dep:ui_level_editor", "dep:rust-i18n"]
 
 [dependencies]
+rust-i18n = { workspace = true, optional = true }
 # The plugin library's editor plugin entry point (feature `dll`).
 plugin_editor_api = { workspace = true, optional = true }
 # The plugin gate and the registrations' collection.

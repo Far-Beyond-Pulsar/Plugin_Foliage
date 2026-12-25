@@ -50,3 +50,8 @@ pub const STORED_SHADOW_SUM: &str = "foliage.stored.shadow_plants_all_faces";
 /// Virtual-geometry instances the stored foliage pass wrote for near plants (a frame or two late): one a
 /// plant drawn whole, one a placement of a Clade plant (its composed pieces, before the run's cull).
 pub const STORED_VG_INSTANCES: &str = "foliage.stored.vg_instances";
+/// Near plants and Clade placements the stored foliage pass had no row for, as last read back: their
+/// buffers were still growing, or are at what the device binds. They are not drawn that frame.
+pub const STORED_VG_DROPPED: &str = "foliage.stored.vg_dropped";
+/// Read-backs, since the pass was made, that found such a drop.
+pub const STORED_VG_DROPPED_FRAMES: &str = "foliage.stored.vg_dropped_frames";

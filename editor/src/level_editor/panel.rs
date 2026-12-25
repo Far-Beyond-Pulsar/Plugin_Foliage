@@ -19,8 +19,10 @@ use ui::{
     v_flex,
 };
 use ui_common::{AssetPickedEvent, AssetPicker, AssetQuery};
+use ui_level_editor::commands::{SceneCommand, execute_command};
 
 use super::brush::{FoliageDomain, FoliageTool};
+use super::convert::ConvertTrees;
 use super::foliage_sets::{FoliageSelection, FoliageSetLibrary, MemberId, MemberPlacement, SetId};
 use super::kit::{SharedState, ToolSpec, checkbox_row, section, stepper_row, tool_grid};
 use super::{domain, edit_foliage};
@@ -292,6 +294,23 @@ impl Render for FoliageSetsPanel {
                 })
         };
 
+        let convert = {
+            let state = state.clone();
+            Button::new("foliage_convert")
+                .label(t!("LevelEditor.FoliagePanel.Convert"))
+                .small()
+                .tooltip(t!("LevelEditor.FoliagePanel.ConvertTip").to_string())
+                .on_click(move |_, _, _| {
+                    let result = execute_command(
+                        &mut state.write(),
+                        SceneCommand::Extension(Box::new(ConvertTrees)),
+                    );
+                    if !result.changed {
+                        tracing::warn!("Convert trees: {}", result.no_op_reason);
+                    }
+                })
+        };
+
         let mut content = v_flex()
             .id("foliage-panel-scroll")
             .size_full()
@@ -322,6 +341,18 @@ impl Render for FoliageSetsPanel {
                                 IconName::Leaf,
                                 "LevelEditor.FoliagePanel.Tool.Paint",
                                 FoliageTool::Paint,
+                            ),
+                            tool(
+                                "scatter",
+                                IconName::Plus,
+                                "LevelEditor.FoliagePanel.Tool.Scatter",
+                                FoliageTool::Scatter,
+                            ),
+                            tool(
+                                "replace",
+                                IconName::Refresh,
+                                "LevelEditor.FoliagePanel.Tool.Replace",
+                                FoliageTool::Replace,
                             ),
                             tool(
                                 "erase",
@@ -363,7 +394,8 @@ impl Render for FoliageSetsPanel {
                         1.0,
                         0.05,
                         |domain, value| domain.foliage_erase_density.set(value),
-                    )),
+                    ))
+                    .child(convert),
             )
             .child(
                 h_flex()

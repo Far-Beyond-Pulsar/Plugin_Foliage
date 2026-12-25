@@ -194,7 +194,7 @@ status = "verified"
 [[pass]]
 crate = "helio-pass-foliage-place"
 in_default_graph = false
-reads = ["foliage_interactors", "foliage_layers", "foliage_sources", "foliage_stored_layer_rows", "foliage_stored_type_atlas", "foliage_types", "foliage_wind", "impostor_mean", "impostor_ready", "impostor_thumbs", "owned_composed", "owned_composed_parts", "owned_geometry", "owned_geometry_sections", "owned_placements"]
+reads = ["foliage_interactors", "foliage_layers", "foliage_sources", "foliage_stored_cells::handles", "foliage_stored_instances::handles", "foliage_stored_layer_flags", "foliage_stored_layer_flags::handles", "foliage_stored_layer_rows", "foliage_stored_limited_rows", "foliage_stored_type_atlas", "foliage_stored_types::handles", "foliage_types", "foliage_wind", "impostor_mean", "impostor_ready", "impostor_thumbs", "owned_composed", "owned_composed_parts", "owned_geometry", "owned_geometry_sections", "owned_placements"]
 owner = "helio-presets (mapping); helio-pass-foliage-place (algorithm)"
 disposition = "keep: reads the environment join's foliage outputs, derived from FoliageComponent (Phase 4); limitations #1061-#1064"
 target_contract = "Phase 6; 03-gpu-reflection-and-rendering.md"
@@ -278,7 +278,7 @@ status = "unverified"
 [[buffer]]
 key = "foliage_stored_layer_flags"
 producers = ["FoliageVolume"]
-consumers = []
+consumers = ["helio-pass-foliage-place"]
 owner = "plugins/vendor/foliage/component"
 disposition = "keep: a row of the stored-foliage GPU store; producer and consumer columns are the ones the source declares (.agents/FOLIAGE_STORED_PLAN.md)"
 target_contract = ".agents/FOLIAGE_STORED_PLAN.md"
@@ -368,4 +368,44 @@ owner = "foliage_component::stored"
 disposition = "keep: the stored foliage's pools, read by the placement pass and the foliage api"
 target_contract = ".agents/FOLIAGE_STORED_PLAN.md"
 test = "plugins/vendor/foliage/tests/volume_v1_fixtures.rs (a_version_1_level_and_file_load_as_a_volume_with_the_same_rows)"
+status = "unverified"
+
+[[buffer]]
+key = "foliage_stored_cells::handles"
+producers = []
+consumers = ["helio-pass-foliage-place"]
+owner = "plugins/vendor/foliage/component"
+disposition = "keep: the pool's handle table: where a row's block starts and how long it is, by row"
+target_contract = ".agents/FOLIAGE_STORED_PLAN.md"
+test = "none: no named test covers this row yet"
+status = "unverified"
+
+[[buffer]]
+key = "foliage_stored_instances::handles"
+producers = []
+consumers = ["helio-pass-foliage-place"]
+owner = "plugins/vendor/foliage/component"
+disposition = "keep: the pool's handle table: where a row's block starts and how long it is, by row"
+target_contract = ".agents/FOLIAGE_STORED_PLAN.md"
+test = "none: no named test covers this row yet"
+status = "unverified"
+
+[[buffer]]
+key = "foliage_stored_layer_flags::handles"
+producers = []
+consumers = ["helio-pass-foliage-place"]
+owner = "plugins/vendor/foliage/component"
+disposition = "keep: the pool's handle table: where a row's block starts and how long it is, by row"
+target_contract = ".agents/FOLIAGE_STORED_PLAN.md"
+test = "none: no named test covers this row yet"
+status = "unverified"
+
+[[buffer]]
+key = "foliage_stored_types::handles"
+producers = []
+consumers = ["helio-pass-foliage-place"]
+owner = "plugins/vendor/foliage/component"
+disposition = "keep: the pool's handle table: where a row's block starts and how long it is, by row"
+target_contract = ".agents/FOLIAGE_STORED_PLAN.md"
+test = "none: no named test covers this row yet"
 status = "unverified"

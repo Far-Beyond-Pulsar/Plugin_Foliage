@@ -51,7 +51,9 @@ pub use stored::{
 };
 #[cfg(feature = "gpu")]
 pub use stored_instances::STORED_SUB_OBJECTS;
-pub use stored_pick::{StoredPickGrid, stored_hit, stored_local_bounds, stored_pick_shape};
+#[cfg(feature = "gpu")]
+pub use stored_pick::stored_hit;
+pub use stored_pick::{StoredPickGrid, stored_local_bounds, stored_pick_shape};
 pub use wind::*;
 
 use pulsar_scenedb::{Entity, World};

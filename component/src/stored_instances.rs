@@ -14,15 +14,18 @@
 
 use crate::FoliageVolume;
 use crate::stored_pick::{StoredPickGrid, cell_enter};
+use engine_backend::scene::pick::{EditError, InstanceEdit};
 use engine_backend::subsystems::render::helio_renderer::{
     InstanceInfo, PickHit, PickShape, SelectionVolume, SubObjectFns, VolumeHits, VolumeRelation,
 };
 use glam::{EulerRot, Mat3, Mat4, Vec3};
 use helio_foliage_api::{PlacedInstance, StoredType, placed_instance};
 use helio_mesh_api::{ImpostorWants, MeshOutline};
+use pulsar_scene_model::hierarchy_transform::to_matrix;
 use pulsar_scene_model::shown::is_shown;
 use pulsar_scene_model::{HandleSet, InstanceHandle};
 use pulsar_scenedb::{Entity, World};
+use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
@@ -32,10 +35,10 @@ pub static STORED_SUB_OBJECTS: SubObjectFns = SubObjectFns {
     pick_ray: stored_pick_ray,
     resolve: stored_resolve,
     count: stored_count,
+    numbering: Some(stored_numbering),
     pick_volume: Some(stored_pick_volume),
-    // Moving, deleting or duplicating plants needs a cell overlay over the base file
-    // (`.agents/FOLIAGE_VOLUME_PLAN.md`, V4).
-    apply: None,
+    // Delete, restore and move go to the volume's edits (`stored::edit`).
+    apply: Some(stored_apply),
 };
 
 /// A plant as a ray meets it, in the layer's space.
@@ -169,15 +172,109 @@ fn outlines_of(world: &World, entity: Entity, layer: &FoliageVolume) -> Outlines
 /// Handles carry the layer in their top bits so an object with several layers stays unambiguous.
 const LAYER_SHIFT: u32 = 56;
 
-fn handle_of(layer: usize, index: u32) -> InstanceHandle {
-    InstanceHandle(((layer as u64) << LAYER_SHIFT) | u64::from(index))
+fn handle_of(layer: usize, number: u64) -> InstanceHandle {
+    InstanceHandle(((layer as u64) << LAYER_SHIFT) | number)
 }
 
-fn split(handle: InstanceHandle) -> (usize, u32) {
+fn split(handle: InstanceHandle) -> (usize, u64) {
     (
         (handle.0 >> LAYER_SHIFT) as usize,
-        (handle.0 & ((1 << LAYER_SHIFT) - 1)) as u32,
+        handle.0 & ((1 << LAYER_SHIFT) - 1),
     )
+}
+
+/// The handles of the plants numbered `numbers` of the object's layer `layer`.
+pub(crate) fn in_layer(layer: usize, numbers: &HandleSet) -> HandleSet {
+    HandleSet::from_ranges(
+        numbers
+            .ranges()
+            .iter()
+            .map(|&(start, len)| (handle_of(layer, start).0, len))
+            .collect(),
+    )
+}
+
+/// The plant numbers `set` names, by layer.
+fn by_layer(set: &HandleSet) -> BTreeMap<usize, HandleSet> {
+    let mut layers: BTreeMap<usize, Vec<(u64, u64)>> = BTreeMap::new();
+    for &(start, len) in set.ranges() {
+        let (layer, number) = split(InstanceHandle(start));
+        layers.entry(layer).or_default().push((number, len));
+    }
+    layers
+        .into_iter()
+        .map(|(layer, ranges)| (layer, HandleSet::from_ranges(ranges)))
+        .collect()
+}
+
+/// Deletes, restores or moves plants and returns the edit that takes it back.
+pub(crate) fn stored_apply(
+    world: &mut World,
+    object: Entity,
+    edit: &InstanceEdit,
+) -> Result<InstanceEdit, EditError> {
+    let (set, moved) = match edit {
+        InstanceEdit::Delete { set } | InstanceEdit::Restore { set } => (set, None),
+        InstanceEdit::Transform { set, from, to } => {
+            // What moves the plants as the selection's proxy moved.
+            (set, Some(to_matrix(to) * to_matrix(from).inverse()))
+        }
+    };
+    let layers: Vec<Entity> =
+        pulsar_scene_model::attachments::enabled_components_of::<FoliageVolume>(world, object)
+            .into_iter()
+            .map(|(entity, _)| entity)
+            .collect();
+    let mut done = Vec::new();
+    for (layer, numbers) in by_layer(set) {
+        let Some(&entity) = layers.get(layer) else {
+            return Err(EditError::Unsupported);
+        };
+        let Some(mut volume) = world.get_mut::<FoliageVolume>(entity) else {
+            return Err(EditError::Unsupported);
+        };
+        let changed = match (edit, moved) {
+            (InstanceEdit::Delete { .. }, _) => volume.remove_plants(&numbers),
+            (InstanceEdit::Restore { .. }, _) => volume
+                .restore_plants(&numbers)
+                .ok_or(EditError::Unsupported)?,
+            (_, Some(delta)) => volume
+                .move_plants(&numbers, delta)
+                .ok_or(EditError::Unsupported)?,
+            _ => return Err(EditError::Unsupported),
+        };
+        done.extend_from_slice(in_layer(layer, &changed).ranges());
+    }
+    let set = HandleSet::from_ranges(done);
+    Ok(match edit {
+        InstanceEdit::Delete { .. } => InstanceEdit::Restore { set },
+        InstanceEdit::Restore { .. } => InstanceEdit::Delete { set },
+        InstanceEdit::Transform { from, to, .. } => InstanceEdit::Transform {
+            set,
+            from: *to,
+            to: *from,
+        },
+    })
+}
+
+/// How far along the ray the nearest plant of the layer is (by the type table's envelope).
+pub(crate) fn nearest_plant(layer: &FoliageVolume, origin: Vec3, direction: Vec3) -> Option<f32> {
+    let mut hits = Vec::new();
+    pick_layer(&(layer, Vec::new()), 0, origin, direction, &mut hits);
+    hits.iter().map(|hit| hit.distance).min_by(f32::total_cmp)
+}
+
+/// How far along the ray the nearest plant of the object's layers is, by the shapes a click on a
+/// plant uses.
+pub(crate) fn nearest_shown_plant(
+    world: &World,
+    object: Entity,
+    origin: Vec3,
+    direction: Vec3,
+) -> Option<f32> {
+    let mut hits = Vec::new();
+    stored_pick_ray(world, object, origin, direction, 1, &mut hits);
+    hits.first().map(|hit| hit.distance)
 }
 
 /// The plants a local ray hits, nearest first, at most `limit`.
@@ -223,7 +320,7 @@ fn pick_layer(
             if let Some(t) = shape.ray(origin, direction) {
                 *nearest = nearest.min(t);
                 out.push(PickHit {
-                    handle: handle_of(n, grid.first_plant(i) + k),
+                    handle: handle_of(n, layer.number_at(grid, i, k)),
                     distance: t,
                 });
             }
@@ -295,14 +392,20 @@ fn select_in<'a>(
         let grid = layer.pick_grid();
         grid.query_volume(volume, &mut |i| {
             let cell = &layer.cells[i as usize];
-            let first = grid.first_plant(i);
+            let first = layer.run_of(grid, i);
             // Every plant's middle is in this box.
             let (low, high) = grid.cell_box(i, cell);
             match volume.relation(low, high) {
                 VolumeRelation::Outside => {}
                 VolumeRelation::Inside => {
                     let count = (cell.count as usize).min(limit - taken);
-                    ranges.push((handle_of(n, first).0, count as u64));
+                    match first {
+                        Some(first) => ranges.push((handle_of(n, first).0, count as u64)),
+                        None => ranges.extend(
+                            (0..count as u32)
+                                .map(|k| (handle_of(n, layer.number_at(grid, i, k)).0, 1)),
+                        ),
+                    }
                     taken += count;
                     truncated |= count < cell.count as usize;
                 }
@@ -318,7 +421,7 @@ fn select_in<'a>(
                             truncated = true;
                             break;
                         }
-                        let handle = handle_of(n, first + k).0;
+                        let handle = handle_of(n, layer.number_at(grid, i, k)).0;
                         match ranges.last_mut() {
                             Some((start, len)) if *start + *len == handle => *len += 1,
                             _ => ranges.push((handle, 1)),
@@ -348,7 +451,7 @@ fn stored_resolve(world: &World, object: Entity, handle: InstanceHandle) -> Opti
 fn resolve_in(layers: &[Layer<'_>], handle: InstanceHandle) -> Option<InstanceInfo> {
     let (n, index) = split(handle);
     let (layer, outlines) = layers.get(n)?;
-    let (cell, place) = layer.pick_grid().cell_of(index)?;
+    let (cell, place) = layer.slot_of(layer.pick_grid(), index)?;
     let placed = placed_instance(layer.cells.get(cell as usize)?, &layer.instances, place)?;
     let shape = plant_shape(&placed, &layer.types, outlines)?;
     let kind = layer.types.get(placed.kind as usize)?;
@@ -363,6 +466,25 @@ fn resolve_in(layers: &[Layer<'_>], handle: InstanceHandle) -> Option<InstanceIn
         bounds: shape.bounds(),
         label: format!("{name} #{index}"),
     })
+}
+
+/// What the plants' numbers are counted over: each layer's file. A file that changed on disk
+/// numbers other plants; an edit or a rebuild that keeps the edits does not.
+fn stored_numbering(world: &World, object: Entity) -> u64 {
+    numbering_over(
+        pulsar_scene_model::attachments::enabled_components_of::<FoliageVolume>(world, object)
+            .into_iter()
+            .map(|(_, layer)| layer),
+    )
+}
+
+fn numbering_over<'a>(layers: impl Iterator<Item = &'a FoliageVolume>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut token = std::collections::hash_map::DefaultHasher::new();
+    for layer in layers {
+        layer.base_key().hash(&mut token);
+    }
+    token.finish()
 }
 
 /// How many plants the object's layers hold.
@@ -445,6 +567,22 @@ mod tests {
             &mut none,
         );
         assert!(none.is_empty(), "{none:?}");
+    }
+
+    #[test]
+    fn plant_numbering_changes_with_the_file_and_not_with_edits() {
+        let mut volume = FoliageVolume {
+            key: crate::StoredLayerKey(42),
+            ..layer(2, 4)
+        };
+        let token = |volume: &FoliageVolume| numbering_over(std::iter::once(volume));
+        let loaded = token(&volume);
+        volume.remove_plants(&HandleSet::from_ranges(vec![(1, 2)]));
+        assert_eq!(token(&volume), loaded);
+        // Another content of the file takes over.
+        assert!(!volume.keeps_edits(8));
+        volume.key = crate::StoredLayerKey(8);
+        assert_ne!(token(&volume), loaded);
     }
 
     #[test]
@@ -649,7 +787,7 @@ mod tests {
         for volume in &volumes {
             let expected: Vec<u64> = (0..layer.instances.len() as u32)
                 .filter(|&index| volume.contains(middle_of(&plant(&layer, index), &layer.types)))
-                .map(|index| handle_of(0, index).0)
+                .map(|index| handle_of(0, u64::from(index)).0)
                 .collect();
             let hits = select_in(std::iter::once(&layer), volume, usize::MAX);
             assert_eq!(hits.set.iter().map(|h| h.0).collect::<Vec<_>>(), expected);

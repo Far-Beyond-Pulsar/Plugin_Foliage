@@ -1,5 +1,5 @@
 //! A stored foliage layer is clickable in the viewport: a ray through its plants picks the layer's
-//! object, a ray beside it or over it picks nothing (the layer's `ContentGeometryRegistration`).
+//! object, a ray beside it or over it picks nothing (the layer's `PickRegistration`).
 
 // The plugin as a game links it: its root, with every registration.
 use foliage_plugin as _;
@@ -23,7 +23,18 @@ fn layer() -> StoredFoliage {
         height: 10.0,
     }];
     let placed = (0..4).flat_map(|cell| {
-        (0..8).map(move |k| PlacedInstance::upright(0, [f64::from(cell) * 128.0 + 10.0 + f64::from(k) * 12.0, 3.0, 20.0 + f64::from(k) * 9.0], 0.0, 1.0))
+        (0..8).map(move |k| {
+            PlacedInstance::upright(
+                0,
+                [
+                    f64::from(cell) * 128.0 + 10.0 + f64::from(k) * 12.0,
+                    3.0,
+                    20.0 + f64::from(k) * 9.0,
+                ],
+                0.0,
+                1.0,
+            )
+        })
     });
     StoredFoliage::build(128.0, types, placed)
 }
@@ -168,4 +179,93 @@ fn a_hidden_layer_is_not_picked() {
         world.insert(hidden, Visibility::default());
         assert_eq!(picked(&world), Some("forest".into()));
     }
+}
+
+/// A left click as the render thread does it (`HelioRenderer::handle_left_click` after the gizmo
+/// has refused the press): pick, select the object, then what the ray hits inside it.
+fn click(interaction: &SceneInteraction, world: &mut World, direction: Vec3) {
+    let picked = interaction
+        .pick_query(world, DVec3::ZERO, direction)
+        .resolve()
+        .map(|picked| picked.id);
+    SceneInteraction::select_picked(world, picked.as_deref());
+    if let Some(id) = picked {
+        interaction.select_picked_sub_object(world, DVec3::ZERO, direction, &id);
+    }
+}
+
+/// The hand-test checklist of `.agents/INSTANCE_PICKING_PLAN.md`, P0 to P2, without a viewport:
+/// the header line after each click and box.
+#[test]
+fn clicks_and_boxes_on_a_layer_leave_the_selection_and_the_header_line_the_checklist_names() {
+    use engine_backend::scene::pick::sub_object_line;
+    let mut world = World::new();
+    let owner = spawn_layer(&mut world, "forest", [-256.0, -5.0, -200.0]);
+    let mut interaction = SceneInteraction::default();
+    let line = |world: &World| sub_object_line(world, owner);
+    // Plant 19 stands at world (46, -2, -153), plant 18 at (34, -2, -162).
+    let (plant_19, plant_18) = (Vec3::new(46.0, 3.0, -153.0), Vec3::new(34.0, 3.0, -162.0));
+    let one = Some("1 of 32 plants selected".to_string());
+
+    // 1. A click on a plant selects the layer and that plant.
+    click(&interaction, &mut world, plant_19);
+    assert_eq!(world.selection(), vec![owner]);
+    assert_eq!(line(&world), one);
+    // 2. Another plant replaces it.
+    click(&interaction, &mut world, plant_18);
+    assert_eq!(line(&world), one);
+    let set = |world: &World| {
+        let selection = world.get::<engine_backend::scene::InstanceSelection>(owner)?;
+        Some(
+            selection
+                .set
+                .iter()
+                .map(|handle| handle.0)
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(set(&world), Some(vec![18]));
+    // 3. The sky: nothing is selected and the line is gone.
+    click(&interaction, &mut world, Vec3::new(0.0, 60.0, -150.0));
+    assert!(world.selection().is_empty());
+    assert_eq!(line(&world), None);
+    // 4. Between plants: the layer, no plant.
+    click(&interaction, &mut world, Vec3::new(52.0, 3.0, -148.5));
+    assert_eq!(world.selection(), vec![owner]);
+    assert_eq!(line(&world), None);
+    // A placement rests on a plant, never on the invisible box of a cell.
+    assert!(
+        interaction
+            .placement_point(&world, DVec3::ZERO, plant_19, None)
+            .is_some()
+    );
+    assert_eq!(
+        interaction.placement_point(&world, DVec3::ZERO, Vec3::new(52.0, 3.0, -148.5), None),
+        None
+    );
+
+    // 8. A Shift-drag after a click takes the plants inside it: 17 to 20.
+    interaction.set_view(
+        DVec3::ZERO,
+        -Vec3::Z,
+        glam::camera::rh::proj::directx::perspective(std::f32::consts::FRAC_PI_2, 1.0, 0.1, 1.0e4),
+        glam::Vec2::splat(900.0),
+        1.0e4,
+    );
+    click(&interaction, &mut world, plant_19);
+    interaction.box_select(
+        &mut world,
+        glam::Vec2::new(0.55, 0.45),
+        glam::Vec2::new(0.73, 0.53),
+    );
+    assert_eq!(set(&world), Some(vec![17, 18, 19, 20]));
+    assert_eq!(line(&world).as_deref(), Some("4 of 32 plants selected"));
+    // A box over no plant selects objects as usual (here none).
+    interaction.box_select(
+        &mut world,
+        glam::Vec2::new(0.1, 0.0),
+        glam::Vec2::new(0.2, 0.1),
+    );
+    assert!(world.selection().is_empty());
+    assert_eq!(line(&world), None);
 }

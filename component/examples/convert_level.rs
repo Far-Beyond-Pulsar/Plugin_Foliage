@@ -10,7 +10,7 @@
 //! Plant sizes come from the glTF beside each mesh (`<mesh>.gltf`, else `<folder>.gltf`), when there
 //! is one.
 
-use foliage_component::stored_level::{PlantRules, RawLevel, add_layer, extract, gltf_size};
+use foliage_component::stored_level::{PlantRules, RawLevel, add_layer, extract, mesh_size};
 use std::path::{Path, PathBuf};
 
 fn main() {
@@ -41,25 +41,7 @@ fn main() {
     let mut level: RawLevel =
         serde_json::from_reader(std::io::BufReader::with_capacity(1 << 20, file))
             .expect("the level is JSON");
-    let size = |mesh: &str| {
-        let mesh = root.join(mesh);
-        gltf_size_of(&mesh.with_extension("gltf"))
-            .or_else(|| {
-                gltf_size_of(
-                    &mesh
-                        .parent()?
-                        .join(mesh.parent()?.file_name()?)
-                        .with_extension("gltf"),
-                )
-            })
-            .unwrap_or_else(|| {
-                eprintln!(
-                    "no glTF size for {}: placeholder 8 m radius, 16 m height",
-                    mesh.display()
-                );
-                (8.0, 16.0)
-            })
-    };
+    let size = |mesh: &str| mesh_size(root, mesh);
     let out = extract(&mut level, &rules, None, &size);
     // The files as the output project names them: relative to the folder above the output level's folder.
     let out_root = Path::new(out_level)
@@ -99,9 +81,4 @@ fn main() {
         out.moved,
         out.layers.len()
     );
-}
-
-/// (radius, height) of the glTF's meshes ([`gltf_size`]).
-fn gltf_size_of(path: &Path) -> Option<(f32, f32)> {
-    gltf_size(&serde_json::from_slice(&std::fs::read(path).ok()?).ok()?)
 }
