@@ -1043,6 +1043,11 @@ impl FoliagePlacePass {
         self.follow_present_ground();
     }
 
+    /// The grounds it may grow on ([`Self::set_grounds`]).
+    pub fn offered_grounds(&self) -> &crate::OfferedGrounds {
+        &self.offered
+    }
+
     /// Grow on `ground` (the active one) from now on: every resident tile is
     /// placed again.
     fn grow_on(&mut self, ground: Arc<GroundLink>) {
