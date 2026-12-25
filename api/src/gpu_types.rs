@@ -1300,10 +1300,10 @@ mod tests {
     #[test]
     fn foliage_kind_and_flags_share_the_word_without_collision() {
         let packed = pack_kind_and_flags(
-            FoliageKind::Mesh,
+            FoliageKind::Block,
             FOLIAGE_FLAG_TWO_SIDED | FOLIAGE_FLAG_CASTS_SHADOW,
         );
-        assert_eq!(packed & FOLIAGE_KIND_MASK, FoliageKind::Mesh.as_u32());
+        assert_eq!(packed & FOLIAGE_KIND_MASK, FoliageKind::Block.as_u32());
         assert_eq!(
             packed & !FOLIAGE_KIND_MASK,
             FOLIAGE_FLAG_TWO_SIDED | FOLIAGE_FLAG_CASTS_SHADOW
@@ -1314,21 +1314,19 @@ mod tests {
         assert_eq!(FOLIAGE_FLAG_MASK & FOLIAGE_KIND_MASK, 0);
 
         // A flag argument that trespasses on the kind byte is dropped, not merged.
-        let defended = pack_kind_and_flags(FoliageKind::Card, 0xff | FOLIAGE_FLAG_TWO_SIDED);
+        let defended = pack_kind_and_flags(FoliageKind::Block, 0xff | FOLIAGE_FLAG_TWO_SIDED);
         assert_eq!(
             FoliageKind::from_u32(defended & FOLIAGE_KIND_MASK),
-            Some(FoliageKind::Card)
+            Some(FoliageKind::Block)
         );
 
-        for kind in [
-            FoliageKind::Blade,
-            FoliageKind::Card,
-            FoliageKind::Mesh,
-            FoliageKind::Block,
-        ] {
+        for kind in [FoliageKind::Blade, FoliageKind::Block] {
             assert_eq!(FoliageKind::from_u32(kind.as_u32()), Some(kind));
         }
-        assert_eq!(FoliageKind::from_u32(4), None);
+        // 1 and 2 were the card and mesh kinds; no row holds them.
+        for unused in [1, 2, 4] {
+            assert_eq!(FoliageKind::from_u32(unused), None);
+        }
         assert_eq!(FoliageKind::from_u32(u32::MAX), None);
     }
 
@@ -1341,13 +1339,13 @@ mod tests {
         ty.set_width_range([0.01, 0.03]);
         ty.set_slope_range([-1.0, 1.0]);
         ty.set_lod_distances([8.0, 20.0, 45.0, 120.0]);
-        ty.set_kind_and_flags(FoliageKind::Card, FOLIAGE_FLAG_CASTS_SHADOW);
+        ty.set_kind_and_flags(FoliageKind::Block, FOLIAGE_FLAG_CASTS_SHADOW);
 
         assert_eq!(ty.height_range(), [0.15, 0.45]);
         assert_eq!(ty.width_range(), [0.01, 0.03]);
         assert_eq!(ty.slope_range(), [-1.0, 1.0]);
         assert_eq!(ty.lod_distances(), [8.0, 20.0, 45.0, 120.0]);
-        assert_eq!(ty.kind(), Some(FoliageKind::Card));
+        assert_eq!(ty.kind(), Some(FoliageKind::Block));
         assert!(ty.has_flag(FOLIAGE_FLAG_CASTS_SHADOW));
         assert!(!ty.has_flag(FOLIAGE_FLAG_TWO_SIDED));
         assert_eq!(ty.flags(), FOLIAGE_FLAG_CASTS_SHADOW);
