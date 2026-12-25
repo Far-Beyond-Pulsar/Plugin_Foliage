@@ -419,7 +419,7 @@ struct NearGround {
 
 /// The ground stage's bind group and the traced scene it was built over.
 struct GroundGroup {
-    tlas: wgpu::Tlas,
+    tlas: std::sync::Arc<wgpu::Tlas>,
     rows: wgpu::Buffer,
     group: wgpu::BindGroup,
 }
@@ -527,7 +527,7 @@ struct NearKey {
     /// The wind clock: the rows are rewritten each frame while the plants lean.
     sway: [u32; 4],
     /// With the ground stage: the scene and the traced structure it reads.
-    ground: Option<(u64, wgpu::Tlas, wgpu::Buffer)>,
+    ground: Option<(u64, std::sync::Arc<wgpu::Tlas>, wgpu::Buffer)>,
 }
 
 /// What the near stage reads.
