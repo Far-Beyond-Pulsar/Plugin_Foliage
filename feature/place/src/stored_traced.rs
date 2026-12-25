@@ -59,12 +59,26 @@ pub fn traced_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     let entry = |binding: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None },
+        ty: wgpu::BindingType::Buffer {
+            ty,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
         count: None,
     };
     let mut entries = vec![entry(0, wgpu::BufferBindingType::Uniform)];
-    entries.extend((1..=11).map(|binding| entry(binding, wgpu::BufferBindingType::Storage { read_only: true })));
-    entries.extend((12..=16).map(|binding| entry(binding, wgpu::BufferBindingType::Storage { read_only: false })));
+    entries.extend((1..=11).map(|binding| {
+        entry(
+            binding,
+            wgpu::BufferBindingType::Storage { read_only: true },
+        )
+    }));
+    entries.extend((12..=16).map(|binding| {
+        entry(
+            binding,
+            wgpu::BufferBindingType::Storage { read_only: false },
+        )
+    }));
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("Stored Foliage Traced Casters BGL"),
         entries: &entries,
@@ -104,7 +118,11 @@ pub fn traced_pipelines(device: &wgpu::Device, bgl: &wgpu::BindGroupLayout) -> S
             },
         )
     };
-    StoredTracedStages { begin: pipeline("cs_begin"), cells: pipeline("cs_cells"), plants: pipeline("cs_plants") }
+    StoredTracedStages {
+        begin: pipeline("cs_begin"),
+        cells: pipeline("cs_cells"),
+        plants: pipeline("cs_plants"),
+    }
 }
 
 /// What the gather works in. Made on the first gather.
@@ -121,7 +139,12 @@ struct Resources {
 impl Resources {
     fn new(device: &wgpu::Device) -> Self {
         let buffer = |label: &str, size: u64, usage: wgpu::BufferUsages| {
-            device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage,
+                mapped_at_creation: false,
+            })
         };
         let bgl = traced_layout(device);
         Self {
@@ -131,8 +154,16 @@ impl Resources {
                 std::mem::size_of::<StoredTracedParams>() as u64,
                 wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             ),
-            cell_list: buffer("Stored Foliage Traced Cell List", u64::from(CELL_CAPACITY) * 8, wgpu::BufferUsages::STORAGE),
-            cell_args: buffer("Stored Foliage Traced Cell Args", 16, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC),
+            cell_list: buffer(
+                "Stored Foliage Traced Cell List",
+                u64::from(CELL_CAPACITY) * 8,
+                wgpu::BufferUsages::STORAGE,
+            ),
+            cell_args: buffer(
+                "Stored Foliage Traced Cell Args",
+                16,
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            ),
             cell_dispatch: buffer(
                 "Stored Foliage Traced Cell Dispatch",
                 16,
@@ -161,7 +192,14 @@ pub struct StoredTracedSource {
 impl StoredTracedSource {
     /// A source that lists at most `limit` plants a build.
     pub fn new(limit: u32) -> Arc<Self> {
-        Arc::new(Self { inner: Mutex::new(Inner { pools: None, resources: None, limit, revision: 0 }) })
+        Arc::new(Self {
+            inner: Mutex::new(Inner {
+                pools: None,
+                resources: None,
+                limit,
+                revision: 0,
+            }),
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -197,7 +235,8 @@ impl TracedCasterSource for StoredTracedSource {
         let inner = self.lock();
         // No more than the pools hold, nor than the limit.
         inner.pools.as_ref().map_or(0, |pools| {
-            let plants = (pools.instances.size() / std::mem::size_of::<StoredInstance>() as u64) as u32;
+            let plants =
+                (pools.instances.size() / std::mem::size_of::<StoredInstance>() as u64) as u32;
             plants.min(inner.limit)
         })
     }
@@ -213,7 +252,9 @@ impl TracedCasterSource for StoredTracedSource {
             return;
         }
         let device = grid.device;
-        let resources = inner.resources.get_or_insert_with(|| Resources::new(device));
+        let resources = inner
+            .resources
+            .get_or_insert_with(|| Resources::new(device));
         let params = StoredTracedParams {
             layer_count: layers,
             cell_capacity: CELL_CAPACITY,
@@ -242,11 +283,18 @@ impl TracedCasterSource for StoredTracedSource {
             resources.cell_list.clone(),
             resources.cell_args.clone(),
         ];
-        if resources.group.as_ref().is_none_or(|(buffers, _)| *buffers != held) {
+        if resources
+            .group
+            .as_ref()
+            .is_none_or(|(buffers, _)| *buffers != held)
+        {
             let entries: Vec<_> = held
                 .iter()
                 .enumerate()
-                .map(|(binding, buffer)| wgpu::BindGroupEntry { binding: binding as u32, resource: buffer.as_entire_binding() })
+                .map(|(binding, buffer)| wgpu::BindGroupEntry {
+                    binding: binding as u32,
+                    resource: buffer.as_entire_binding(),
+                })
                 .collect();
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Stored Foliage Traced Casters BG"),

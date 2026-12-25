@@ -60,8 +60,8 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
 
 #[cfg(test)]
 mod tests {
-    use foliage_component::{FoliageSourceRow, PlantType};
     use super::*;
+    use foliage_component::{FoliageSourceRow, PlantType};
 
     #[cfg(feature = "gpu")]
     #[test]
@@ -137,10 +137,24 @@ mod tests {
         let row = FoliageSourceRow::of(&volume);
         let foliage_type = plant.type_row().expect("blades are procedural");
         let type_bytes = bytemuck::bytes_of(&foliage_type);
-        assert_eq!(&bytemuck::bytes_of(&row.records[0])[..type_bytes.len()], type_bytes);
-        assert_eq!(row.records[0][0], 12.0_f32.to_bits(), "density first: the join's gate");
-        assert_eq!(row.records[0][32], 25.0_f32.to_bits(), "the layer after the type");
-        assert!(row.records[1].iter().all(|word| *word == 0), "a stored kind is no record");
+        assert_eq!(
+            &bytemuck::bytes_of(&row.records[0])[..type_bytes.len()],
+            type_bytes
+        );
+        assert_eq!(
+            row.records[0][0],
+            12.0_f32.to_bits(),
+            "density first: the join's gate"
+        );
+        assert_eq!(
+            row.records[0][32],
+            25.0_f32.to_bits(),
+            "the layer after the type"
+        );
+        assert!(
+            row.records[1].iter().all(|word| *word == 0),
+            "a stored kind is no record"
+        );
         volume.enabled = false;
         let row = FoliageSourceRow::of(&volume);
         assert!(bytemuck::bytes_of(&row).iter().all(|byte| *byte == 0));

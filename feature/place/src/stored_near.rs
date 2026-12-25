@@ -18,25 +18,28 @@
 //! over the cull's near list ([`STORED_NEAR_LIST`], one lane a near plant) and one lane over the table.
 //! Nothing is drawn, and the drawer is not in the graph, while no layer has a type with sections.
 
-use helio_core::graph::ports::{Buffer, Io, Opt, Port, PortDecl, Ports, Value};
-use helio_core::PortReads;
-use helio_core::render_environment::{RenderEnvironment, ENVIRONMENT};
 use crate::stored_pass::PoolPorts;
-use helio_foliage_api::{STORED_CELLS, STORED_INSTANCES, STORED_LAYER_ROWS, STORED_TYPES, STORED_TYPE_GEOMETRY};
+use helio_core::graph::ports::{Buffer, Io, Opt, Port, PortDecl, Ports, Value};
+use helio_core::render_environment::{RenderEnvironment, ENVIRONMENT};
+use helio_core::PortReads;
+use helio_foliage_api::{
+    STORED_CELLS, STORED_INSTANCES, STORED_LAYER_ROWS, STORED_TYPES, STORED_TYPE_GEOMETRY,
+};
 use std::sync::{Arc, Mutex};
 
-use bytemuck::{Pod, Zeroable};
 use crate::stored_hold::ListHold;
 use crate::stored_pass::StoredListRevision;
+use bytemuck::{Pod, Zeroable};
 use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
 use helio_foliage_api::{
-    STORED_CELLS_BUFFER, STORED_COUNTERS, STORED_INSTANCES_BUFFER, STORED_LAYER_FLAGS, STORED_LAYER_FLAG_HANDLES,
-    STORED_NEAR_LIST, STORED_TYPES_BUFFER, STORED_TYPES_HANDLES, STORED_TYPE_ATLAS, STORED_TYPE_GEOMETRY_BUFFER, STORED_VISIBLE,
+    STORED_CELLS_BUFFER, STORED_COUNTERS, STORED_INSTANCES_BUFFER, STORED_LAYER_FLAGS,
+    STORED_LAYER_FLAG_HANDLES, STORED_NEAR_LIST, STORED_TYPES_BUFFER, STORED_TYPES_HANDLES,
+    STORED_TYPE_ATLAS, STORED_TYPE_GEOMETRY_BUFFER, STORED_VISIBLE,
 };
 use helio_mesh_api::{
-    ClassicInstanceSource, ClassicSourceBuffers, DrawSegment, GpuInstanceData, OwnedGeometryLink, OwnedSection,
-    ShadingBucket, IMPOSTOR_MAX_SLOTS, IMPOSTOR_READY, OWNED_GEOMETRY, OWNED_GEOMETRY_SECTIONS,
-    RASTER_FLAG_HASHED_ALPHA,
+    ClassicInstanceSource, ClassicSourceBuffers, DrawSegment, GpuInstanceData, OwnedGeometryLink,
+    OwnedSection, ShadingBucket, IMPOSTOR_MAX_SLOTS, IMPOSTOR_READY, OWNED_GEOMETRY,
+    OWNED_GEOMETRY_SECTIONS, RASTER_FLAG_HASHED_ALPHA,
 };
 
 /// The snippets `stored_near.wgsl` is compiled with.
@@ -187,8 +190,12 @@ pub struct StoredNearStages {
 
 /// The stages' pipelines over `bgl`.
 pub fn near_pipelines(device: &wgpu::Device, bgl: &wgpu::BindGroupLayout) -> StoredNearStages {
-    let module =
-        helio_core::shader::module_with(device, "Stored Foliage Near Shader", STORED_NEAR_SOURCE, &STORED_NEAR_SNIPPETS);
+    let module = helio_core::shader::module_with(
+        device,
+        "Stored Foliage Near Shader",
+        STORED_NEAR_SOURCE,
+        &STORED_NEAR_SNIPPETS,
+    );
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Stored Foliage Near Layout"),
         bind_group_layouts: &[Some(bgl)],
@@ -229,9 +236,16 @@ pub struct StoredNearBuffers {
 impl StoredNearBuffers {
     pub fn new(device: &wgpu::Device, row_capacity: u32) -> Self {
         let buffer = |label: &str, size: u64, usage: wgpu::BufferUsages| {
-            device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage,
+                mapped_at_creation: false,
+            })
         };
-        let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
+        let storage = wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_DST
+            | wgpu::BufferUsages::COPY_SRC;
         let rows = u64::from(row_capacity.max(1));
         Self {
             uniforms: buffer(
@@ -239,14 +253,26 @@ impl StoredNearBuffers {
                 std::mem::size_of::<StoredNearUniforms>() as u64,
                 wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             ),
-            work: buffer("Stored Foliage Near Work", u64::from(NEAR_WORK_WORDS) * 4, storage),
+            work: buffer(
+                "Stored Foliage Near Work",
+                u64::from(NEAR_WORK_WORDS) * 4,
+                storage,
+            ),
             dispatch: buffer(
                 "Stored Foliage Near Dispatch",
                 16,
                 wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
             ),
-            table: buffer("Stored Foliage Near Table", u64::from(MAX_DRAWS) * TABLE_WORDS_PER_DRAW * 4, storage),
-            draws: buffer("Stored Foliage Near Draws", u64::from(MAX_DRAWS) * DRAW_BYTES, storage | wgpu::BufferUsages::INDIRECT),
+            table: buffer(
+                "Stored Foliage Near Table",
+                u64::from(MAX_DRAWS) * TABLE_WORDS_PER_DRAW * 4,
+                storage,
+            ),
+            draws: buffer(
+                "Stored Foliage Near Draws",
+                u64::from(MAX_DRAWS) * DRAW_BYTES,
+                storage | wgpu::BufferUsages::INDIRECT,
+            ),
             instances: buffer(
                 "Stored Foliage Near Instances",
                 rows * std::mem::size_of::<GpuInstanceData>() as u64,
@@ -259,7 +285,13 @@ impl StoredNearBuffers {
 
     /// The uniforms of a frame over a list of `visible_capacity` entries and `draw_count` section
     /// rows, the world origin `origin`.
-    pub fn uniforms_in(&self, visible_capacity: u32, draw_count: u32, origin: [f32; 4], planes: [[f32; 4]; 5]) -> StoredNearUniforms {
+    pub fn uniforms_in(
+        &self,
+        visible_capacity: u32,
+        draw_count: u32,
+        origin: [f32; 4],
+        planes: [[f32; 4]; 5],
+    ) -> StoredNearUniforms {
         StoredNearUniforms {
             visible_capacity,
             row_capacity: self.row_capacity,
@@ -302,7 +334,10 @@ impl StoredNearBuffers {
         inputs: &StoredNearInputs<'_>,
     ) -> wgpu::BindGroup {
         fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
-            wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }
+            wgpu::BindGroupEntry {
+                binding,
+                resource: buffer.as_entire_binding(),
+            }
         }
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Stored Foliage Near BG"),
@@ -343,7 +378,10 @@ fn stage(
     pipeline: &wgpu::ComputePipeline,
     groups: Option<u32>,
 ) {
-    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(label), timestamp_writes: None });
+    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        label: Some(label),
+        timestamp_writes: None,
+    });
     pass.set_bind_group(0, group, &[]);
     pass.set_pipeline(pipeline);
     match groups {
@@ -362,11 +400,39 @@ pub fn record_near(
 ) {
     encoder.clear_buffer(&buffers.work, 0, None);
     encoder.clear_buffer(&buffers.table, 0, None);
-    stage(encoder, buffers, group, "Stored Foliage Near Args", &stages.args, Some(1));
+    stage(
+        encoder,
+        buffers,
+        group,
+        "Stored Foliage Near Args",
+        &stages.args,
+        Some(1),
+    );
     encoder.copy_buffer_to_buffer(&buffers.work, 0, &buffers.dispatch, 0, 16);
-    stage(encoder, buffers, group, "Stored Foliage Near Count", &stages.count, None);
-    stage(encoder, buffers, group, "Stored Foliage Near Layout", &stages.layout, Some(1));
-    stage(encoder, buffers, group, "Stored Foliage Near List", &stages.list, None);
+    stage(
+        encoder,
+        buffers,
+        group,
+        "Stored Foliage Near Count",
+        &stages.count,
+        None,
+    );
+    stage(
+        encoder,
+        buffers,
+        group,
+        "Stored Foliage Near Layout",
+        &stages.layout,
+        Some(1),
+    );
+    stage(
+        encoder,
+        buffers,
+        group,
+        "Stored Foliage Near List",
+        &stages.list,
+        None,
+    );
 }
 
 /// The buffers and segments a frame offers.
@@ -394,16 +460,24 @@ impl StoredNearSource {
 
 impl ClassicInstanceSource for StoredNearSource {
     fn live(&self) -> bool {
-        self.0.lock().unwrap_or_else(|p| p.into_inner()).as_ref().is_some_and(|offer| !offer.segments.is_empty())
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .is_some_and(|offer| !offer.segments.is_empty())
     }
 
     fn buffers(&self) -> Option<ClassicSourceBuffers> {
-        self.0.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|offer| ClassicSourceBuffers {
-            instances: offer.buffers.instances.clone(),
-            visible: offer.buffers.visible.clone(),
-            indirect: offer.buffers.draws.clone(),
-            segments: Arc::clone(&offer.segments),
-        })
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|offer| ClassicSourceBuffers {
+                instances: offer.buffers.instances.clone(),
+                visible: offer.buffers.visible.clone(),
+                indirect: offer.buffers.draws.clone(),
+                segments: Arc::clone(&offer.segments),
+            })
     }
 }
 
@@ -445,7 +519,9 @@ impl NearGround {
             wgpu::BindGroupLayoutEntry {
                 binding: 3,
                 visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::AccelerationStructure { vertex_return: false },
+                ty: wgpu::BindingType::AccelerationStructure {
+                    vertex_return: false,
+                },
                 count: None,
             },
             storage_entry(4, true),
@@ -479,7 +555,12 @@ impl NearGround {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Some(Self { layout, pipeline, uniforms, group: None })
+        Some(Self {
+            layout,
+            pipeline,
+            uniforms,
+            group: None,
+        })
     }
 }
 
@@ -572,7 +653,13 @@ impl Ports for NearPorts {
 impl StoredNearPass {
     /// The pass for `near_max_plants` plants, reading the sections `link` holds; `hashed` tests leaf
     /// cut-outs against a hashed threshold; `conform`: near plants follow the traced scene's ground.
-    pub fn new(device: &wgpu::Device, link: OwnedGeometryLink, near_max_plants: u32, hashed: bool, conform: bool) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        link: OwnedGeometryLink,
+        near_max_plants: u32,
+        hashed: bool,
+        conform: bool,
+    ) -> Self {
         let bgl = near_layout(device);
         let (decls, io) = NearPorts::declared(Vec::new());
         Self {
@@ -591,7 +678,11 @@ impl StoredNearPass {
             built: None,
             draw_count: 0,
             active: false,
-            ground: if conform { NearGround::new(device) } else { None },
+            ground: if conform {
+                NearGround::new(device)
+            } else {
+                None
+            },
             list: None,
             frame: ([0; 4], 0, 0),
             written: None,
@@ -651,7 +742,11 @@ impl RenderPass for StoredNearPass {
         self.source.set(None);
         self.follow_layers(ctx.device, self.io.pools.lists_layers(ctx));
         let sections = self.link.sections();
-        if self.built.as_ref().is_none_or(|(held, _)| !Arc::ptr_eq(held, &sections)) {
+        if self
+            .built
+            .as_ref()
+            .is_none_or(|(held, _)| !Arc::ptr_eq(held, &sections))
+        {
             let segments: Arc<[DrawSegment]> = segments_of(&sections, self.hashed).into();
             self.built = Some((Arc::clone(&sections), segments));
         }
@@ -753,10 +848,9 @@ impl RenderPass for StoredNearPass {
             self.sway.buffer(),
         ];
         // The pools can be replaced when they grow: rebuilt only then.
-        let stale = self
-            .bind_group
-            .as_ref()
-            .is_none_or(|(buffers, _)| buffers.len() != held.len() || buffers.iter().zip(&held).any(|(a, b)| a != b));
+        let stale = self.bind_group.as_ref().is_none_or(|(buffers, _)| {
+            buffers.len() != held.len() || buffers.iter().zip(&held).any(|(a, b)| a != b)
+        });
         if stale {
             self.written = None;
             let group = self.buffers.bind_group(
@@ -784,7 +878,9 @@ impl RenderPass for StoredNearPass {
         }
         // The traced scene the ground stage queries, where the frame has one.
         let traced = self.ground.as_ref().and_then(|_| {
-            let tlas = ctx.try_value(self.io.environment).and_then(|environment| environment.tlas.clone())?;
+            let tlas = ctx
+                .try_value(self.io.environment)
+                .and_then(|environment| environment.tlas.clone())?;
             let rows = ctx.try_buffer(self.io.ray_rows)?;
             Some((tlas, rows))
         });
@@ -808,24 +904,44 @@ impl RenderPass for StoredNearPass {
         // The ground under the rows just written, where the frame has a traced scene.
         if let Some(ground) = self.ground.as_mut() {
             if let Some((tlas, rows)) = traced.filter(|_| !kept) {
-                let stale = ground.group.as_ref().is_none_or(|held| held.tlas != tlas || held.rows != rows);
+                let stale = ground
+                    .group
+                    .as_ref()
+                    .is_none_or(|held| held.tlas != tlas || held.rows != rows);
                 if stale {
                     let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("Stored Foliage Near Ground BG"),
                         layout: &ground.layout,
                         entries: &[
-                            wgpu::BindGroupEntry { binding: 0, resource: ground.uniforms.as_entire_binding() },
-                            wgpu::BindGroupEntry { binding: 1, resource: self.buffers.table.as_entire_binding() },
-                            wgpu::BindGroupEntry { binding: 2, resource: self.buffers.instances.as_entire_binding() },
-                            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::AccelerationStructure(&tlas) },
-                            wgpu::BindGroupEntry { binding: 4, resource: rows.as_entire_binding() },
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: ground.uniforms.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: self.buffers.table.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: self.buffers.instances.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: wgpu::BindingResource::AccelerationStructure(&tlas),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 4,
+                                resource: rows.as_entire_binding(),
+                            },
                         ],
                     });
                     ground.group = Some(GroundGroup { tlas, rows, group });
                 }
                 if let Some(GroundGroup { group, .. }) = ground.group.as_ref() {
-                    let mut pass = encoder
-                        .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("Stored Foliage Near Ground"), timestamp_writes: None });
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("Stored Foliage Near Ground"),
+                        timestamp_writes: None,
+                    });
                     pass.set_bind_group(0, group, &[]);
                     pass.set_pipeline(&ground.pipeline);
                     pass.dispatch_workgroups(self.draw_count.min(MAX_DRAWS), 1, 1);
@@ -851,13 +967,19 @@ mod tests {
     use super::*;
 
     fn section(row: u32, class: u32, bucket: ShadingBucket) -> OwnedSection {
-        OwnedSection { row, material_class: class, graph_hash: u64::from(row), bucket }
+        OwnedSection {
+            row,
+            material_class: class,
+            graph_hash: u64::from(row),
+            bucket,
+        }
     }
 
     #[test]
     fn the_rows_are_held_only_with_a_stored_layer() {
         let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-        let mut pass = StoredNearPass::new(&device, OwnedGeometryLink::default(), 1024, false, false);
+        let mut pass =
+            StoredNearPass::new(&device, OwnedGeometryLink::default(), 1024, false, false);
         assert_eq!(pass.buffers.row_capacity, 1);
         pass.follow_layers(&device, true);
         assert_eq!(pass.buffers.row_capacity, rows_for(1024));
@@ -875,17 +997,29 @@ mod tests {
             section(2, 4, ShadingBucket::Opaque),
         ];
         let segments = segments_of(&sections, false);
-        assert_eq!(segments.iter().map(|s| (s.first, s.capacity)).collect::<Vec<_>>(), vec![(0, 1), (2, 1)]);
+        assert_eq!(
+            segments
+                .iter()
+                .map(|s| (s.first, s.capacity))
+                .collect::<Vec<_>>(),
+            vec![(0, 1), (2, 1)]
+        );
         assert_eq!(segments[1].material_class, 4);
     }
 
     #[test]
     fn hashed_alpha_marks_only_alpha_tested_materials() {
         let alpha_tested = 3 | ((1 << 2) << 16);
-        let sections = [section(0, alpha_tested, ShadingBucket::Opaque), section(1, 3, ShadingBucket::Opaque)];
+        let sections = [
+            section(0, alpha_tested, ShadingBucket::Opaque),
+            section(1, 3, ShadingBucket::Opaque),
+        ];
         let hashed = segments_of(&sections, true);
         assert_ne!(hashed[0].material_class >> 16 & RASTER_FLAG_HASHED_ALPHA, 0);
-        assert_eq!(hashed[1].material_class, 3, "an opaque material keeps its class");
+        assert_eq!(
+            hashed[1].material_class, 3,
+            "an opaque material keeps its class"
+        );
         let fixed = segments_of(&sections, false);
         assert_eq!(fixed[0].material_class, alpha_tested);
     }

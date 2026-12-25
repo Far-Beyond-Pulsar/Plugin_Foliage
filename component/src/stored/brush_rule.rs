@@ -109,6 +109,9 @@ mod tests {
         let rule: PlantBrushRule =
             serde_json::from_value(serde_json::json!({ "mesh": "a.mesh", "per_100_m2": 9.0 }))
                 .unwrap();
-        assert_eq!((rule.per_100_m2, rule.scale_min, rule.random_yaw), (9.0, 0.8, true));
+        assert_eq!(
+            (rule.per_100_m2, rule.scale_min, rule.random_yaw),
+            (9.0, 0.8, true)
+        );
     }
 }

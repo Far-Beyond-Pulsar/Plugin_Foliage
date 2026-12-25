@@ -448,11 +448,17 @@ pub struct OfferedGrounds(std::sync::Arc<Mutex<Vec<std::sync::Arc<GroundLink>>>>
 impl OfferedGrounds {
     /// Offers `ground`, after those already offered.
     pub fn offer(&self, ground: std::sync::Arc<GroundLink>) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).push(ground);
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(ground);
     }
 
     /// The first offered ground `wanted` accepts.
-    pub fn first(&self, wanted: impl Fn(&GroundLink) -> bool) -> Option<std::sync::Arc<GroundLink>> {
+    pub fn first(
+        &self,
+        wanted: impl Fn(&GroundLink) -> bool,
+    ) -> Option<std::sync::Arc<GroundLink>> {
         let grounds = self.0.lock().unwrap_or_else(|e| e.into_inner());
         grounds.iter().find(|ground| wanted(ground)).cloned()
     }

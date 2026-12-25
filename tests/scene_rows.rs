@@ -274,10 +274,7 @@ fn foliage_types_layers_and_wind_are_packed() {
         .get_mut::<Visibility>(lawn_owner)
         .unwrap()
         .visible = true;
-    let mut plants = scene
-        .world
-        .get_mut::<FoliageVolume>(lawn)
-        .unwrap();
+    let mut plants = scene.world.get_mut::<FoliageVolume>(lawn).unwrap();
     plants.plants.push(PlantType {
         kind: foliage_plugin::foliage_component::BLOCKS_PLANT_KIND.to_string(),
         general: foliage_plugin::foliage_component::GeneralFoliageProps {
@@ -358,11 +355,7 @@ fn foliage_sways_in_the_global_wind_unless_it_opts_out() {
         "a calm global wind is still the wind"
     );
 
-    scene
-        .world
-        .get_mut::<FoliageVolume>(lawn)
-        .unwrap()
-        .plants[0]
+    scene.world.get_mut::<FoliageVolume>(lawn).unwrap().plants[0]
         .wind
         .use_global_wind = false;
     let out = join.run(&mut scene);
@@ -371,11 +364,7 @@ fn foliage_sways_in_the_global_wind_unless_it_opts_out() {
         5.0,
         "an opted-out component's own wind"
     );
-    scene
-        .world
-        .get_mut::<FoliageVolume>(lawn)
-        .unwrap()
-        .plants[0]
+    scene.world.get_mut::<FoliageVolume>(lawn).unwrap().plants[0]
         .wind
         .use_global_wind = true;
 
