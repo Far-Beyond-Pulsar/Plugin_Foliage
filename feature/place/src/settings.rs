@@ -9,12 +9,12 @@
 //! the few choices under it, which settings here and in the meshes' groups follow
 //! (`helio_settings::Follows`, `helio_mesh_api::quality`). Everything else is advanced.
 //!
-//! Sizes on screen are in display pixels; [`crate::StoredLiveValues::at_scale`] converts them.
+//! Sizes on screen are in display pixels; the passes convert them each frame ([`crate::StoredLiveValues`]).
 
 use helio_mesh_api::quality;
 use helio_settings::{
-    advanced, choice, display_pixels, following, integer, live, metres, number, only_when, pick, replaces, toggle,
-    Choice, Fixed, Follows, Group, Resolved, WasUnit, CUSTOM,
+    advanced, choice, display_pixels, following, integer, live, metres, number, only_when, pick,
+    replaces, toggle, Choice, Fixed, Follows, Group, Resolved, WasUnit, CUSTOM,
 };
 
 use crate::FoliageQuality;
@@ -229,7 +229,11 @@ const HANDOVERS: &[Choice] = &[
 
 /// What each overall quality chooses, by its options: low, medium, high, ultra.
 const fn overall(values: &'static [(&'static str, Fixed)]) -> Follows {
-    Follows { group: quality::GROUP, key: OVERALL, values }
+    Follows {
+        group: quality::GROUP,
+        key: OVERALL,
+        values,
+    }
 }
 
 const SAME_LEVEL: &[(&str, Fixed)] = &[
@@ -253,7 +257,11 @@ const OVERALL_HANDOVERS: &[(&str, Fixed)] = &[
 
 /// What each far detail means for a size.
 const fn far_detail(values: &'static [(&'static str, Fixed)]) -> Follows {
-    Follows { group: quality::GROUP, key: quality::FAR_DETAIL, values }
+    Follows {
+        group: quality::GROUP,
+        key: quality::FAR_DETAIL,
+        values,
+    }
 }
 
 const POINT_SIZES: &[(&str, Fixed)] = &[
@@ -270,7 +278,10 @@ const THIN_SIZES: &[(&str, Fixed)] = &[
 ];
 
 /// What a depth band holds the same amount of ([`FoliageSettings::impostor_band_balance`]).
-const BAND_BALANCE: &[Choice] = &[choice("plant_count", "Plants"), choice("screen_width", "Width on Screen")];
+const BAND_BALANCE: &[Choice] = &[
+    choice("plant_count", "Plants"),
+    choice("screen_width", "Width on Screen"),
+];
 
 /// How a near plant's leaf cut-out is tested ([`FoliageSettings::near_hashed_alpha`]).
 const LEAF_ALPHA: &[Choice] = &[choice("hashed", "Fine Dots"), choice("test", "Hard Edge")];
@@ -627,25 +638,44 @@ impl FoliageSettings {
             density_scale: settings.number("density_scale") as f32,
             lod_distance_scale: settings.number("lod_distance_scale") as f32,
             thin_distant_impostors: settings.bool("thin_distant_impostors"),
-            impostor_row_budget_mb: settings.number("impostor_row_budget_mb").clamp(16.0, 2048.0) as u32,
-            impostor_depth_bands: settings.number("impostor_depth_bands").clamp(1.0, f64::from(helio_mesh_api::IMPOSTOR_MAX_BANDS)) as u32,
+            impostor_row_budget_mb: settings
+                .number("impostor_row_budget_mb")
+                .clamp(16.0, 2048.0) as u32,
+            impostor_depth_bands: settings
+                .number("impostor_depth_bands")
+                .clamp(1.0, f64::from(helio_mesh_api::IMPOSTOR_MAX_BANDS))
+                as u32,
             impostor_band_balance: settings.text("impostor_band_balance") == "screen_width",
             stored_fast_workgroups: settings.bool("stored_fast_workgroups"),
-            stored_list_capacity_k: settings.number("stored_list_capacity_k").clamp(64.0, 4096.0) as u32,
-            stored_shadow_row_shrink_builds: settings.number("stored_shadow_row_shrink_builds").clamp(0.0, 1000.0) as u32,
-            impostor_row_shrink_frames: settings.number("impostor_row_shrink_frames").clamp(0.0, 100_000.0) as u32,
+            stored_list_capacity_k: settings
+                .number("stored_list_capacity_k")
+                .clamp(64.0, 4096.0) as u32,
+            stored_shadow_row_shrink_builds: settings
+                .number("stored_shadow_row_shrink_builds")
+                .clamp(0.0, 1000.0) as u32,
+            impostor_row_shrink_frames: settings
+                .number("impostor_row_shrink_frames")
+                .clamp(0.0, 100_000.0) as u32,
             stored_shadows: settings.bool("stored_shadows"),
-            stored_shadow_row_budget_mb: settings.number("stored_shadow_row_budget_mb").clamp(16.0, 2048.0) as u32,
+            stored_shadow_row_budget_mb: settings
+                .number("stored_shadow_row_budget_mb")
+                .clamp(16.0, 2048.0) as u32,
             stored_traced_shadows: settings.bool("stored_traced_shadows"),
             stored_traced_in_maps: settings.bool("stored_traced_in_maps"),
-            stored_traced_casters_k: settings.number("stored_traced_casters_k").clamp(16.0, 4096.0) as u32,
+            stored_traced_casters_k: settings
+                .number("stored_traced_casters_k")
+                .clamp(16.0, 4096.0) as u32,
             stored_occlusion: settings.bool("stored_occlusion"),
-            stored_occlusion_early_percent: settings.number("stored_occlusion_early_percent").clamp(5.0, 95.0) as u32,
+            stored_occlusion_early_percent: settings
+                .number("stored_occlusion_early_percent")
+                .clamp(5.0, 95.0) as u32,
             stored_cull_occlusion: settings.bool("stored_cull_occlusion"),
             stored_reuse_lists: settings.bool("stored_reuse_lists"),
             thin_size: settings.number("thin_size") as f32,
             far_point_size: settings.number("far_point_size") as f32,
-            clade_max_clusters: settings.number("clade_max_clusters").clamp(0.0, 1_048_576.0) as u32,
+            clade_max_clusters: settings
+                .number("clade_max_clusters")
+                .clamp(0.0, 1_048_576.0) as u32,
             clade_placement_depth_cull: settings.bool("clade_placement_depth_cull"),
             fill_missing_stand_ins: settings.bool("fill_missing_stand_ins"),
             near_geometry: settings.bool("near_geometry"),
@@ -670,22 +700,48 @@ mod tests {
     /// The front page is short, comes first and is all that is not advanced.
     #[test]
     fn the_front_page_is_six_choices() {
-        let front: Vec<&str> = FOLIAGE.settings.iter().filter(|s| !s.advanced).map(|s| s.key).collect();
-        assert_eq!(front, ["overall", "near_detail", "simplify_distance", "far_detail", "handover", "quality"]);
+        let front: Vec<&str> = FOLIAGE
+            .settings
+            .iter()
+            .filter(|s| !s.advanced)
+            .map(|s| s.key)
+            .collect();
+        assert_eq!(
+            front,
+            [
+                "overall",
+                "near_detail",
+                "simplify_distance",
+                "far_detail",
+                "handover",
+                "quality"
+            ]
+        );
         for s in FOLIAGE.settings.iter() {
             assert_eq!(s.page == FRONT, !s.advanced, "{}", s.key);
-            assert_eq!(s.accept(s.default.clone()).as_ref(), Some(&s.default), "{}", s.key);
+            assert_eq!(
+                s.accept(s.default.clone()).as_ref(),
+                Some(&s.default),
+                "{}",
+                s.key
+            );
             assert!(s.description.len() > 40, "{}", s.key);
             if let Some((key, _)) = s.enabled_when {
                 assert!(FOLIAGE.setting(key).is_some(), "{} waits for {key}", s.key);
             }
         }
-        assert!(FOLIAGE.settings[..front.len()].iter().all(|s| !s.advanced), "they come first");
+        assert!(
+            FOLIAGE.settings[..front.len()].iter().all(|s| !s.advanced),
+            "they come first"
+        );
     }
 
     #[test]
     fn the_choices_lead_what_follows_them_without_a_fault() {
-        let host = helio_settings::HostValues { groups: &[&FOLIAGE], stored: &|_, _| None };
+        let host = helio_settings::HostValues {
+            groups: &[&FOLIAGE],
+            stored: &|_, _| None,
+        };
         assert_eq!(host.faults(), Vec::<String>::new());
     }
 
@@ -694,20 +750,34 @@ mod tests {
     #[test]
     fn each_overall_quality_chooses_the_rest() {
         let at = |level: &'static str| {
-            let stored = move |_: &str, key: &str| (key == OVERALL).then(|| helio_settings::Value::Text(level.into()));
-            let host = helio_settings::HostValues { groups: &[&FOLIAGE], stored: &stored };
+            let stored = move |_: &str, key: &str| {
+                (key == OVERALL).then(|| helio_settings::Value::Text(level.into()))
+            };
+            let host = helio_settings::HostValues {
+                groups: &[&FOLIAGE],
+                stored: &stored,
+            };
             let resolved = host.resolve(&FOLIAGE);
             (FoliageSettings::from_settings(&resolved), resolved)
         };
         assert_eq!(at("medium").0, FoliageSettings::default());
         assert!((FoliageSettings::default().far_point_size * 0.75 - 2.0).abs() < 0.03);
         let (low, choices) = at("low");
-        assert_eq!((low.quality, low.far_point_size, low.thin_size), (FoliageQuality::Low, 4.0, 8.0));
+        assert_eq!(
+            (low.quality, low.far_point_size, low.thin_size),
+            (FoliageQuality::Low, 4.0, 8.0)
+        );
         assert_eq!(choices.text("simplify_distance"), "near");
         assert_eq!(choices.text("handover"), "instant");
         let (ultra, choices) = at("ultra");
-        assert_eq!((ultra.quality, ultra.far_point_size), (FoliageQuality::Ultra, 1.3));
-        assert_eq!((choices.text("near_detail"), choices.text("handover")), ("ultra", "smooth"));
+        assert_eq!(
+            (ultra.quality, ultra.far_point_size),
+            (FoliageQuality::Ultra, 1.3)
+        );
+        assert_eq!(
+            (choices.text("near_detail"), choices.text("handover")),
+            ("ultra", "smooth")
+        );
     }
 
     #[test]
@@ -753,7 +823,16 @@ mod scale_tests {
     /// reaches them, `each_overall_quality_chooses_the_rest`; it has no value of its own to read.)
     #[test]
     fn every_setting_reaches_the_configuration() {
-        let leads = |key: &str| ["overall", "near_detail", "simplify_distance", "far_detail", "handover"].contains(&key);
+        let leads = |key: &str| {
+            [
+                "overall",
+                "near_detail",
+                "simplify_distance",
+                "far_detail",
+                "handover",
+            ]
+            .contains(&key)
+        };
         for setting in FOLIAGE.settings.iter().filter(|s| !leads(s.key)) {
             let other = match (setting.kind, &setting.default) {
                 (Kind::Toggle, Value::Bool(on)) => Value::Bool(!on),

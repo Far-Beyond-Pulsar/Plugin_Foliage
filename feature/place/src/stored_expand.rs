@@ -18,18 +18,19 @@ use helio_foliage_api::{STORED_CELLS, STORED_INSTANCES, STORED_TYPES};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use bytemuck::{Pod, Zeroable};
 use crate::stored_hold::ListHold;
 use crate::stored_pass::{origin_of, PoolPorts, StoredListRevision};
+use bytemuck::{Pod, Zeroable};
 use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
 use helio_foliage_api::{
-    STORED_CELLS_HANDLES, STORED_COUNTERS, STORED_IMPOSTOR_ARGS, STORED_INSTANCES_BUFFER, STORED_INSTANCES_HANDLES,
-    STORED_CELLS_BUFFER, STORED_LAYER_FLAGS, STORED_LAYER_FLAG_HANDLES, STORED_LAYER_ROWS, STORED_LIMITED_ROWS, STORED_TYPES_BUFFER, STORED_TYPES_HANDLES, STORED_TYPE_ATLAS, STORED_VISIBLE,
-    depth_bin_of_distance, DEPTH_BINS,
+    depth_bin_of_distance, DEPTH_BINS, STORED_CELLS_BUFFER, STORED_CELLS_HANDLES, STORED_COUNTERS,
+    STORED_IMPOSTOR_ARGS, STORED_INSTANCES_BUFFER, STORED_INSTANCES_HANDLES, STORED_LAYER_FLAGS,
+    STORED_LAYER_FLAG_HANDLES, STORED_LAYER_ROWS, STORED_LIMITED_ROWS, STORED_TYPES_BUFFER,
+    STORED_TYPES_HANDLES, STORED_TYPE_ATLAS, STORED_VISIBLE,
 };
 use helio_mesh_api::{
-    GpuInstanceData, ImpostorInstanceSource, ImpostorSourceBuffers, IMPOSTOR_ARGS_BYTES, IMPOSTOR_MAX_BANDS,
-    IMPOSTOR_MAX_SLOTS, IMPOSTOR_READY,
+    GpuInstanceData, ImpostorInstanceSource, ImpostorSourceBuffers, IMPOSTOR_ARGS_BYTES,
+    IMPOSTOR_MAX_BANDS, IMPOSTOR_MAX_SLOTS, IMPOSTOR_READY,
 };
 
 /// The rows a pass starts with (27 MB). The rows grow to what the frame needs, from the counts read
@@ -42,7 +43,10 @@ pub const ROW_BYTES: u64 = std::mem::size_of::<GpuInstanceData>() as u64 + 4;
 
 /// Rows a budget of `mebibytes` holds, at least [`DEFAULT_INSTANCE_CAPACITY`] (the pass starts there).
 pub fn rows_in(mebibytes: u32) -> u32 {
-    ((u64::from(mebibytes) << 20) / ROW_BYTES).clamp(u64::from(DEFAULT_INSTANCE_CAPACITY), u64::from(u32::MAX >> 1)) as u32
+    ((u64::from(mebibytes) << 20) / ROW_BYTES).clamp(
+        u64::from(DEFAULT_INSTANCE_CAPACITY),
+        u64::from(u32::MAX >> 1),
+    ) as u32
 }
 
 /// The rows to hold next: `current` while `wanted` (rows the frame needed, plants lost included)
@@ -51,7 +55,9 @@ pub fn grown_rows(current: u32, wanted: u32, limit: u32) -> u32 {
     if wanted <= current || current >= limit {
         return current;
     }
-    let grown = (u64::from(wanted) + u64::from(wanted) / 4).next_power_of_two().min(u64::from(limit));
+    let grown = (u64::from(wanted) + u64::from(wanted) / 4)
+        .next_power_of_two()
+        .min(u64::from(limit));
     (grown as u32).max(current)
 }
 
@@ -64,12 +70,19 @@ pub const SHRINK_AFTER_FRAMES: u32 = 600;
 /// once as [`grown_rows`]; shrinks, to what `wanted` needs with a quarter to spare (at least
 /// [`DEFAULT_INSTANCE_CAPACITY`]), only after [`SHRINK_AFTER_FRAMES`] frames in a row of needing under a
 /// quarter of them, so the memory of a past view is given back but a frame is never short for it.
-pub fn next_rows(current: u32, wanted: u32, limit: u32, quiet: u32, shrink_after: u32) -> (u32, u32) {
+pub fn next_rows(
+    current: u32,
+    wanted: u32,
+    limit: u32,
+    quiet: u32,
+    shrink_after: u32,
+) -> (u32, u32) {
     let grown = grown_rows(current, wanted, limit);
     if grown != current {
         return (grown, 0);
     }
-    let fitted = ((u64::from(wanted) + u64::from(wanted) / 4).next_power_of_two() as u32).max(DEFAULT_INSTANCE_CAPACITY);
+    let fitted = ((u64::from(wanted) + u64::from(wanted) / 4).next_power_of_two() as u32)
+        .max(DEFAULT_INSTANCE_CAPACITY);
     if shrink_after == 0 || u64::from(wanted) * 4 >= u64::from(current) || fitted >= current {
         return (current, 0);
     }
@@ -231,7 +244,10 @@ impl ImpostorInstanceSource for StoredImpostorSource {
 }
 
 fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
-    wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }
+    wgpu::BindGroupEntry {
+        binding,
+        resource: buffer.as_entire_binding(),
+    }
 }
 
 fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
@@ -274,7 +290,11 @@ pub fn expand_pipelines(device: &wgpu::Device, bgl: &wgpu::BindGroupLayout) -> S
 }
 
 /// [`expand_pipelines`], `zero`: the workgroup memory is cleared before each workgroup runs.
-pub fn expand_pipelines_zeroing(device: &wgpu::Device, bgl: &wgpu::BindGroupLayout, zero: bool) -> StoredExpandStages {
+pub fn expand_pipelines_zeroing(
+    device: &wgpu::Device,
+    bgl: &wgpu::BindGroupLayout,
+    zero: bool,
+) -> StoredExpandStages {
     let module = helio_core::shader::module_with(
         device,
         "Stored Foliage Expand Shader",
@@ -321,6 +341,14 @@ pub struct StoredExpandStages {
     pub finish: wgpu::ComputePipeline,
 }
 
+/// The GPU timing scopes of the expansion, in order: what each stage costs is read from the graph's
+/// timings under these names.
+pub const EXPAND_SCOPES: [&str; 3] = [
+    "Stored expand: count",
+    "Stored expand: layout",
+    "Stored expand: fill",
+];
+
 /// Records the stages over a bound group: `work` and `args` cleared first, the next stages'
 /// dispatch copied from `work` into `dispatch` between the first stage and the rest (a buffer the
 /// stages write as storage cannot be their indirect arguments).
@@ -330,35 +358,81 @@ pub fn record_expand(
     group: &wgpu::BindGroup,
     buffers: &StoredExpandBuffers,
 ) {
+    record_expand_scoped(encoder, stages, group, buffers, None);
+}
+
+/// Told that a scope of [`EXPAND_SCOPES`] begins (`true`) or ends, between passes.
+pub type ExpandScope<'a> = dyn FnMut(&mut helio_core::CommandRecorder<'_>, &'static str, bool) + 'a;
+
+/// [`record_expand`], with a timing scope around each of [`EXPAND_SCOPES`] when `scope` is given: the
+/// stages are then three compute passes instead of one, with the same dispatches in the same order.
+pub fn record_expand_scoped(
+    encoder: &mut helio_core::CommandRecorder<'_>,
+    stages: &StoredExpandStages,
+    group: &wgpu::BindGroup,
+    buffers: &StoredExpandBuffers,
+    mut scope: Option<&mut ExpandScope<'_>>,
+) {
+    fn begin<'e>(
+        encoder: &'e mut helio_core::CommandRecorder<'_>,
+        label: &str,
+    ) -> helio_core::ComputeCmds<'e> {
+        encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(label),
+            timestamp_writes: None,
+        })
+    }
     encoder.clear_buffer(&buffers.work, 0, None);
     encoder.clear_buffer(&buffers.args, 0, None);
+    if let Some(scope) = scope.as_mut() {
+        scope(encoder, EXPAND_SCOPES[0], true);
+    }
     {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("Stored Foliage Expand Args"),
-            timestamp_writes: None,
-        });
+        let mut pass = begin(encoder, "Stored Foliage Expand Args");
         pass.set_bind_group(0, group, &[]);
         pass.set_pipeline(&stages.args);
         pass.dispatch_workgroups(1, 1, 1);
     }
     encoder.copy_buffer_to_buffer(&buffers.work, 0, &buffers.dispatch, 0, 16);
-    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-        label: Some("Stored Foliage Expand"),
-        timestamp_writes: None,
-    });
-    pass.set_bind_group(0, group, &[]);
-    pass.set_pipeline(&stages.measure);
-    pass.dispatch_workgroups_indirect(&buffers.dispatch, 0);
-    pass.set_pipeline(&stages.policy);
-    pass.dispatch_workgroups(1, 1, 1);
-    pass.set_pipeline(&stages.count);
-    pass.dispatch_workgroups_indirect(&buffers.dispatch, 0);
-    pass.set_pipeline(&stages.layout);
-    pass.dispatch_workgroups(1, 1, 1);
-    pass.set_pipeline(&stages.list);
-    pass.dispatch_workgroups_indirect(&buffers.dispatch, 0);
-    pass.set_pipeline(&stages.finish);
-    pass.dispatch_workgroups(MAX_ENTRIES.div_ceil(WORKGROUP), 1, 1);
+    let measured = |pass: &mut helio_core::ComputeCmds<'_>| {
+        pass.set_pipeline(&stages.measure);
+        pass.dispatch_workgroups_indirect(&buffers.dispatch, 0);
+        pass.set_pipeline(&stages.policy);
+        pass.dispatch_workgroups(1, 1, 1);
+        pass.set_pipeline(&stages.count);
+        pass.dispatch_workgroups_indirect(&buffers.dispatch, 0);
+    };
+    let laid_out = |pass: &mut helio_core::ComputeCmds<'_>| {
+        pass.set_pipeline(&stages.layout);
+        pass.dispatch_workgroups(1, 1, 1);
+    };
+    let filled = |pass: &mut helio_core::ComputeCmds<'_>| {
+        pass.set_pipeline(&stages.list);
+        pass.dispatch_workgroups_indirect(&buffers.dispatch, 0);
+        pass.set_pipeline(&stages.finish);
+        pass.dispatch_workgroups(MAX_ENTRIES.div_ceil(WORKGROUP), 1, 1);
+    };
+    let Some(scope) = scope else {
+        let mut pass = begin(encoder, "Stored Foliage Expand");
+        pass.set_bind_group(0, group, &[]);
+        measured(&mut pass);
+        laid_out(&mut pass);
+        filled(&mut pass);
+        return;
+    };
+    let parts: [&dyn Fn(&mut helio_core::ComputeCmds<'_>); 3] = [&measured, &laid_out, &filled];
+    for (at, part) in parts.into_iter().enumerate() {
+        // The first scope is already open: the args pass is part of the count.
+        if at != 0 {
+            scope(encoder, EXPAND_SCOPES[at], true);
+        }
+        {
+            let mut pass = begin(encoder, "Stored Foliage Expand");
+            pass.set_bind_group(0, group, &[]);
+            part(&mut pass);
+        }
+        scope(encoder, EXPAND_SCOPES[at], false);
+    }
 }
 
 /// What the expansion writes and the drawer reads.
@@ -389,7 +463,11 @@ impl StoredExpandBuffers {
         };
         let storage = wgpu::BufferUsages::STORAGE;
         Self {
-            still: buffer("Stored Foliage Expand Still", crate::RESOLVED_WIND_BYTES, storage),
+            still: buffer(
+                "Stored Foliage Expand Still",
+                crate::RESOLVED_WIND_BYTES,
+                storage,
+            ),
             uniforms: buffer(
                 "Stored Foliage Expand Uniforms",
                 std::mem::size_of::<StoredExpandUniforms>() as u64,
@@ -408,7 +486,10 @@ impl StoredExpandBuffers {
             args: buffer(
                 "Stored Foliage Impostor Draws",
                 u64::from(MAX_ENTRIES) * IMPOSTOR_ARGS_BYTES,
-                storage | wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+                storage
+                    | wgpu::BufferUsages::INDIRECT
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
             ),
             instances: buffer(
                 "Stored Foliage Impostor Instances",
@@ -440,7 +521,12 @@ impl StoredExpandBuffers {
     }
 
     /// [`Self::uniforms_of`] for a frame whose world origin is `origin` ([`origin_of`]).
-    pub fn uniforms_in(&self, visible_capacity: u32, thin: bool, origin: [f32; 4]) -> StoredExpandUniforms {
+    pub fn uniforms_in(
+        &self,
+        visible_capacity: u32,
+        thin: bool,
+        origin: [f32; 4],
+    ) -> StoredExpandUniforms {
         self.uniforms_banded(visible_capacity, thin, origin, DEFAULT_DEPTH_BANDS)
     }
 
@@ -628,14 +714,17 @@ impl StoredStats {
                     .slice(..64)
                     .get_mapped_range()
                     .map(|view| {
-                        view.chunks_exact(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect()
+                        view.chunks_exact(4)
+                            .map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
+                            .collect()
                     })
                     .unwrap_or_default();
                 buffer.unmap();
                 self.readback = None;
                 if let (Some(counters), Some(work)) = (words.get(..8), words.get(8..16)) {
                     let work: [u32; 8] = work.try_into().unwrap();
-                    self.wanted_rows = work[W_LISTED as usize].saturating_add(work[W_OVERFLOW as usize]);
+                    self.wanted_rows =
+                        work[W_LISTED as usize].saturating_add(work[W_OVERFLOW as usize]);
                     self.last = stat_values(counters.try_into().unwrap(), work, self.rows);
                 }
             }
@@ -748,7 +837,12 @@ impl StoredExpandPass {
     /// Cuts the depth bands by the plants' width on screen (`FoliageSettings::impostor_band_balance`), and
     /// leaves the workgroup memory of the stages uncleared (`stored_fast_workgroups`): every entry point
     /// writes what it reads of it first.
-    pub fn with_cost(mut self, device: &wgpu::Device, balance_by_width: bool, fast_workgroups: bool) -> Self {
+    pub fn with_cost(
+        mut self,
+        device: &wgpu::Device,
+        balance_by_width: bool,
+        fast_workgroups: bool,
+    ) -> Self {
         self.balance_by_width = balance_by_width;
         if fast_workgroups != self.fast_workgroups {
             self.fast_workgroups = fast_workgroups;
@@ -855,14 +949,23 @@ impl RenderPass for StoredExpandPass {
         self.follow_layers(ctx.device, self.io.pools.lists_layers(ctx));
         let mut wanted = None;
         if let Some(stats) = self.stats.as_mut() {
-            stats.rows = if self.held { self.buffers.instance_capacity } else { 0 };
+            stats.rows = if self.held {
+                self.buffers.instance_capacity
+            } else {
+                0
+            };
             stats.follow();
         }
         if let Some(stats) = self.stats.as_mut().filter(|_| self.held) {
             // Rows grow to what the frame needed, a frame or two late: no plant is lost to a
             // fixed count below the memory budget.
-            let (rows, quiet) =
-                next_rows(self.buffers.instance_capacity, stats.wanted_rows, self.row_limit, stats.quiet_frames, self.shrink_after);
+            let (rows, quiet) = next_rows(
+                self.buffers.instance_capacity,
+                stats.wanted_rows,
+                self.row_limit,
+                stats.quiet_frames,
+                self.shrink_after,
+            );
             stats.quiet_frames = quiet;
             if rows != self.buffers.instance_capacity {
                 log::info!(
@@ -893,14 +996,26 @@ impl RenderPass for StoredExpandPass {
             // No layer to draw: the cull lists nothing, so its last list is not read again.
             && self.io.pools.lists_layers(ctx);
         // The sun shadows' casters read the same pools: they are listed when the shadow drawer asks.
-        self.limits_eye = self.io.pools.handle(ctx, STORED_LIMITED_ROWS.name()).map(|_| {
-            let [x, y, z, _] = ctx.camera_data.position_near;
-            let eye = ctx.world_origin + glam::DVec3::new(x.into(), y.into(), z.into());
-            crate::clade_budget::held_within(self.limits_eye, eye, crate::stored_shadow::LIMITS_EYE_STEP)
-        });
+        self.limits_eye = self
+            .io
+            .pools
+            .handle(ctx, STORED_LIMITED_ROWS.name())
+            .map(|_| {
+                let [x, y, z, _] = ctx.camera_data.position_near;
+                let eye = ctx.world_origin + glam::DVec3::new(x.into(), y.into(), z.into());
+                crate::clade_budget::held_within(
+                    self.limits_eye,
+                    eye,
+                    crate::stored_shadow::LIMITS_EYE_STEP,
+                )
+            });
         let pools = if self.active {
-            crate::stored_shadow::StoredShadowPools::of(|name| self.io.pools.handle(ctx, name))
-                .map(|pools| crate::stored_shadow::StoredShadowPools { limits_eye: self.limits_eye, ..pools })
+            crate::stored_shadow::StoredShadowPools::of(|name| self.io.pools.handle(ctx, name)).map(
+                |pools| crate::stored_shadow::StoredShadowPools {
+                    limits_eye: self.limits_eye,
+                    ..pools
+                },
+            )
         } else {
             None
         };
@@ -914,13 +1029,16 @@ impl RenderPass for StoredExpandPass {
             stats.add(slots[3], u64::from(sum));
         }
         if self.active {
-            self.far_split = self
-                .far_quads
-                .as_ref()
-                .map_or(0, |sources| far_split(self.bands, sources.far_quad_distance()));
-            let flags = if self.balance_by_width { BALANCE_BY_WIDTH_FLAG } else { 0 };
+            self.far_split = self.far_quads.as_ref().map_or(0, |sources| {
+                far_split(self.bands, sources.far_quad_distance())
+            });
+            let flags = if self.balance_by_width {
+                BALANCE_BY_WIDTH_FLAG
+            } else {
+                0
+            };
             let mut uniforms = StoredExpandUniforms {
-                thin_pixels: self.live.get().thin_pixels,
+                thin_pixels: self.live.get().thin_size.at(ctx.render_scale()),
                 far_split: self.far_split,
                 sway: self.sway.clock(ctx.time, ctx.time_delta),
                 ..self.buffers.uniforms_banded(
@@ -933,7 +1051,10 @@ impl RenderPass for StoredExpandPass {
             uniforms.thin |= flags;
             ctx.write_buffer(&self.buffers.uniforms, 0, bytemuck::bytes_of(&uniforms));
             // The revision is read in `execute`, after the cull has decided.
-            self.frame_key = self.list.is_some().then(|| (self.io.pools.signature(ctx), uniforms));
+            self.frame_key = self
+                .list
+                .is_some()
+                .then(|| (self.io.pools.signature(ctx), uniforms));
         } else {
             self.written_key = None;
         }
@@ -951,14 +1072,22 @@ impl RenderPass for StoredExpandPass {
             return Ok(());
         };
         let pool = |name: &'static str| self.io.pools.buffer(ctx, name);
-        let (Some(instances), Some(cells), Some(types), Some(type_handles), Some(type_atlas), Some(ready)) = (
+        let (
+            Some(instances),
+            Some(cells),
+            Some(types),
+            Some(type_handles),
+            Some(type_atlas),
+            Some(ready),
+        ) = (
             pool(STORED_INSTANCES_BUFFER),
             pool(STORED_CELLS_BUFFER),
             pool(STORED_TYPES_BUFFER),
             pool(STORED_TYPES_HANDLES.name()),
             pool(STORED_TYPE_ATLAS.name()),
             pool(IMPOSTOR_READY.name()),
-        ) else {
+        )
+        else {
             return Ok(());
         };
         // The pools can be replaced when they grow: rebuilt only then.
@@ -1000,10 +1129,33 @@ impl RenderPass for StoredExpandPass {
         // The graphics encoder, after the cull's dispatches that wrote the list.
         let mut encoder = ctx.graphics_cmds();
         let key = self.frame_key.map(|(pools, uniforms)| {
-            (self.list.as_ref().map_or(0, StoredListRevision::get), pools, uniforms)
+            (
+                self.list.as_ref().map_or(0, StoredListRevision::get),
+                pools,
+                uniforms,
+            )
         });
         if key.is_none() || key != self.written_key {
-            record_expand(&mut encoder, &self.stages, group, &self.buffers);
+            if ctx.gpu_scopes_enabled() {
+                let mut scope = |cmds: &mut helio_core::CommandRecorder<'_>,
+                                 name: &'static str,
+                                 begins: bool| {
+                    if begins {
+                        ctx.begin_gpu_scope(cmds, name);
+                    } else {
+                        ctx.end_gpu_scope(cmds, name);
+                    }
+                };
+                record_expand_scoped(
+                    &mut encoder,
+                    &self.stages,
+                    group,
+                    &self.buffers,
+                    Some(&mut scope),
+                );
+            } else {
+                record_expand(&mut encoder, &self.stages, group, &self.buffers);
+            }
             self.written_key = key;
         }
         if let Some(stats) = self.stats.as_mut().filter(|stats| stats.readback.is_none()) {
@@ -1030,7 +1182,7 @@ mod tests {
 
     #[test]
     fn the_rows_are_held_only_with_a_stored_layer() {
-        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let (device, _queue) = crate::test_device::noop();
         let mut pass = StoredExpandPass::new(&device, 4096);
         pass.follow_layers(&device, false);
         assert_eq!(pass.buffers.instance_capacity, 1);
@@ -1064,7 +1216,10 @@ mod tests {
         assert_eq!(WORK_HEADER_WORDS, 8);
         let entries = IMPOSTOR_MAX_SLOTS * IMPOSTOR_MAX_BANDS;
         assert_eq!(MAX_ENTRIES, entries);
-        assert_eq!(work_bytes(), 4 * u64::from(8 + 4 * entries + 2 * 16 + 2 * 64));
+        assert_eq!(
+            work_bytes(),
+            4 * u64::from(8 + 4 * entries + 2 * 16 + 2 * 64)
+        );
         assert_eq!(TAIL_WORD, 8 + 4 * entries);
     }
 
@@ -1072,7 +1227,10 @@ mod tests {
     fn rows_shrink_only_after_a_long_quiet_spell_and_to_what_is_needed() {
         let big = 1 << 20;
         // A frame that needs a third: nothing counted. Under a quarter: counted, nothing changes yet.
-        assert_eq!(next_rows(big, big / 3, u32::MAX, 5, SHRINK_AFTER_FRAMES), (big, 0));
+        assert_eq!(
+            next_rows(big, big / 3, u32::MAX, 5, SHRINK_AFTER_FRAMES),
+            (big, 0)
+        );
         let mut quiet = 0;
         let mut rows = big;
         let mut frames = 0;
@@ -1082,22 +1240,57 @@ mod tests {
             assert!(frames <= SHRINK_AFTER_FRAMES, "never shrank");
         }
         assert_eq!(frames, SHRINK_AFTER_FRAMES);
-        assert_eq!(rows, 1 << 18, "186,000 and a quarter to spare, as a power of two");
+        assert_eq!(
+            rows,
+            1 << 18,
+            "186,000 and a quarter to spare, as a power of two"
+        );
         // A frame needing more breaks the spell, and growing is at once.
-        assert_eq!(next_rows(big, 300_000, u32::MAX, 599, SHRINK_AFTER_FRAMES), (big, 0));
-        assert_eq!(next_rows(1 << 18, 600_000, u32::MAX, 10, SHRINK_AFTER_FRAMES), (1 << 20, 0));
+        assert_eq!(
+            next_rows(big, 300_000, u32::MAX, 599, SHRINK_AFTER_FRAMES),
+            (big, 0)
+        );
+        assert_eq!(
+            next_rows(1 << 18, 600_000, u32::MAX, 10, SHRINK_AFTER_FRAMES),
+            (1 << 20, 0)
+        );
         // Never below the start, and never a shrink that does not shrink.
-        assert_eq!(next_rows(1 << 18, 0, u32::MAX, SHRINK_AFTER_FRAMES, SHRINK_AFTER_FRAMES), (DEFAULT_INSTANCE_CAPACITY, 0));
-        assert_eq!(next_rows(DEFAULT_INSTANCE_CAPACITY, 0, u32::MAX, 10_000, SHRINK_AFTER_FRAMES), (DEFAULT_INSTANCE_CAPACITY, 0));
+        assert_eq!(
+            next_rows(
+                1 << 18,
+                0,
+                u32::MAX,
+                SHRINK_AFTER_FRAMES,
+                SHRINK_AFTER_FRAMES
+            ),
+            (DEFAULT_INSTANCE_CAPACITY, 0)
+        );
+        assert_eq!(
+            next_rows(
+                DEFAULT_INSTANCE_CAPACITY,
+                0,
+                u32::MAX,
+                10_000,
+                SHRINK_AFTER_FRAMES
+            ),
+            (DEFAULT_INSTANCE_CAPACITY, 0)
+        );
         // A shorter delay shrinks sooner; 0 never shrinks.
-        assert_eq!(next_rows(big, 1000, u32::MAX, 59, 60), (DEFAULT_INSTANCE_CAPACITY, 0));
+        assert_eq!(
+            next_rows(big, 1000, u32::MAX, 59, 60),
+            (DEFAULT_INSTANCE_CAPACITY, 0)
+        );
         assert_eq!(next_rows(big, 1000, u32::MAX, 1_000_000, 0), (big, 0));
     }
 
     #[test]
     fn rows_grow_to_the_need_within_the_budget_and_never_shrink() {
         let start = DEFAULT_INSTANCE_CAPACITY;
-        assert_eq!(grown_rows(start, start, u32::MAX), start, "a frame that fits changes nothing");
+        assert_eq!(
+            grown_rows(start, start, u32::MAX),
+            start,
+            "a frame that fits changes nothing"
+        );
         assert_eq!(grown_rows(start, 0, u32::MAX), start);
         // 505k plants and a quarter to spare: the next power of two.
         assert_eq!(grown_rows(start, 505_439, u32::MAX), 1 << 20);
@@ -1138,6 +1331,9 @@ mod tests {
 
     #[test]
     fn a_type_atlas_row_is_sixteen_bytes() {
-        assert_eq!(std::mem::size_of::<helio_foliage_api::StoredTypeAtlas>(), 16);
+        assert_eq!(
+            std::mem::size_of::<helio_foliage_api::StoredTypeAtlas>(),
+            16
+        );
     }
 }

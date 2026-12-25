@@ -32,17 +32,18 @@ use std::sync::{Arc, Mutex};
 use bytemuck::{Pod, Zeroable};
 use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
 use helio_foliage_api::{
-    StoredCounters, StoredVisible, MAX_LAYERS, STORED_CELLS_BUFFER, STORED_CELLS_HANDLES, STORED_COUNTERS,
-    STORED_INSTANCES_BUFFER, STORED_INSTANCES_HANDLES, STORED_LAYER_FLAGS, STORED_LAYER_FLAG_HANDLES, STORED_LAYER_ROWS,
-    STORED_NEAR_LIST, STORED_NEAR_LIST_BYTES, STORED_NEAR_LIST_HEADER_WORDS, STORED_TYPES_BUFFER, STORED_TYPES_HANDLES,
-    STORED_TYPE_ATLAS, STORED_TYPE_GEOMETRY_BUFFER, STORED_VISIBLE, VISIBLE_CAPACITY,
+    StoredCounters, StoredVisible, MAX_LAYERS, STORED_CELLS_BUFFER, STORED_CELLS_HANDLES,
+    STORED_COUNTERS, STORED_INSTANCES_BUFFER, STORED_INSTANCES_HANDLES, STORED_LAYER_FLAGS,
+    STORED_LAYER_FLAG_HANDLES, STORED_LAYER_ROWS, STORED_NEAR_LIST, STORED_NEAR_LIST_BYTES,
+    STORED_NEAR_LIST_HEADER_WORDS, STORED_TYPES_BUFFER, STORED_TYPES_HANDLES, STORED_TYPE_ATLAS,
+    STORED_TYPE_GEOMETRY_BUFFER, STORED_VISIBLE, VISIBLE_CAPACITY,
 };
 use helio_mesh_api::{ImpostorSwitch, VgRunOffers, IMPOSTOR_MAX_SLOTS, IMPOSTOR_READY};
 use wgpu::util::DeviceExt;
 
 use crate::clade_budget::{
-    clade_clusters, held_eye, CladeRowBudget, CLADE_ASKED, CLADE_CANDIDATES, CLADE_CUT, CLADE_FORM_SNIPPET, CLADE_KEPT,
-    CLADE_WORDS,
+    clade_clusters, held_eye, CladeRowBudget, CLADE_ASKED, CLADE_CANDIDATES, CLADE_CUT,
+    CLADE_FORM_SNIPPET, CLADE_KEPT, CLADE_WORDS,
 };
 use crate::stored_hold::ListHold;
 use crate::stored_live::{StoredLive, StoredLiveValues};
@@ -51,7 +52,7 @@ use crate::stored_live::{StoredLive, StoredLiveValues};
 pub const CELL_CAPACITY: u32 = 65536;
 
 /// The snippets `stored_cull.wgsl` is compiled with.
-pub const STORED_CULL_SNIPPETS: [helio_core::shader::ShaderSnippet; 12] = [
+pub const STORED_CULL_SNIPPETS: [helio_core::shader::ShaderSnippet; 13] = [
     helio_foliage_api::STORED_LAYERS_SNIPPET,
     helio_mesh_api::MESH_INSTANCE_RECORD_SNIPPET,
     helio_foliage_api::STORED_SNIPPET,
@@ -62,6 +63,7 @@ pub const STORED_CULL_SNIPPETS: [helio_core::shader::ShaderSnippet; 12] = [
     helio_mesh_api::OWNED_GEOMETRY_SNIPPET,
     helio_foliage_api::STORED_GEOMETRY_SNIPPET,
     helio_mesh_api::OWNED_COMPOSED_SNIPPET,
+    helio_mesh_api::CLADE_FORM_SNIPPET,
     CLADE_FORM_SNIPPET,
     helio_foliage_api::STORED_ATLAS_SNIPPET,
 ];
@@ -129,16 +131,24 @@ const SETTLE: u32 = 2;
 /// Whether the owner lists any stored layer to draw. It publishes no list while there is none, or
 /// every one of them is hidden.
 pub fn lists_layers(buffers: &helio_core::SceneBufferProjection) -> bool {
-    buffers.get(helio_core::BufferKey::of(STORED_LAYER_ROWS.name())).is_some()
+    buffers
+        .get(helio_core::BufferKey::of(STORED_LAYER_ROWS.name()))
+        .is_some()
 }
 
 /// Whether the content of the named pools changed: a signature of their allocations and contents.
-pub(crate) fn pools_signature(pool: impl Fn(&'static str) -> Option<BufferHandle>, names: &[&'static str]) -> u64 {
+pub(crate) fn pools_signature(
+    pool: impl Fn(&'static str) -> Option<BufferHandle>,
+    names: &[&'static str],
+) -> u64 {
     names.iter().fold(0u64, |sum, name| {
         let part = pool(name).map_or(u64::MAX, |handle| {
-            handle.epoch.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ handle.content_generation.rotate_left(29)
+            handle.epoch.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                ^ handle.content_generation.rotate_left(29)
         });
-        (sum ^ part).wrapping_mul(0xbf58_476d_1ce4_e5b9).rotate_left(31)
+        (sum ^ part)
+            .wrapping_mul(0xbf58_476d_1ce4_e5b9)
+            .rotate_left(31)
     })
 }
 
@@ -153,7 +163,10 @@ impl PoolPorts {
 
     /// The rows of the pool `name` this frame; `None` while it has none, or for a pool the pass does not declare.
     pub(crate) fn handle(&self, ctx: &impl PortReads, name: &str) -> Option<BufferHandle> {
-        self.0.iter().find(|(pool, _)| *pool == name).and_then(|(_, port)| ctx.rows(*port))
+        self.0
+            .iter()
+            .find(|(pool, _)| *pool == name)
+            .and_then(|(_, port)| ctx.rows(*port))
     }
 
     pub(crate) fn buffer(&self, ctx: &impl PortReads, name: &str) -> Option<wgpu::Buffer> {
@@ -267,7 +280,10 @@ fn steady_camera(camera: &helio_core::GpuCameraUniforms) -> [f32; 34] {
 /// The bytes of the uniforms that decide the list.
 fn key_bytes(uniforms: StoredCullUniforms) -> [u8; std::mem::size_of::<StoredCullUniforms>()] {
     let mut bytes = [0; std::mem::size_of::<StoredCullUniforms>()];
-    bytes.copy_from_slice(bytemuck::bytes_of(&StoredCullUniforms { hiz_valid: 0, ..uniforms }));
+    bytes.copy_from_slice(bytemuck::bytes_of(&StoredCullUniforms {
+        hiz_valid: 0,
+        ..uniforms
+    }));
     bytes
 }
 
@@ -394,13 +410,18 @@ fn late_lists(device: &wgpu::Device, cells: u32, plants: u32) -> (wgpu::Buffer, 
         device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
             size,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         })
     };
     (
         buffer("Stored Foliage Late Cells", u64::from(cells.max(1)) * 8),
-        buffer("Stored Foliage Late Plants", u64::from(plants.max(1)) * std::mem::size_of::<StoredVisible>() as u64),
+        buffer(
+            "Stored Foliage Late Plants",
+            u64::from(plants.max(1)) * std::mem::size_of::<StoredVisible>() as u64,
+        ),
     )
 }
 
@@ -455,18 +476,33 @@ impl StoredCullBuffers {
         near_list_bytes: u64,
     ) -> Self {
         let buffer = |label: &str, size: u64, usage: wgpu::BufferUsages| {
-            device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage,
+                mapped_at_creation: false,
+            })
         };
-        let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
+        let storage = wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_DST
+            | wgpu::BufferUsages::COPY_SRC;
         let indirect = wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST;
         let visible_entries = visible_entries.clamp(1, VISIBLE_CAPACITY);
         let work_bytes = u64::from(StoredCullStages::WORK_WORDS) * 4;
         let late = late_lists(device, late_cells, late_plants);
         Self {
-            cell_list: buffer("Stored Foliage Cell List", u64::from(CELL_CAPACITY) * 8, storage),
+            cell_list: buffer(
+                "Stored Foliage Cell List",
+                u64::from(CELL_CAPACITY) * 8,
+                storage,
+            ),
             cell_args: buffer("Stored Foliage Cell Args", 16, storage),
             cell_dispatch: buffer("Stored Foliage Cell Dispatch", 16, indirect),
-            counters: buffer("Stored Foliage Counters", std::mem::size_of::<StoredCounters>() as u64, storage),
+            counters: buffer(
+                "Stored Foliage Counters",
+                std::mem::size_of::<StoredCounters>() as u64,
+                storage,
+            ),
             visible: buffer(
                 "Stored Foliage Visible",
                 u64::from(visible_entries) * std::mem::size_of::<StoredVisible>() as u64,
@@ -485,12 +521,21 @@ impl StoredCullBuffers {
     /// One entry a list: what a pass holds while there is no stored layer. No stage runs over it.
     fn empty(device: &wgpu::Device) -> Self {
         let empty = Self::sized(device, 1, 1, 1, 16, 16);
-        Self { visible_capacity: 0, ..empty }
+        Self {
+            visible_capacity: 0,
+            ..empty
+        }
     }
 
     /// Gives the lists' memory back once the frames that use them are done.
     fn release(&self) {
-        for buffer in [&self.visible, &self.clade, &self.near_list, &self.late_cells, &self.late_plants] {
+        for buffer in [
+            &self.visible,
+            &self.clade,
+            &self.near_list,
+            &self.late_cells,
+            &self.late_plants,
+        ] {
             helio_core::gpu_cache::release_replaced_buffer(buffer);
         }
     }
@@ -506,7 +551,10 @@ impl StoredCullBuffers {
         pools: &[&wgpu::Buffer; StoredCullStages::POOLS.len()],
     ) -> wgpu::BindGroup {
         fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
-            wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }
+            wgpu::BindGroupEntry {
+                binding,
+                resource: buffer.as_entire_binding(),
+            }
         }
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Stored Foliage Cull BG"),
@@ -520,7 +568,10 @@ impl StoredCullBuffers {
                 entry(5, pools[4]),
                 entry(6, pools[5]),
                 entry(7, pools[6]),
-                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(hiz) },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::TextureView(hiz),
+                },
                 entry(10, &self.cell_list),
                 entry(11, &self.cell_args),
                 entry(12, &self.counters),
@@ -551,7 +602,10 @@ fn stage(
     pipeline: &wgpu::ComputePipeline,
     groups: Result<u32, (&wgpu::Buffer, u64)>,
 ) {
-    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(label), timestamp_writes: None });
+    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        label: Some(label),
+        timestamp_writes: None,
+    });
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, group, &[]);
     match groups {
@@ -620,7 +674,12 @@ impl StoredCullStages {
     /// The buffers of a cull over a visible list of `visible_entries` entries (at most
     /// [`VISIBLE_CAPACITY`]) whose second half holds `late_cells` cells and `late_plants` plants
     /// (one entry each without a second half).
-    pub fn buffers(device: &wgpu::Device, visible_entries: u32, late_cells: u32, late_plants: u32) -> StoredCullBuffers {
+    pub fn buffers(
+        device: &wgpu::Device,
+        visible_entries: u32,
+        late_cells: u32,
+        late_plants: u32,
+    ) -> StoredCullBuffers {
         StoredCullBuffers::new(device, visible_entries, late_cells, late_plants)
     }
 
@@ -630,7 +689,11 @@ impl StoredCullStages {
         device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("Stored Foliage Open Depth"),
-                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -656,29 +719,57 @@ impl StoredCullStages {
         let work_bytes = u64::from(Self::WORK_WORDS) * 4;
         encoder.clear_buffer(&buffers.counters, 0, None);
         encoder.clear_buffer(&buffers.work, 0, None);
-        encoder.clear_buffer(&buffers.near_list, 0, Some(u64::from(STORED_NEAR_LIST_HEADER_WORDS) * 4));
+        encoder.clear_buffer(
+            &buffers.near_list,
+            0,
+            Some(u64::from(STORED_NEAR_LIST_HEADER_WORDS) * 4),
+        );
         // This frame's counts; the cut, after them, is the last frame's.
         encoder.clear_buffer(&buffers.clade, 0, Some(u64::from(CLADE_CUT) * 4));
-        stage(encoder, group, "Stored Foliage Cell Dispatch", &self.cell_args, Ok(1));
+        stage(
+            encoder,
+            group,
+            "Stored Foliage Cell Dispatch",
+            &self.cell_args,
+            Ok(1),
+        );
         encoder.copy_buffer_to_buffer(&buffers.work, 0, &buffers.stage_dispatch, 0, work_bytes);
         stage(
             encoder,
             group,
             "Stored Foliage Cells",
             &self.cells,
-            Err((&buffers.stage_dispatch, u64::from(Self::W_CELLS_DISPATCH) * 4)),
+            Err((
+                &buffers.stage_dispatch,
+                u64::from(Self::W_CELLS_DISPATCH) * 4,
+            )),
         );
         encoder.copy_buffer_to_buffer(&buffers.cell_args, 0, &buffers.cell_dispatch, 0, 16);
-        stage(encoder, group, "Stored Foliage Instances", &self.instances, Err((&buffers.cell_dispatch, 0)));
+        stage(
+            encoder,
+            group,
+            "Stored Foliage Instances",
+            &self.instances,
+            Err((&buffers.cell_dispatch, 0)),
+        );
         if clade {
-            stage(encoder, group, "Stored Foliage Clade Budget", &self.clade, Ok(1));
+            stage(
+                encoder,
+                group,
+                "Stored Foliage Clade Budget",
+                &self.clade,
+                Ok(1),
+            );
             encoder.copy_buffer_to_buffer(&buffers.work, 0, &buffers.stage_dispatch, 0, work_bytes);
             stage(
                 encoder,
                 group,
                 "Stored Foliage Clades",
                 &self.settle,
-                Err((&buffers.stage_dispatch, u64::from(Self::W_SETTLE_DISPATCH) * 4)),
+                Err((
+                    &buffers.stage_dispatch,
+                    u64::from(Self::W_SETTLE_DISPATCH) * 4,
+                )),
             );
         }
     }
@@ -693,23 +784,41 @@ impl StoredCullStages {
         buffers: &StoredCullBuffers,
     ) {
         let work_bytes = u64::from(Self::WORK_WORDS) * 4;
-        stage(encoder, group, "Stored Foliage Late Dispatch", &self.late_args, Ok(1));
+        stage(
+            encoder,
+            group,
+            "Stored Foliage Late Dispatch",
+            &self.late_args,
+            Ok(1),
+        );
         encoder.copy_buffer_to_buffer(&buffers.work, 0, &buffers.stage_dispatch, 0, work_bytes);
         stage(
             encoder,
             group,
             "Stored Foliage Late Cells",
             &self.late_cells,
-            Err((&buffers.stage_dispatch, u64::from(Self::W_LATE_CELLS_DISPATCH) * 4)),
+            Err((
+                &buffers.stage_dispatch,
+                u64::from(Self::W_LATE_CELLS_DISPATCH) * 4,
+            )),
         );
         encoder.copy_buffer_to_buffer(&buffers.cell_args, 0, &buffers.cell_dispatch, 0, 16);
-        stage(encoder, group, "Stored Foliage Late Instances", &self.late_instances, Err((&buffers.cell_dispatch, 0)));
+        stage(
+            encoder,
+            group,
+            "Stored Foliage Late Instances",
+            &self.late_instances,
+            Err((&buffers.cell_dispatch, 0)),
+        );
         stage(
             encoder,
             group,
             "Stored Foliage Late Plants",
             &self.late_plants,
-            Err((&buffers.stage_dispatch, u64::from(Self::W_LATE_PLANTS_DISPATCH) * 4)),
+            Err((
+                &buffers.stage_dispatch,
+                u64::from(Self::W_LATE_PLANTS_DISPATCH) * 4,
+            )),
         );
     }
 }
@@ -832,7 +941,10 @@ impl StoredCullPass {
         let buffers = if held {
             // The lists of what is set aside exist only with a second half.
             let (cells, plants) = if self.late.is_some() {
-                (StoredCullStages::LATE_CELL_CAPACITY, StoredCullStages::LATE_PLANT_CAPACITY)
+                (
+                    StoredCullStages::LATE_CELL_CAPACITY,
+                    StoredCullStages::LATE_PLANT_CAPACITY,
+                )
             } else {
                 (1, 1)
             };
@@ -885,7 +997,10 @@ impl StoredCullPass {
     /// draw distance.
     pub fn with_stats(mut self, stats: &helio_core::FrameStats) -> Self {
         use helio_foliage_api::stats::{STORED_FILLED, STORED_MISSING, STORED_PAST_DISTANCE};
-        self.stats = Some((stats.clone(), [STORED_FILLED, STORED_MISSING, STORED_PAST_DISTANCE].map(|name| stats.slot(name))));
+        self.stats = Some((
+            stats.clone(),
+            [STORED_FILLED, STORED_MISSING, STORED_PAST_DISTANCE].map(|name| stats.slot(name)),
+        ));
         self
     }
 
@@ -897,7 +1012,9 @@ impl StoredCullPass {
 
     /// Takes the clusters asked for and kept once last frame's copy of them is mapped.
     fn follow_clades(&mut self) {
-        let Some((buffer, ready, mapping)) = self.clade_readback.as_mut() else { return };
+        let Some((buffer, ready, mapping)) = self.clade_readback.as_mut() else {
+            return;
+        };
         if !*mapping {
             buffer.map_read(Arc::clone(ready));
             *mapping = true;
@@ -909,7 +1026,9 @@ impl StoredCullPass {
         let words = {
             let view = buffer.slice(..20).get_mapped_range();
             view.map(|bytes| {
-                let word = |i: usize| u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
+                let word = |i: usize| {
+                    u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]])
+                };
                 [word(0), word(4), word(8), word(12), word(16)]
             })
             .unwrap_or_default()
@@ -930,7 +1049,10 @@ impl StoredCullPass {
     /// [`Self::LATE_HIZ`], and before every pass that reads the far plants of the list (the near
     /// plants' passes may run before it: no near plant is set aside). Taken once, before the first frame.
     pub fn late_pass(&mut self, device: &wgpu::Device) -> StoredCullLatePass {
-        debug_assert!(!self.held, "the second half is taken before the lists are made");
+        debug_assert!(
+            !self.held,
+            "the second half is taken before the lists are made"
+        );
         let link = Arc::new(LateLink::default());
         self.late = Some(Arc::clone(&link));
         let (decls, io) = CullLatePorts::declared(Vec::new());
@@ -996,7 +1118,9 @@ impl StoredCullPass {
             ended: 0,
             stats: None,
             clade_readback: None,
-            clade_readbacks: helio_core::gpu_cache::ReadbackPool::new("Stored Foliage Clade Readback"),
+            clade_readbacks: helio_core::gpu_cache::ReadbackPool::new(
+                "Stored Foliage Clade Readback",
+            ),
             layer_count: 0,
             sway: crate::StoredSway::off(device),
             active: false,
@@ -1023,7 +1147,10 @@ impl RenderPass for StoredCullPass {
     }
 
     fn diagnostics(&self) -> Option<String> {
-        let warnings = [stand_in_warning(self.stand_ins, self.drawn.clade_max_clusters), clade_warning(self.clade_asked, self.rows_capped)];
+        let warnings = [
+            stand_in_warning(self.stand_ins, self.drawn.clade_max_clusters),
+            clade_warning(self.clade_asked, self.rows_capped),
+        ];
         let warnings: Vec<String> = warnings.into_iter().flatten().collect();
         (!warnings.is_empty()).then(|| warnings.join("\n"))
     }
@@ -1061,19 +1188,34 @@ impl RenderPass for StoredCullPass {
             .io
             .pools
             .handle(ctx, STORED_LAYER_ROWS.name())
-            .map_or(0, |handle| (handle.buffer.size() / 4).saturating_sub(1) as u32);
+            .map_or(0, |handle| {
+                (handle.buffer.size() / 4).saturating_sub(1) as u32
+            });
         self.layer_count = rows.min(MAX_LAYERS);
         self.active = self.layer_count > 0
-            && self.io.pools.all(ctx, &[STORED_INSTANCES_BUFFER, STORED_CELLS_BUFFER, STORED_TYPES_BUFFER]);
+            && self.io.pools.all(
+                ctx,
+                &[
+                    STORED_INSTANCES_BUFFER,
+                    STORED_CELLS_BUFFER,
+                    STORED_TYPES_BUFFER,
+                ],
+            );
         if !self.active {
             self.listed_key = None;
             self.depth_origin = None;
             return Ok(());
         }
         let eye = ctx.camera_data.position_near;
-        let clade_eye = held_eye(self.clade_eye, ctx.world_origin + glam::DVec3::new(eye[0].into(), eye[1].into(), eye[2].into()));
+        let clade_eye = held_eye(
+            self.clade_eye,
+            ctx.world_origin + glam::DVec3::new(eye[0].into(), eye[1].into(), eye[2].into()),
+        );
         self.clade_eye = Some(clade_eye);
-        let capacity = self.vg_run.as_ref().map_or(0, VgRunOffers::cluster_capacity);
+        let capacity = self
+            .vg_run
+            .as_ref()
+            .map_or(0, VgRunOffers::cluster_capacity);
         let share = clade_clusters(live.clade_max_clusters, capacity);
         let budget = share.min(self.rows.cap());
         self.rows_capped = budget < share;
@@ -1088,32 +1230,44 @@ impl RenderPass for StoredCullPass {
             cell_capacity: CELL_CAPACITY,
             sway_lean: self.sway.lean_bound(),
             view_height: ctx.height as f32,
-            switch_pixels: self.switch.pixels,
+            switch_pixels: self.switch.size.at(ctx.render_scale()),
             dissolve_band: self.switch.dissolve_band,
             draw_distance: self.draw_distance,
             origin: {
                 // w: 1 while the virtual-geometry run cannot draw yet.
                 let mut origin = origin_of(ctx.world_origin);
-                let compiling = self.vg_gate.as_ref().is_some_and(|gate| !gate.pipelines_ready());
+                let compiling = self
+                    .vg_gate
+                    .as_ref()
+                    .is_some_and(|gate| !gate.pipelines_ready());
                 origin[3] = if compiling { 1.0 } else { 0.0 };
                 origin
             },
             points: [
                 // Points need the thumbs of each atlas: without them nothing would draw them.
-                if self.io.pools.handle(ctx, helio_mesh_api::IMPOSTOR_THUMBS.name()).is_some() {
-                    live.point_pixels
+                if self
+                    .io
+                    .pools
+                    .handle(ctx, helio_mesh_api::IMPOSTOR_THUMBS.name())
+                    .is_some()
+                {
+                    live.point_size.at(ctx.render_scale())
                 } else {
                     0.0
                 },
                 POINT_BAND,
-                live.thin_pixels,
+                live.thin_size.at(ctx.render_scale()),
                 budget as f32,
             ],
             clade_eye: {
                 let at = (clade_eye - ctx.world_origin).as_vec3();
                 [at.x, at.y, at.z, crate::stored_vg::PROXY_MAX_ERROR_PIXELS]
             },
-            stand_in_slots: if live.fill_missing_stand_ins { IMPOSTOR_MAX_SLOTS } else { 0 },
+            stand_in_slots: if live.fill_missing_stand_ins {
+                IMPOSTOR_MAX_SLOTS
+            } else {
+                0
+            },
             _pad: [0; 3],
         };
         self.frame_key = self.reuse.then(|| ListKey {
@@ -1147,19 +1301,27 @@ impl RenderPass for StoredCullPass {
             return Ok(());
         }
         let pool = |name: &'static str| {
-            self.io.pools.buffer(ctx, name).unwrap_or_else(|| self.placeholder_pool.clone())
+            self.io
+                .pools
+                .buffer(ctx, name)
+                .unwrap_or_else(|| self.placeholder_pool.clone())
         };
         // In the order of `StoredCullStages::POOLS`.
         let mut buffers = vec![ctx.camera.clone()];
         buffers.extend(StoredCullStages::POOLS[1..].iter().map(|name| pool(*name)));
         let hiz = if self.frame_uniforms.hiz_valid != 0 {
-            self.io.hiz.and_then(|hiz| ctx.try_view(hiz)).unwrap_or_else(|| self.open_depth.clone())
+            self.io
+                .hiz
+                .and_then(|hiz| ctx.try_view(hiz))
+                .unwrap_or_else(|| self.open_depth.clone())
         } else {
             self.open_depth.clone()
         };
         // The pools can be replaced when they grow, and the pyramid with the graph: rebuilt only then.
         let stale = self.bind_group.as_ref().is_none_or(|(held, depth, _)| {
-            *depth != hiz || held.len() != buffers.len() || held.iter().zip(&buffers).any(|(a, b)| a != b)
+            *depth != hiz
+                || held.len() != buffers.len()
+                || held.iter().zip(&buffers).any(|(a, b)| a != b)
         });
         if stale {
             // A pool replaced: the list is made again. A pyramid swapped alone leaves it as it is.
@@ -1169,7 +1331,9 @@ impl RenderPass for StoredCullPass {
             let pools: Vec<&wgpu::Buffer> = buffers.iter().collect();
             let pools: &[&wgpu::Buffer; StoredCullStages::POOLS.len()] =
                 pools.as_slice().try_into().expect("one buffer a pool");
-            let group = self.buffers.bind_group(ctx.device, &self.parts.bgl, &self.uniforms, &hiz, pools);
+            let group =
+                self.buffers
+                    .bind_group(ctx.device, &self.parts.bgl, &self.uniforms, &hiz, pools);
             self.bind_group = Some((buffers, hiz, group));
             if pools_moved {
                 self.listed_key = None;
@@ -1191,16 +1355,33 @@ impl RenderPass for StoredCullPass {
         // The graphics encoder: what reads the list is recorded there too.
         let mut encoder = ctx.graphics_cmds();
         // The gate is open while some layer draws with virtual geometry: without one there is no Clade.
-        let clades = self.vg_gate.as_ref().is_some_and(helio_mesh_api::VgRunGate::is_open);
-        self.parts.stages.record(&mut encoder, group, &self.buffers, clades);
+        let clades = self
+            .vg_gate
+            .as_ref()
+            .is_some_and(helio_mesh_api::VgRunGate::is_open);
+        self.parts
+            .stages
+            .record(&mut encoder, group, &self.buffers, clades);
         // Without a Clade the budget's words are the zeros they were cleared to.
         if self.clade_readback.is_none() {
             const _: () = assert!(CLADE_KEPT == CLADE_ASKED + 1);
             const _: () = assert!(StoredCullStages::W_FILLED == StoredCullStages::W_MISSING + 1);
             const _: () = assert!(StoredCullStages::W_ENDED == StoredCullStages::W_MISSING + 2);
             let buffer = self.clade_readbacks.get(ctx.device, 20);
-            encoder.copy_buffer_to_buffer(&self.buffers.clade, u64::from(CLADE_ASKED) * 4, &buffer, 0, 8);
-            encoder.copy_buffer_to_buffer(&self.buffers.work, u64::from(StoredCullStages::W_MISSING) * 4, &buffer, 8, 12);
+            encoder.copy_buffer_to_buffer(
+                &self.buffers.clade,
+                u64::from(CLADE_ASKED) * 4,
+                &buffer,
+                0,
+                8,
+            );
+            encoder.copy_buffer_to_buffer(
+                &self.buffers.work,
+                u64::from(StoredCullStages::W_MISSING) * 4,
+                &buffer,
+                8,
+                12,
+            );
             self.clade_readback = Some((buffer, Arc::new(AtomicBool::new(false)), false));
         }
         // What was set aside waits for the second half, with what this half culled with.
@@ -1283,7 +1464,12 @@ impl RenderPass for StoredCullLatePass {
     }
 
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
-        let Some(LatePending { buffers, mut pools, uniforms }) = self.link.take() else {
+        let Some(LatePending {
+            buffers,
+            mut pools,
+            uniforms,
+        }) = self.link.take()
+        else {
             // It would keep lists the first half has let go of.
             self.bind_group = None;
             return Ok(());
@@ -1291,15 +1477,20 @@ impl RenderPass for StoredCullLatePass {
         // The first half's lists are made and let go of together.
         pools.push(buffers.visible.clone());
         // Without this frame's pyramid nothing is proven hidden: everything set aside is listed.
-        let hiz = ctx.try_view(self.io.hiz).unwrap_or_else(|| self.open_depth.clone());
+        let hiz = ctx
+            .try_view(self.io.hiz)
+            .unwrap_or_else(|| self.open_depth.clone());
         let stale = self.bind_group.as_ref().is_none_or(|(held, depth, _)| {
-            *depth != hiz || held.len() != pools.len() || held.iter().zip(&pools).any(|(a, b)| a != b)
+            *depth != hiz
+                || held.len() != pools.len()
+                || held.iter().zip(&pools).any(|(a, b)| a != b)
         });
         if stale {
             let bound: Vec<&wgpu::Buffer> = pools[..StoredCullStages::POOLS.len()].iter().collect();
             let bound: &[&wgpu::Buffer; StoredCullStages::POOLS.len()] =
                 bound.as_slice().try_into().expect("one buffer a pool");
-            let group = buffers.bind_group(ctx.device, &self.parts.bgl, &self.uniforms, &hiz, bound);
+            let group =
+                buffers.bind_group(ctx.device, &self.parts.bgl, &self.uniforms, &hiz, bound);
             self.bind_group = Some((pools, hiz, group));
         }
         // Written here, not in `prepare`: the first half's uniforms are this frame's only once it ran.
@@ -1307,7 +1498,10 @@ impl RenderPass for StoredCullLatePass {
         ctx.queue.write_buffer(
             &self.uniforms,
             0,
-            bytemuck::bytes_of(&StoredCullUniforms { hiz_valid: 1, ..uniforms }),
+            bytemuck::bytes_of(&StoredCullUniforms {
+                hiz_valid: 1,
+                ..uniforms
+            }),
         );
         let (_, _, group) = self.bind_group.as_ref().expect("built above");
         let mut encoder = ctx.graphics_cmds();
@@ -1329,12 +1523,28 @@ mod tests {
 
     /// A `const NAME: u32 = <n>u;` of the cull's shader.
     fn shader_constant(name: &str) -> u32 {
-        let source = include_str!("../shaders/stored_cull.wgsl");
+        // The cull's own file and the snippet prepended to it.
+        let source = [
+            include_str!("../shaders/stored_cull.wgsl"),
+            helio_foliage_api::STORED_VISIBLE_SNIPPET.source,
+        ]
+        .concat();
         let declared = format!("const {name}: u32 = ");
-        let at = source.find(&declared).unwrap_or_else(|| panic!("no {name}")) + declared.len();
-        let digits: String = source[at..].chars().take_while(char::is_ascii_digit).collect();
-        assert!(source[at + digits.len()..].starts_with("u;"), "{name} is a u32 literal");
-        digits.parse().unwrap_or_else(|_| panic!("{name} has no value"))
+        let at = source
+            .find(&declared)
+            .unwrap_or_else(|| panic!("no {name}"))
+            + declared.len();
+        let digits: String = source[at..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        assert!(
+            source[at + digits.len()..].starts_with("u;"),
+            "{name} is a u32 literal"
+        );
+        digits
+            .parse()
+            .unwrap_or_else(|_| panic!("{name} has no value"))
     }
 
     /// The loops of the cull whose trip count the data decides are bounded by the constants the Rust
@@ -1342,7 +1552,10 @@ mod tests {
     #[test]
     fn the_shader_s_loop_bounds_are_the_rust_s() {
         assert_eq!(shader_constant("STORED_MAX_LAYERS"), MAX_LAYERS);
-        assert_eq!(shader_constant("STORED_MAX_CELLS_PER_LAYER"), helio_foliage_api::MAX_CELLS_PER_LAYER);
+        assert_eq!(
+            shader_constant("STORED_MAX_CELLS_PER_LAYER"),
+            helio_foliage_api::MAX_CELLS_PER_LAYER
+        );
         assert_eq!(shader_constant("WG_SIZE"), 64);
         // A layer's types are searched for the widest only up to a bound, past which the cell is not
         // bounded by a box at all.
@@ -1353,9 +1566,10 @@ mod tests {
     /// the second half's too.
     #[test]
     fn the_lists_are_held_only_with_a_stored_layer() {
-        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let (device, _queue) = crate::test_device::noop();
         let entry = std::mem::size_of::<StoredVisible>() as u64;
-        let mut pass = StoredCullPass::new(&device, ImpostorSwitch::default(), 0.0).with_list_capacity(4096);
+        let mut pass =
+            StoredCullPass::new(&device, ImpostorSwitch::default(), 0.0).with_list_capacity(4096);
         let _late = pass.late_pass(&device);
         let sizes = |pass: &StoredCullPass| {
             let b = &pass.buffers;
@@ -1385,9 +1599,15 @@ mod tests {
         for (name, word) in [
             ("W_CELLS_DISPATCH", StoredCullStages::W_CELLS_DISPATCH),
             ("W_HIDDEN_CELLS", StoredCullStages::W_HIDDEN_CELLS),
-            ("W_LATE_CELLS_DISPATCH", StoredCullStages::W_LATE_CELLS_DISPATCH),
+            (
+                "W_LATE_CELLS_DISPATCH",
+                StoredCullStages::W_LATE_CELLS_DISPATCH,
+            ),
             ("W_LATE_CELLS", StoredCullStages::W_LATE_CELLS),
-            ("W_LATE_PLANTS_DISPATCH", StoredCullStages::W_LATE_PLANTS_DISPATCH),
+            (
+                "W_LATE_PLANTS_DISPATCH",
+                StoredCullStages::W_LATE_PLANTS_DISPATCH,
+            ),
             ("W_LATE_PLANTS", StoredCullStages::W_LATE_PLANTS),
             ("W_HIDDEN_PLANTS", StoredCullStages::W_HIDDEN_PLANTS),
             ("W_RECOVERED_CELLS", StoredCullStages::W_RECOVERED_CELLS),
@@ -1401,7 +1621,9 @@ mod tests {
             assert_eq!(shader_constant(name), word, "{name}");
             assert!(word < StoredCullStages::WORK_WORDS, "{name}");
         }
-        assert!(include_str!("../shaders/stored_cull.wgsl").contains("work: array<atomic<u32>, 24>"));
+        assert!(
+            include_str!("../shaders/stored_cull.wgsl").contains("work: array<atomic<u32>, 24>")
+        );
         assert_eq!(StoredCullStages::WORK_WORDS, 24);
         // Each dispatch is three words that no counter shares.
         for dispatch in [
@@ -1434,13 +1656,31 @@ mod tests {
         assert_eq!(clade_warning((500, 500), false), None);
         let bins = clade_warning((900, 500), false).expect("over the budget");
         assert!(bins.starts_with("WARNING: ") && bins.contains("cluster budget"));
-        assert!(clade_warning((900, 500), true).unwrap().contains("buffer limit"));
+        assert!(clade_warning((900, 500), true)
+            .unwrap()
+            .contains("buffer limit"));
     }
 
     #[test]
     fn plants_nothing_draws_are_reported_and_filled_ones_are_not() {
-        assert_eq!(stand_in_warning(StandIns { missing: 0, filled: 40 }, 0), None);
-        let warning = stand_in_warning(StandIns { missing: 12, filled: 40 }, 5000).expect("plants are missing");
+        assert_eq!(
+            stand_in_warning(
+                StandIns {
+                    missing: 0,
+                    filled: 40
+                },
+                0
+            ),
+            None
+        );
+        let warning = stand_in_warning(
+            StandIns {
+                missing: 12,
+                filled: 40,
+            },
+            5000,
+        )
+        .expect("plants are missing");
         assert!(warning.starts_with("WARNING: Plants in view are missing. 12 plants"));
         assert!(warning.contains("Near Trees; now 5000)"));
     }
@@ -1456,11 +1696,20 @@ mod tests {
             ("CLADE_KEPT", budget::CLADE_KEPT),
             ("CLADE_CUT", budget::CLADE_CUT),
             ("CLADE_CANDIDATES", CLADE_WORDS),
-            ("CLADE_CANDIDATE_BIN_SHIFT", budget::CLADE_CANDIDATE_BIN_SHIFT),
+            (
+                "CLADE_CANDIDATE_BIN_SHIFT",
+                budget::CLADE_CANDIDATE_BIN_SHIFT,
+            ),
         ] {
             assert_eq!(shader_constant(name), word, "{name}");
         }
-        assert!([budget::CLADE_LISTED, budget::CLADE_ASKED, budget::CLADE_KEPT].iter().all(|word| *word < CLADE_CUT));
+        assert!([
+            budget::CLADE_LISTED,
+            budget::CLADE_ASKED,
+            budget::CLADE_KEPT
+        ]
+        .iter()
+        .all(|word| *word < CLADE_CUT));
     }
 
     /// The mark of a far point in the late list is a bit no listed entry uses: above the class bits,
@@ -1479,8 +1728,24 @@ mod tests {
     /// A list that will be kept is the same list whether or not this frame culled by depth.
     #[test]
     fn the_list_key_ignores_the_depth_flag() {
-        let uniforms = StoredCullUniforms { layer_count: 3, hiz_valid: 1, ..StoredCullUniforms::zeroed() };
-        assert_eq!(key_bytes(uniforms), key_bytes(StoredCullUniforms { hiz_valid: 0, ..uniforms }));
-        assert_ne!(key_bytes(uniforms), key_bytes(StoredCullUniforms { layer_count: 4, ..uniforms }));
+        let uniforms = StoredCullUniforms {
+            layer_count: 3,
+            hiz_valid: 1,
+            ..StoredCullUniforms::zeroed()
+        };
+        assert_eq!(
+            key_bytes(uniforms),
+            key_bytes(StoredCullUniforms {
+                hiz_valid: 0,
+                ..uniforms
+            })
+        );
+        assert_ne!(
+            key_bytes(uniforms),
+            key_bytes(StoredCullUniforms {
+                layer_count: 4,
+                ..uniforms
+            })
+        );
     }
 }

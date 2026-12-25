@@ -33,5 +33,8 @@ pulsar_scenedb = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+# `Device::noop`, the unit tests' device (src/test_device.rs).
+wgpu = { workspace = true, features = ["noop"] }
 # The expansion runs on a software adapter over a synthetic list (tests/stored_expand_gpu.rs).
 pollster = "0.4"
+naga = { version = "31", features = ["wgsl-in", "hlsl-out"] }

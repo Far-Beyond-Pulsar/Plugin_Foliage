@@ -180,6 +180,64 @@ pub fn gltf_size(json: &Value) -> Option<(f32, f32)> {
     (hi[1] > lo[1]).then_some((radius, height))
 }
 
+/// (radius, height) of the mesh `mesh` (project-relative) from the glTF beside it (`<mesh>.gltf`,
+/// else `<folder>.gltf`); a placeholder of 8 m by 16 m, with a warning, when there is none.
+pub fn mesh_size(root: &std::path::Path, mesh: &str) -> (f32, f32) {
+    let read = |path: std::path::PathBuf| {
+        gltf_size(&serde_json::from_slice(&engine_fs::virtual_fs::read_file(&path).ok()?).ok()?)
+    };
+    let path = root.join(mesh);
+    read(path.with_extension("gltf"))
+        .or_else(|| {
+            let folder = path.parent()?;
+            read(folder.join(folder.file_name()?).with_extension("gltf"))
+        })
+        .unwrap_or_else(|| {
+            tracing::warn!(
+                "no glTF size for {}: placeholder 8 m radius, 16 m height",
+                path.display()
+            );
+            (8.0, 16.0)
+        })
+}
+
+/// Writes each layer to a new file beside `level` (`<level>_<category>.foliage`, numbered where
+/// that exists) and returns `(category, file)`, the file relative to the project `root` when it is
+/// inside it. A file that already exists is never written over; on an error the files written
+/// before it stay.
+pub fn write_layers(
+    root: &std::path::Path,
+    level: &std::path::Path,
+    layers: &[ExtractedLayer],
+) -> Result<Vec<(String, String)>, String> {
+    if !engine_fs::sync_status::store().owns_files() {
+        return Err("another machine writes this shared project's files".into());
+    }
+    let folder = level.parent().ok_or("the level has no folder")?;
+    let stem = level
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .ok_or("the level has no name")?;
+    let mut written = Vec::new();
+    for layer in layers {
+        let mut path = folder.join(format!("{stem}_{}.foliage", layer.category));
+        let mut number = 2;
+        while engine_fs::virtual_fs::exists(&path)
+            .map_err(|error| format!("looking for '{}': {error}", path.display()))?
+        {
+            path = folder.join(format!("{stem}_{}_{number}.foliage", layer.category));
+            number += 1;
+        }
+        crate::stored::save(&path.to_string_lossy(), &layer.stored)?;
+        let named = path.strip_prefix(root).unwrap_or(&path);
+        written.push((
+            layer.category.clone(),
+            named.to_string_lossy().replace('\\', "/"),
+        ));
+    }
+    Ok(written)
+}
+
 /// A layer's cells must fit what the cull visits ([`MAX_CELLS_PER_LAYER`]): the cell edge doubles
 /// until they do.
 fn build_fitting(

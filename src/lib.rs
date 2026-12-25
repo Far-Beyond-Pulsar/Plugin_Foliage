@@ -15,7 +15,7 @@
 //!   features and their settings, the scene rows, the one-wind level rule
 //!   and the realtime redraw while foliage sways.
 //! - `editor` (with the `editor` feature): what the editor adds. The Foliage
-//!   tool mode, its palette saved with the level, and the level wind's
+//!   tool mode, and the level wind's
 //!   Create entry and World Settings section.
 //!
 //! Every registration names this crate as its origin
@@ -29,9 +29,16 @@
 // the plugin; a project enables it or not (`pulsar_plugins`).
 pulsar_plugins::installed!("pulsar-plugin.toml", build);
 
+// This root's text (`locales/`).
+#[cfg(feature = "editor")]
+rust_i18n::i18n!("locales", fallback = "en");
+
 /// Everything the plugin registers (runtime always, editor with the `editor`
 /// feature).
 pub fn build(p: &mut pulsar_plugins::PluginBuilder) {
+    // The property categories, translated where shown (`locales/`).
+    #[cfg(feature = "editor")]
+    pulsar_plugins::translations!(p);
     // The icon the editor shows beside this plugin (Extensions window).
     #[cfg(feature = "editor")]
     p.add(pulsar_plugins::PluginIcon {

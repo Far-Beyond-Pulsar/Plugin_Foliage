@@ -14,7 +14,7 @@ use std::sync::Arc;
 use engine_backend::scene::{
     SceneWorldExt, SpawnObject, Transform, TransformValue, Visibility, attachments,
 };
-use foliage_plugin::foliage_component::FoliageComponent;
+use foliage_plugin::foliage_component::{FoliageVolume, PlantType};
 use helio_core::ENTITY_GENERATIONS_KEY;
 use helio_scene_join::{
     BufferHandle, BufferKey, SceneBufferProjection, SceneDerivation, SceneDerivationContext,
@@ -147,6 +147,14 @@ fn at(position: [f64; 3]) -> Transform {
     })
 }
 
+/// A switched-on volume of `plants` with no file.
+fn volume(plants: Vec<PlantType>) -> FoliageVolume {
+    let mut volume = FoliageVolume::default();
+    volume.enabled = true;
+    volume.plants = plants;
+    volume
+}
+
 fn close(a: [f32; 4], b: [f32; 3]) -> bool {
     a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3)
 }
@@ -164,15 +172,14 @@ fn foliage_types_layers_and_wind_are_packed() {
     let mut scene = SceneDb::new();
     let bystander = place(&mut scene, "bystander", at([0.0; 3]));
     let grass = |density: f32, extent: f32, wind_speed: f32| {
-        let mut foliage = FoliageComponent::default();
-        foliage.general.enabled = true;
-        foliage.general.density = density;
-        foliage.placement.layer_extent = extent;
-        foliage.placement.altitude_min = -5.0;
-        foliage.placement.altitude_max = 50.0;
-        foliage.wind.wind_enabled = true;
-        foliage.wind.wind_speed = wind_speed;
-        foliage
+        let mut plant = PlantType::default();
+        plant.general.density = density;
+        plant.placement.layer_extent = extent;
+        plant.placement.altitude_min = -5.0;
+        plant.placement.altitude_max = 50.0;
+        plant.wind.wind_enabled = true;
+        plant.wind.wind_speed = wind_speed;
+        volume(vec![plant])
     };
     let meadow = place(&mut scene, "meadow", at([10.0, 3.0, -20.0]));
     let meadow =
@@ -260,6 +267,29 @@ fn foliage_types_layers_and_wind_are_packed() {
     let types: Vec<TypeRow> = join.read(&out, "foliage_types");
     assert!(types.iter().all(|row| row.density == 0.0), "nothing placed");
     let _ = lawn;
+
+    // One volume holding two plant types takes a row of each, in order.
+    scene
+        .world
+        .get_mut::<Visibility>(lawn_owner)
+        .unwrap()
+        .visible = true;
+    let mut plants = scene.world.get_mut::<FoliageVolume>(lawn).unwrap();
+    plants.plants.push(PlantType {
+        kind: foliage_plugin::foliage_component::BLOCKS_PLANT_KIND.to_string(),
+        general: foliage_plugin::foliage_component::GeneralFoliageProps {
+            density: 3.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    drop(plants);
+    let out = join.run(&mut scene);
+    let types: Vec<TypeRow> = join.read(&out, "foliage_types");
+    assert_eq!(
+        (types[0].density, types[1].density, types[2].density),
+        (4.0, 3.0, 0.0)
+    );
 }
 
 /// The foliage passes' one wind row (#1123): the first foliage component's
@@ -277,10 +307,9 @@ fn foliage_sways_in_the_global_wind_unless_it_opts_out() {
     };
     let mut scene = SceneDb::new();
     let grass = |wind_speed: f32| {
-        let mut foliage = FoliageComponent::default();
-        foliage.general.enabled = true;
-        foliage.wind.wind_speed = wind_speed;
-        foliage
+        let mut plant = PlantType::default();
+        plant.wind.wind_speed = wind_speed;
+        volume(vec![plant])
     };
     let meadow = place(&mut scene, "meadow", at([0.0; 3]));
     pulsar_world_registry::attach_value(&mut scene.world, meadow, grass(2.0)).unwrap();
@@ -326,10 +355,7 @@ fn foliage_sways_in_the_global_wind_unless_it_opts_out() {
         "a calm global wind is still the wind"
     );
 
-    scene
-        .world
-        .get_mut::<FoliageComponent>(lawn)
-        .unwrap()
+    scene.world.get_mut::<FoliageVolume>(lawn).unwrap().plants[0]
         .wind
         .use_global_wind = false;
     let out = join.run(&mut scene);
@@ -338,10 +364,7 @@ fn foliage_sways_in_the_global_wind_unless_it_opts_out() {
         5.0,
         "an opted-out component's own wind"
     );
-    scene
-        .world
-        .get_mut::<FoliageComponent>(lawn)
-        .unwrap()
+    scene.world.get_mut::<FoliageVolume>(lawn).unwrap().plants[0]
         .wind
         .use_global_wind = true;
 

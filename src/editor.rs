@@ -1,18 +1,18 @@
 //! What the foliage plugin registers for the editor (the `editor` feature):
-//! the Foliage tool mode and its palette, and the level wind's Create entry
+//! the Foliage tool mode, and the level wind's Create entry
 //! and World Settings section.
 
 use foliage_editor::labels;
 use foliage_editor::level_editor::{self, wind};
 use ui_level_editor::extend::{
-    CreateEntry, EditorData, LevelComponentSection, ToolModeRegistration,
+    CreateEntry, Interaction, LevelComponentSection, SaveHook, ToolModeRegistration,
 };
 
 /// Everything the plugin registers for the editor.
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     // ── Foliage mode ────────────────────────────────────────────────────────
 
-    // The Foliage tool mode: the palette of foliage sets and its brush.
+    // The Foliage tool mode: the brush over the volumes' meshes.
     p.add(ToolModeRegistration {
         origin: p.origin(),
         id: "foliage.mode",
@@ -20,12 +20,21 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         make: level_editor::foliage_mode,
     });
 
-    // The palette, saved in the level file's editor section.
-    p.add(EditorData {
+    // ── Edited plants ───────────────────────────────────────────────────────
+
+    // A brush stroke (paint, scatter, replace, erase) is one undo step once done.
+    p.add(Interaction {
         origin: p.origin(),
-        key: level_editor::FOLIAGE_SETS_KEY,
-        save: level_editor::save_foliage_sets,
-        load: level_editor::load_foliage_sets,
+        id: "foliage.stroke",
+        in_progress: level_editor::stroke::in_progress,
+        finish: level_editor::stroke::finish,
+    });
+
+    // Deleted, moved, painted and erased plants go to the volumes' files with the level.
+    p.add(SaveHook {
+        origin: p.origin(),
+        id: "foliage.plants",
+        before_save: |scene, _level| foliage_component::stored::save_edits(scene),
     });
 
     // ── The level's wind ────────────────────────────────────────────────────

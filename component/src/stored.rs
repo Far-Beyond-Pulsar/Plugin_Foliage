@@ -7,10 +7,16 @@
 //! only takes the finished `Arc` ([`bind`] runs during `World::pump_assets`),
 //! so a level's trees never cost a frame.
 
+mod brush_rule;
 mod draw_distance;
 #[cfg(feature = "gpu")]
+mod edit;
+#[cfg(feature = "gpu")]
 mod file;
+pub use brush_rule::*;
 pub use draw_distance::*;
+#[cfg(feature = "gpu")]
+pub use edit::*;
 #[cfg(feature = "gpu")]
 pub use file::*;
 
@@ -22,6 +28,11 @@ use helio_foliage_api::{
 use pulsar_scenedb::AssetId;
 use std::sync::Arc;
 
+/// A build that draws nothing edits no plants.
+#[cfg(not(feature = "gpu"))]
+#[derive(Clone, Debug)]
+pub enum VolumeEdit {}
+
 /// The class name level files use.
 pub const FOLIAGE_VOLUME_CLASS_NAME: &str = "FoliageVolume";
 /// The SceneDB asset kind of a stored foliage file.
@@ -32,9 +43,10 @@ pub const STORED_FOLIAGE_ASSET_KIND: &str = "pulsar.foliage.stored";
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct StoredLayerKey(pub u128);
 
-/// A foliage volume: plants of the `mesh` kind (trees, bushes, rocks) stored one
-/// by one in a binary file and drawn from their packed records without a level
-/// object each.
+/// A foliage volume: all of a level's foliage. Plants of the `mesh` kind (trees,
+/// bushes, rocks) are stored one by one in a binary file and drawn from their packed
+/// records without a level object each; procedural types (`plants`: blades and blocky
+/// grass) are placed on the GPU around the camera and pushed aside, swaying in the wind.
 #[engine_class(
     category = "Rendering",
     clone,
@@ -67,6 +79,18 @@ pub struct FoliageVolume {
     #[serde(default = "enabled")]
     pub receives_decals: bool,
 
+    /// The procedural plant types grown around the camera (blades, blocky grass), at most
+    /// [`crate::MAX_PLANT_TYPES`]. A volume with none draws only its file.
+    #[property]
+    #[serde(default)]
+    pub plants: Vec<crate::PlantType>,
+
+    /// How the Foliage brush puts each of the file's meshes down; a mesh without a rule takes
+    /// the defaults.
+    #[property]
+    #[serde(default)]
+    pub brush_rules: Vec<PlantBrushRule>,
+
     /// How far the plants of each kind are drawn. Their Clade, their impostor and the shadow they
     /// cast end at the same distance. Empty: every plant is drawn at any distance.
     #[property]
@@ -88,12 +112,12 @@ pub struct FoliageVolume {
 
     /// The plants, packed in one 16-byte slot each, two for one that hangs, is stretched or
     /// mirrored (`helio_foliage_api::StoredInstance`): the cells say which.
-    #[gpu(buffer = "foliage_stored_instances", mirror = Once, content_id = "key")]
+    #[gpu(buffer = "foliage_stored_instances", mirror = Once, content_id = "key", patch)]
     #[serde(skip)]
     pub instances: Arc<[StoredInstance]>,
 
     /// The cells, 32 bytes each (`helio_foliage_api::StoredCell`).
-    #[gpu(buffer = "foliage_stored_cells", mirror = Once, content_id = "key")]
+    #[gpu(buffer = "foliage_stored_cells", mirror = Once, content_id = "key", patch)]
     #[serde(skip)]
     pub cells: Arc<[StoredCell]>,
 
@@ -128,6 +152,19 @@ pub struct FoliageVolume {
     #[serde(skip)]
     pub cell_edge: f32,
 
+    /// What has been changed about the plants since the file was loaded (`stored::edit`).
+    #[serde(skip)]
+    pub edit: Option<Arc<VolumeEdit>>,
+
+    /// Edits of files this volume named before and names no more, at most one a file: a level save
+    /// still writes them, and naming the file again brings them back.
+    #[serde(skip)]
+    pub aside: Vec<Arc<VolumeEdit>>,
+
+    /// The `file` the arrays were loaded for: they lag behind `file` while its load is under way.
+    #[serde(skip)]
+    pub bound_file: String,
+
     /// The cell table the viewport pick walks, built on the first pick (stored_pick); a new file resets it.
     #[serde(skip)]
     pub pick: crate::stored_pick::LazyPickGrid,
@@ -145,6 +182,8 @@ impl Default for FoliageVolume {
             enabled: false,
             virtual_geometry: false,
             receives_decals: true,
+            plants: Vec::new(),
+            brush_rules: Vec::new(),
             draw_distances: Vec::new(),
             asset: AssetId::ZERO,
             key: StoredLayerKey::default(),
@@ -157,15 +196,33 @@ impl Default for FoliageVolume {
             types: Arc::default(),
             kind_counts: Arc::from([]),
             cell_edge: 0.0,
+            edit: None,
+            aside: Vec::new(),
+            bound_file: String::new(),
             pick: Default::default(),
         }
     }
 }
 
-#[world_component(decode = decode, property_written = property_written)]
+#[world_component(
+    decode = decode,
+    property_written = property_written,
+    carry_over = carry_over
+)]
 impl FoliageVolume {}
 
 impl FoliageVolume {
+    /// A switched-on volume drawing `file` (project-relative), loading it.
+    pub fn naming(file: String) -> Self {
+        let mut volume = Self {
+            file,
+            enabled: true,
+            ..Self::default()
+        };
+        attach(&mut volume);
+        volume
+    }
+
     /// The meshes' geometry the layer asks for: `(mesh asset, materials)` of each type, keyed by
     /// `helio_mesh_api::owned_geometry_key`. Empty unless the layer draws near plants with virtual
     /// geometry (`virtual_geometry`), so a layer without it asks the meshes' host for nothing.
@@ -233,6 +290,15 @@ fn property_written(component: &mut FoliageVolume, property: Option<&str>) {
     if matches!(property, Some("receives_decals" | "draw_distances")) {
         component.lay_out_types();
     }
+}
+
+/// The volume being replaced hands its unsaved plant edits to the one taking its place
+/// (`stored::edit`): the data a component decodes from never holds them.
+fn carry_over(previous: &FoliageVolume, next: &mut FoliageVolume) {
+    #[cfg(feature = "gpu")]
+    next.take_edits(previous);
+    #[cfg(not(feature = "gpu"))]
+    let _ = (previous, next);
 }
 
 /// The asset a component names, declared so the world loads it.

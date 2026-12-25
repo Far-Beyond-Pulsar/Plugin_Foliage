@@ -31,16 +31,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use bytemuck::{Pod, Zeroable};
-use helio_foliage_api::{MAX_CELLS_PER_LAYER, MAX_LAYERS, STORED_CELLS_BUFFER, STORED_CELLS_HANDLES, STORED_INSTANCES_BUFFER,
-    STORED_INSTANCES_HANDLES, STORED_LAYER_ROWS, STORED_TYPES_BUFFER, STORED_TYPES_HANDLES, STORED_TYPE_ATLAS};
+use helio_foliage_api::{
+    MAX_CELLS_PER_LAYER, MAX_LAYERS, STORED_CELLS_BUFFER, STORED_CELLS_HANDLES,
+    STORED_INSTANCES_BUFFER, STORED_INSTANCES_HANDLES, STORED_LAYER_ROWS, STORED_TYPES_BUFFER,
+    STORED_TYPES_HANDLES, STORED_TYPE_ATLAS,
+};
 use helio_mesh_api::{
-    ShadowCasterSource, ShadowSourceFrame, ShadowSourceJob, ShadowSourceLists, IMPOSTOR_MAX_SLOTS, IMPOSTOR_READY,
-    MAX_SOURCE_FACES,
+    ShadowCasterSource, ShadowSourceFrame, ShadowSourceJob, ShadowSourceLists, IMPOSTOR_MAX_SLOTS,
+    IMPOSTOR_READY, MAX_SOURCE_FACES,
 };
 
 use crate::stored_expand::{
-    expand_layout, expand_pipelines, next_rows, record_expand, StoredExpandBuffers, StoredExpandInputs,
-    StoredExpandStages, DEFAULT_INSTANCE_CAPACITY,
+    expand_layout, expand_pipelines, next_rows, record_expand, StoredExpandBuffers,
+    StoredExpandInputs, StoredExpandStages, DEFAULT_INSTANCE_CAPACITY,
 };
 use crate::stored_pass::{pools_signature, CELL_CAPACITY};
 
@@ -68,12 +71,18 @@ pub struct StoredSunShadows {
 /// the media, the flare and the transparent surfaces, which the trace never reaches, and without the
 /// plants in the faces fog has no shafts through a canopy. Where the maps shadow the surfaces the
 /// plants stay out of them, or every surface under a crown would be shaded twice.
-pub fn stored_sun_shadows(settings: &crate::FoliageSettings, surfaces_traced: bool) -> StoredSunShadows {
+pub fn stored_sun_shadows(
+    settings: &crate::FoliageSettings,
+    surfaces_traced: bool,
+) -> StoredSunShadows {
     if !settings.stored_shadows {
         return StoredSunShadows::default();
     }
     let traced = settings.stored_traced_shadows;
-    StoredSunShadows { traced, faces: !traced || (settings.stored_traced_in_maps && surfaces_traced) }
+    StoredSunShadows {
+        traced,
+        faces: !traced || (settings.stored_traced_in_maps && surfaces_traced),
+    }
 }
 
 /// The snippets `stored_shadow.wgsl` is compiled with.
@@ -97,9 +106,14 @@ pub const LIMITS_EYE_STEP: f64 = 16.0;
 /// The point draw distances are measured from and the metres added to them, as the casters' shaders take them:
 /// `eye` (world space) relative to `origin`. `None`: no plant has a distance, and none is left out.
 pub(crate) fn limits_eye(eye: Option<glam::DVec3>, origin: [f32; 4]) -> [f32; 4] {
-    let Some(eye) = eye else { return [0.0, 0.0, 0.0, 1e30] };
+    let Some(eye) = eye else {
+        return [0.0, 0.0, 0.0, 1e30];
+    };
     let origin = glam::Vec4::from_array(origin).truncate().as_dvec3();
-    (eye - origin).as_vec3().extend(LIMITS_EYE_STEP as f32).to_array()
+    (eye - origin)
+        .as_vec3()
+        .extend(LIMITS_EYE_STEP as f32)
+        .to_array()
 }
 
 /// Mirrors `ShadowCullParams` (64 bytes): one job's face and the frame's constants.
@@ -159,7 +173,10 @@ pub struct StoredShadowStages {
 }
 
 /// The stages' pipelines over `bgl`.
-pub fn shadow_cull_pipelines(device: &wgpu::Device, bgl: &wgpu::BindGroupLayout) -> StoredShadowStages {
+pub fn shadow_cull_pipelines(
+    device: &wgpu::Device,
+    bgl: &wgpu::BindGroupLayout,
+) -> StoredShadowStages {
     let module = helio_core::shader::module_with(
         device,
         "Stored Foliage Shadow Cull Shader",
@@ -181,7 +198,11 @@ pub fn shadow_cull_pipelines(device: &wgpu::Device, bgl: &wgpu::BindGroupLayout)
             cache: None,
         })
     };
-    StoredShadowStages { begin: pipeline("cs_begin"), cells: pipeline("cs_cells"), plants: pipeline("cs_plants") }
+    StoredShadowStages {
+        begin: pipeline("cs_begin"),
+        cells: pipeline("cs_cells"),
+        plants: pipeline("cs_plants"),
+    }
 }
 
 /// What the cull works on, besides the faces: the stored pools and the atlases' tables, taken from
@@ -283,7 +304,12 @@ fn visible_buffer(device: &wgpu::Device, rows: u32) -> wgpu::Buffer {
 impl Resources {
     fn new(device: &wgpu::Device, rows: u32) -> Self {
         let buffer = |label: &str, size: u64, usage: wgpu::BufferUsages| {
-            device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage,
+                mapped_at_creation: false,
+            })
         };
         let cull_bgl = shadow_cull_layout(device);
         let expand_bgl = expand_layout(device);
@@ -294,7 +320,11 @@ impl Resources {
                 JOB_STRIDE * MAX_SOURCE_FACES as u64,
                 wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             ),
-            cell_list: buffer("Stored Foliage Shadow Cell List", u64::from(CELL_CAPACITY) * 8, wgpu::BufferUsages::STORAGE),
+            cell_list: buffer(
+                "Stored Foliage Shadow Cell List",
+                u64::from(CELL_CAPACITY) * 8,
+                wgpu::BufferUsages::STORAGE,
+            ),
             cell_args: buffer(
                 "Stored Foliage Shadow Cell Args",
                 16,
@@ -367,7 +397,9 @@ impl StoredShadowSource {
                 shrink_after: 0,
                 quiet_builds: 0,
                 revision: 0,
-                readbacks: helio_core::gpu_cache::ReadbackPool::new("Stored Foliage Shadow Readback"),
+                readbacks: helio_core::gpu_cache::ReadbackPool::new(
+                    "Stored Foliage Shadow Readback",
+                ),
                 readback: None,
                 last_plants: 0,
                 last_faces: 0,
@@ -442,14 +474,36 @@ impl Inner {
         self.readback = None;
         // Word 0 of a face's counters counts every plant it reached, listed or not.
         const FACE_WORDS: usize = COUNTER_BYTES as usize / 4;
-        let wanted = words.as_chunks::<FACE_WORDS>().0.iter().map(|face| face[0]).max().unwrap_or(0);
+        let wanted = words
+            .as_chunks::<FACE_WORDS>()
+            .0
+            .iter()
+            .map(|face| face[0])
+            .max()
+            .unwrap_or(0);
         self.last_plants = wanted;
         self.last_faces = words.len() as u32 / (COUNTER_BYTES as u32 / 4);
-        self.last_sum = words.as_chunks::<FACE_WORDS>().0.iter().fold(0u32, |all, face| all.saturating_add(face[0]));
-        let (rows, quiet) = next_rows(self.rows, wanted, self.row_limit, self.quiet_builds, self.shrink_after);
+        self.last_sum = words
+            .as_chunks::<FACE_WORDS>()
+            .0
+            .iter()
+            .fold(0u32, |all, face| all.saturating_add(face[0]));
+        let (rows, quiet) = next_rows(
+            self.rows,
+            wanted,
+            self.row_limit,
+            self.quiet_builds,
+            self.shrink_after,
+        );
         self.quiet_builds = quiet;
         if rows != self.rows {
-            log::info!("stored foliage shadows: rows {} -> {} ({} wanted, budget {})", self.rows, rows, wanted, self.row_limit);
+            log::info!(
+                "stored foliage shadows: rows {} -> {} ({} wanted, budget {})",
+                self.rows,
+                rows,
+                wanted,
+                self.row_limit
+            );
             self.rows = rows;
             self.revision += 1;
             if let Some(resources) = self.resources.as_mut() {
@@ -471,7 +525,12 @@ impl ShadowCasterSource for StoredShadowSource {
         let mut inner = self.lock();
         inner.frame = None;
         let jobs = &jobs[..jobs.len().min(MAX_SOURCE_FACES)];
-        let Some((layer_count, eye)) = inner.pools.as_ref().map(|pools| (pools.layer_count(), limits_eye(pools.limits_eye, frame.origin))) else {
+        let Some((layer_count, eye)) = inner.pools.as_ref().map(|pools| {
+            (
+                pools.layer_count(),
+                limits_eye(pools.limits_eye, frame.origin),
+            )
+        }) else {
             return;
         };
         if layer_count == 0 || jobs.is_empty() {
@@ -486,9 +545,15 @@ impl ShadowCasterSource for StoredShadowSource {
         // A readback is started when none is in flight: each face's counters are copied into it as
         // the face is listed.
         if inner.readback.is_none() {
-            let buffer = inner.readbacks.get(device, COUNTER_BYTES * MAX_SOURCE_FACES as u64);
-            inner.readback =
-                Some(Readback { buffer, ready: Arc::new(AtomicBool::new(false)), mapping: false, jobs: jobs.len() });
+            let buffer = inner
+                .readbacks
+                .get(device, COUNTER_BYTES * MAX_SOURCE_FACES as u64);
+            inner.readback = Some(Readback {
+                buffer,
+                ready: Arc::new(AtomicBool::new(false)),
+                mapping: false,
+                jobs: jobs.len(),
+            });
         }
         let resources = inner.resources.as_ref().expect("made above");
         for (index, job) in jobs.iter().enumerate() {
@@ -502,10 +567,16 @@ impl ShadowCasterSource for StoredShadowSource {
                 origin: frame.origin,
                 eye,
             };
-            (frame.write)(&resources.params, index as u64 * JOB_STRIDE, bytemuck::bytes_of(&params));
+            (frame.write)(
+                &resources.params,
+                index as u64 * JOB_STRIDE,
+                bytemuck::bytes_of(&params),
+            );
         }
         // One band: a face orders nothing by depth, and thinning is off.
-        let uniforms = resources.expand.uniforms_banded(rows, false, frame.origin, 1);
+        let uniforms = resources
+            .expand
+            .uniforms_banded(rows, false, frame.origin, 1);
         (frame.write)(&resources.expand.uniforms, 0, bytemuck::bytes_of(&uniforms));
         inner.frame = Some(Frame {
             shadow_matrices: frame.shadow_matrices.clone(),
@@ -522,7 +593,11 @@ impl ShadowCasterSource for StoredShadowSource {
     ) -> Option<ShadowSourceLists> {
         let mut inner = self.lock();
         let inner = &mut *inner;
-        let (pools, frame, resources) = (inner.pools.as_ref()?, inner.frame.as_ref()?, inner.resources.as_mut()?);
+        let (pools, frame, resources) = (
+            inner.pools.as_ref()?,
+            inner.frame.as_ref()?,
+            inner.resources.as_mut()?,
+        );
         if job >= frame.jobs {
             return None;
         }
@@ -542,7 +617,11 @@ impl ShadowCasterSource for StoredShadowSource {
             resources.counters.clone(),
             resources.visible.clone(),
         ];
-        if resources.cull_group.as_ref().is_none_or(|(buffers, _)| *buffers != held) {
+        if resources
+            .cull_group
+            .as_ref()
+            .is_none_or(|(buffers, _)| *buffers != held)
+        {
             let entries: Vec<_> = held
                 .iter()
                 .enumerate()
@@ -553,7 +632,9 @@ impl ShadowCasterSource for StoredShadowSource {
                         wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                             buffer,
                             offset: 0,
-                            size: wgpu::BufferSize::new(std::mem::size_of::<StoredShadowParams>() as u64),
+                            size: wgpu::BufferSize::new(
+                                std::mem::size_of::<StoredShadowParams>() as u64
+                            ),
                         })
                     } else {
                         buffer.as_entire_binding()
@@ -577,7 +658,11 @@ impl ShadowCasterSource for StoredShadowSource {
             pools.type_atlas.clone(),
             pools.ready.clone(),
         ];
-        if resources.expand_group.as_ref().is_none_or(|(buffers, _)| *buffers != expand_held) {
+        if resources
+            .expand_group
+            .as_ref()
+            .is_none_or(|(buffers, _)| *buffers != expand_held)
+        {
             let group = resources.expand.bind_group(
                 device,
                 &resources.expand_bgl,
@@ -622,9 +707,24 @@ impl ShadowCasterSource for StoredShadowSource {
             pass.set_pipeline(&resources.stages.plants);
             pass.dispatch_workgroups_indirect(&resources.cell_dispatch, 0);
         }
-        record_expand(cmds, &resources.expand_stages, expand_group, &resources.expand);
-        if let Some(readback) = inner.readback.as_ref().filter(|readback| job < readback.jobs && !readback.mapping) {
-            cmds.copy_buffer_to_buffer(&resources.counters, 0, &readback.buffer, job as u64 * COUNTER_BYTES, COUNTER_BYTES);
+        record_expand(
+            cmds,
+            &resources.expand_stages,
+            expand_group,
+            &resources.expand,
+        );
+        if let Some(readback) = inner
+            .readback
+            .as_ref()
+            .filter(|readback| job < readback.jobs && !readback.mapping)
+        {
+            cmds.copy_buffer_to_buffer(
+                &resources.counters,
+                0,
+                &readback.buffer,
+                job as u64 * COUNTER_BYTES,
+                COUNTER_BYTES,
+            );
         }
         Some(ShadowSourceLists {
             instances: resources.expand.instances.clone(),
@@ -640,9 +740,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_parameters_are_the_shaders_forty_eight_bytes_and_a_job_has_room_for_them() {
-        assert_eq!(std::mem::size_of::<StoredShadowParams>(), 48);
-        const { assert!(JOB_STRIDE >= 48 && JOB_STRIDE.is_multiple_of(256)) };
+    fn the_parameters_are_the_shaders_sixty_four_bytes_and_a_job_has_room_for_them() {
+        assert_eq!(std::mem::size_of::<StoredShadowParams>(), 64);
+        const { assert!(JOB_STRIDE >= 64 && JOB_STRIDE.is_multiple_of(256)) };
         assert_eq!(std::mem::offset_of!(StoredShadowParams, origin), 32);
     }
 
@@ -657,19 +757,40 @@ mod tests {
     #[test]
     fn traced_plants_reach_the_faces_only_where_rays_shadow_the_surfaces() {
         let settings = crate::FoliageSettings::default();
-        let both = StoredSunShadows { traced: true, faces: true };
-        let traced_only = StoredSunShadows { traced: true, faces: false };
+        let both = StoredSunShadows {
+            traced: true,
+            faces: true,
+        };
+        let traced_only = StoredSunShadows {
+            traced: true,
+            faces: false,
+        };
         // The bench case: traced plants, rays on the surfaces: the maps (fog, flare) hold them too.
         assert_eq!(stored_sun_shadows(&settings, true), both);
         // The maps shadow the surfaces: the traced term alone, never both.
         assert_eq!(stored_sun_shadows(&settings, false), traced_only);
-        let off = crate::FoliageSettings { stored_traced_in_maps: false, ..settings };
+        let off = crate::FoliageSettings {
+            stored_traced_in_maps: false,
+            ..settings
+        };
         assert_eq!(stored_sun_shadows(&off, true), traced_only);
-        let untraced = crate::FoliageSettings { stored_traced_shadows: false, ..settings };
+        let untraced = crate::FoliageSettings {
+            stored_traced_shadows: false,
+            ..settings
+        };
         for surfaces_traced in [false, true] {
-            assert_eq!(stored_sun_shadows(&untraced, surfaces_traced), StoredSunShadows { traced: false, faces: true });
+            assert_eq!(
+                stored_sun_shadows(&untraced, surfaces_traced),
+                StoredSunShadows {
+                    traced: false,
+                    faces: true
+                }
+            );
         }
-        let none = crate::FoliageSettings { stored_shadows: false, ..settings };
+        let none = crate::FoliageSettings {
+            stored_shadows: false,
+            ..settings
+        };
         assert_eq!(stored_sun_shadows(&none, true), StoredSunShadows::default());
     }
 

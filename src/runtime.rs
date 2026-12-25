@@ -3,7 +3,11 @@
 
 use engine_backend::scene::level_rules::LevelSingletonRegistration;
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
-use foliage_component::{FoliageComponent, FoliageVolume, WIND_CLASS_NAME, WindComponent};
+use foliage_component::{
+    BLADES_PLANT_KIND, BLOCKS_PLANT_KIND, FoliageVolume, MESH_PLANT_KIND, PlantKindRegistration,
+    WIND_CLASS_NAME, WindComponent,
+};
+use helio_foliage_api::FoliageKind;
 
 /// Everything the plugin registers for a game (and the editor).
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
@@ -17,9 +21,23 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     // ── Component classes ───────────────────────────────────────────────────
 
     p.components()
-        .class::<FoliageComponent>(ClassSpec::default())
         .class::<WindComponent>(ClassSpec::default())
         .class::<FoliageVolume>(ClassSpec::default());
+
+    // ── Plant kinds ─────────────────────────────────────────────────────────
+
+    for (id, label, procedural) in [
+        (MESH_PLANT_KIND, "Mesh", None),
+        (BLADES_PLANT_KIND, "Blades", Some(FoliageKind::Blade)),
+        (BLOCKS_PLANT_KIND, "Blocks", Some(FoliageKind::Block)),
+    ] {
+        p.add(PlantKindRegistration {
+            origin: p.origin(),
+            id,
+            label,
+            procedural,
+        });
+    }
 
     // ── Level rules ─────────────────────────────────────────────────────────
 
@@ -43,6 +61,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use foliage_component::{FoliageSourceRow, PlantType};
 
     #[cfg(feature = "gpu")]
     #[test]
@@ -66,10 +85,18 @@ mod tests {
     }
 
     #[test]
+    fn registers_its_plant_kinds() {
+        for id in [MESH_PLANT_KIND, BLADES_PLANT_KIND, BLOCKS_PLANT_KIND] {
+            let kind = foliage_component::plant_kind(id).expect("registered");
+            assert_eq!(kind.origin, pulsar_plugins::origin!());
+        }
+    }
+
+    #[test]
     fn registers_under_its_class_name() {
         assert_eq!(
-            pulsar_world_registry::component_id_for_class("FoliageComponent"),
-            Some(pulsar_scenedb::component_id::<FoliageComponent>())
+            pulsar_world_registry::component_id_for_class("FoliageVolume"),
+            Some(pulsar_scenedb::component_id::<FoliageVolume>())
         );
     }
 
@@ -92,5 +119,44 @@ mod tests {
                 "{summary:?}"
             );
         }
+    }
+
+    /// Which kinds are procedural is the registrations' to say, so this lives beside them.
+    #[test]
+    fn a_volume_holds_a_record_a_procedural_type() {
+        let mut volume = FoliageVolume::default();
+        volume.enabled = true;
+        let mut plant = PlantType::default();
+        plant.general.density = 12.0;
+        plant.placement.layer_extent = 25.0;
+        let mut off = PlantType::default();
+        off.general.enabled = false;
+        let mut stored = PlantType::default();
+        stored.kind = MESH_PLANT_KIND.to_string();
+        volume.plants = vec![off, plant.clone(), stored];
+        let row = FoliageSourceRow::of(&volume);
+        let foliage_type = plant.type_row().expect("blades are procedural");
+        let type_bytes = bytemuck::bytes_of(&foliage_type);
+        assert_eq!(
+            &bytemuck::bytes_of(&row.records[0])[..type_bytes.len()],
+            type_bytes
+        );
+        assert_eq!(
+            row.records[0][0],
+            12.0_f32.to_bits(),
+            "density first: the join's gate"
+        );
+        assert_eq!(
+            row.records[0][32],
+            25.0_f32.to_bits(),
+            "the layer after the type"
+        );
+        assert!(
+            row.records[1].iter().all(|word| *word == 0),
+            "a stored kind is no record"
+        );
+        volume.enabled = false;
+        let row = FoliageSourceRow::of(&volume);
+        assert!(bytemuck::bytes_of(&row).iter().all(|byte| *byte == 0));
     }
 }

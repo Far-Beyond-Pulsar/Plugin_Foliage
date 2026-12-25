@@ -5,21 +5,20 @@
 //! (`helio_mesh_api::IMPOSTOR_THUMBS`, 16 x 16 texels a view); a plant whose atlas has none published draws nothing
 //! here.
 
-use helio_core::graph::ports::{Buffer, Io, Opt, Port, PortDecl, Ports};
-use helio_core::{PassIo, PortReads};
 use crate::stored_pass::PoolPorts;
-use helio_foliage_api::{STORED_CELLS, STORED_INSTANCES, STORED_TYPES};
 use bytemuck::{Pod, Zeroable};
+use helio_core::graph::ports::{Buffer, Io, Opt, Port, PortDecl, Ports};
 use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
+use helio_core::{PassIo, PortReads};
+use helio_foliage_api::{STORED_CELLS, STORED_INSTANCES, STORED_TYPES};
 use helio_foliage_api::{
-    STORED_CELLS_BUFFER, STORED_COUNTERS, STORED_INSTANCES_BUFFER, STORED_TYPES_BUFFER, STORED_TYPES_HANDLES,
-    STORED_TYPE_ATLAS, STORED_VISIBLE, VISIBLE_CAPACITY,
-    STORED_POINTS_DEPTH, STORED_POINTS_PIXELS,
+    STORED_CELLS_BUFFER, STORED_COUNTERS, STORED_INSTANCES_BUFFER, STORED_POINTS_DEPTH,
+    STORED_POINTS_PIXELS, STORED_TYPES_BUFFER, STORED_TYPES_HANDLES, STORED_TYPE_ATLAS,
+    STORED_VISIBLE, VISIBLE_CAPACITY,
 };
 use helio_mesh_api::{IMPOSTOR_MEAN, IMPOSTOR_READY, IMPOSTOR_THUMBS};
 
 use crate::stored_pass::origin_of;
-
 
 /// The snippets `stored_points.wgsl` is compiled with.
 pub const STORED_POINTS_SNIPPETS: [helio_core::shader::ShaderSnippet; 7] = [
@@ -138,9 +137,16 @@ pub struct StoredPointsBuffers {
 impl StoredPointsBuffers {
     pub fn new(device: &wgpu::Device, pixel_count: u32) -> Self {
         let pixel_count = pixel_count.max(1);
-        let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
+        let storage = wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_DST
+            | wgpu::BufferUsages::COPY_SRC;
         let buffer = |label: &str, size: u64, usage: wgpu::BufferUsages| {
-            device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage,
+                mapped_at_creation: false,
+            })
         };
         Self {
             uniforms: buffer(
@@ -149,7 +155,11 @@ impl StoredPointsBuffers {
                 wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             ),
             dispatch: buffer("Stored Points Dispatch", 16, storage),
-            dispatch_args: buffer("Stored Points Dispatch Args", 16, wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST),
+            dispatch_args: buffer(
+                "Stored Points Dispatch Args",
+                16,
+                wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+            ),
             depth: buffer("Stored Points Depth", u64::from(pixel_count) * 4, storage),
             ids: buffer("Stored Points Ids", u64::from(pixel_count) * 4, storage),
             pixels: buffer("Stored Points Pixels", u64::from(pixel_count) * 16, storage),
@@ -174,9 +184,17 @@ pub struct StoredPointsInputs<'a> {
 }
 
 impl StoredPointsBuffers {
-    pub fn bind_group(&self, device: &wgpu::Device, layout: &wgpu::BindGroupLayout, i: &StoredPointsInputs<'_>) -> wgpu::BindGroup {
+    pub fn bind_group(
+        &self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        i: &StoredPointsInputs<'_>,
+    ) -> wgpu::BindGroup {
         fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
-            wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }
+            wgpu::BindGroupEntry {
+                binding,
+                resource: buffer.as_entire_binding(),
+            }
         }
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Stored Foliage Points BG"),
@@ -234,7 +252,11 @@ pub fn record_points(
     pass.dispatch_workgroups_indirect(&buffers.dispatch_args, 0);
     let groups = buffers.pixel_count.div_ceil(WORKGROUP);
     pass.set_pipeline(&stages.pack);
-    pass.dispatch_workgroups(groups.min(DISPATCH_X), groups.div_ceil(DISPATCH_X).max(1), 1);
+    pass.dispatch_workgroups(
+        groups.min(DISPATCH_X),
+        groups.div_ceil(DISPATCH_X).max(1),
+        1,
+    );
 }
 
 /// The pass: after the cull, before the G-buffer draws.
@@ -319,8 +341,10 @@ impl RenderPass for StoredPointsPass {
     /// A member while far plants are drawn as points.
     fn is_member(&mut self, scene: &mut helio_core::SceneContent<'_>) -> bool {
         // With no layer drawn (all hidden) there is no list to rasterize, and nothing to clear for.
-        self.live.get().point_pixels > 0.0
-            && scene.scene_buffers().is_some_and(crate::stored_pass::lists_layers)
+        self.live.get().point_size.0 > 0.0
+            && scene
+                .scene_buffers()
+                .is_some_and(crate::stored_pass::lists_layers)
     }
 
     fn on_leave(&mut self, device: &wgpu::Device) {
@@ -357,7 +381,8 @@ impl RenderPass for StoredPointsPass {
         // The per-pixel buffers follow the target.
         if self.size != (ctx.width, ctx.height) {
             self.size = (ctx.width, ctx.height);
-            self.buffers = StoredPointsBuffers::new(ctx.device, ctx.width.saturating_mul(ctx.height));
+            self.buffers =
+                StoredPointsBuffers::new(ctx.device, ctx.width.saturating_mul(ctx.height));
             self.bind_group = None;
         }
         self.uniforms = StoredPointsUniforms {
@@ -366,7 +391,11 @@ impl RenderPass for StoredPointsPass {
             frame: ctx.frame_num as u32,
             origin: origin_of(ctx.world_origin),
         };
-        ctx.write_buffer(&self.buffers.uniforms, 0, bytemuck::bytes_of(&self.uniforms));
+        ctx.write_buffer(
+            &self.buffers.uniforms,
+            0,
+            bytemuck::bytes_of(&self.uniforms),
+        );
         Ok(())
     }
 
@@ -399,7 +428,8 @@ impl RenderPass for StoredPointsPass {
             pool(IMPOSTOR_READY.name()),
             pool(IMPOSTOR_MEAN.name()),
             pool(IMPOSTOR_THUMBS.name()),
-        ) else {
+        )
+        else {
             return Ok(());
         };
         let held = vec![
@@ -457,14 +487,28 @@ mod tests {
     /// by the square of its distance over its depth, 4 where the view is 120 degrees across.
     #[test]
     fn the_span_holds_the_widest_point() {
-        let line = STORED_POINTS_SOURCE.lines().find(|l| l.starts_with("const MAX_SPAN: i32 = ")).expect("the shader's bound");
-        let span: f32 = line.trim_start_matches("const MAX_SPAN: i32 = ").trim_end_matches(';').parse().expect("a number");
-        let handover = crate::FOLIAGE.setting("far_point_size").expect("the setting");
+        let line = STORED_POINTS_SOURCE
+            .lines()
+            .find(|l| l.starts_with("const MAX_SPAN: i32 = "))
+            .expect("the shader's bound");
+        let span: f32 = line
+            .trim_start_matches("const MAX_SPAN: i32 = ")
+            .trim_end_matches(';')
+            .parse()
+            .expect("a number");
+        let handover = crate::FOLIAGE
+            .setting("far_point_size")
+            .expect("the setting");
         // At most as many render pixels as display pixels: frames are never larger than the display.
         let helio_settings::Kind::Number { max, .. } = handover.kind else {
             panic!("a number of pixels");
         };
-        let widest = max as f32 * (1.0 + crate::stored_pass::POINT_BAND) * std::f32::consts::SQRT_2 * 4.0 + 1.0;
-        assert!(span >= widest, "a point {widest} pixels wide is cut to {span}");
+        let widest =
+            max as f32 * (1.0 + crate::stored_pass::POINT_BAND) * std::f32::consts::SQRT_2 * 4.0
+                + 1.0;
+        assert!(
+            span >= widest,
+            "a point {widest} pixels wide is cut to {span}"
+        );
     }
 }

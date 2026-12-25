@@ -22,7 +22,7 @@ draw phases and api crates.
 | `foliage_plugin` | `./` | Foliage (`pulsar.foliage`): the plugin's root crate, the one place it registers everything it contributes (runtime registrations always, the editor's with `editor`) |
 | `helio-foliage-api` | `api/` | The foliage feature's public contract: GPU records, packing, placement reference maths, the ground protocol, SceneDB rows and the shared WGSL. No wgpu. |
 | `foliage_component` | `component/` | Foliage (pulsar.foliage): the foliage and wind components, their rows, row join, level rule and the plugin's Helio feature set (placement and the G-buffer drawer); the plugin's root crate registers them |
-| `foliage_editor` | `editor/` | Foliage (pulsar.foliage): the editor crate -- the Foliage tool mode and its palette, the level's wind entry and World Settings section, over the plugin's component crate |
+| `foliage_editor` | `editor/` | Foliage (pulsar.foliage): the editor crate -- the Foliage tool mode, the level's wind entry and World Settings section, over the plugin's component crate |
 | `foliage-examples` | `examples/` | The foliage plugin's standalone hosts on Helio: the foliage demo |
 | `helio-pass-foliage-gbuffer` | `feature/gbuffer/` | Helio render pass: foliage blade/card rasterisation into the G-buffer |
 | `helio-pass-foliage-place` | `feature/place/` | Foliage tile residency, GPU placement, tile/cluster culling and per-LOD compaction for Helio |
@@ -39,6 +39,33 @@ draw phases and api crates.
 - **Reads other kinds through**: none.
 - **Its standalone hosts also compose**: `helio-pass-gi` (gi); `helio-light-api, helio-light-host` (lights); `helio-mats` (materials); `helio-mesh-api, helio-mesh-host, helio-pass-forward-lit` (meshes); `helio-pass-sky` (sky) (demos and GPU tests
   draw a whole scene; the plugin itself does not depend on these).
+
+## Procedural plant types
+
+A `FoliageVolume`'s `plants` list (up to 8) holds the types grown around the camera and never stored. Each names a
+registered plant kind (`PlantKindRegistration`): `blades` (smooth strips) or `blocks` (stacks of cubes on voxel
+ground); `mesh` is the kind of the stored plants. A type holds its own placement, tufts, wind, interaction and
+look. A volume with no file and only procedural types is what a `FoliageComponent` was. There is no alias for that
+class: an old record is kept in the level but draws nothing until it is rewritten as a volume with the settings
+under `plants[0]`.
+
+## Editing stored plants
+
+New, not yet verified by a build or run (design and limits: Pulsar-Native's `.agents/FOLIAGE_VOLUME_PLAN.md`, V4).
+
+- A selected plant can be deleted or moved with the gizmo, and undone. Saving the level writes the volume's edits
+  back to its file.
+- Safeguards of that save: the file is replaced whole or left as it was, and a layer too large to load is refused.
+  A file changed on disk drops the unsaved edits, with a warning. Of two volumes that edited one file apart, only
+  the first is saved (warning). In a shared project only the machine that owns the files writes them. A stroke not
+  yet on the undo stack is made its own step before an undo.
+- The Foliage mode's tools work on stored volumes: Paint (fills to each mesh's density), Scatter (random
+  plants, once a click), Replace type and Erase. A stroke is one undo step. The meshes are those the volumes' files
+  hold (a volume takes only the types its file already has, so one with no file cannot be painted), and how each is
+  scattered is the volume's `brush_rules`. A box select takes the plants inside it, and the gizmo moves, turns and
+  scales them as one group.
+- "Convert trees to foliage volumes" turns the selected plant objects (all, with nothing selected) into one file
+  and one volume per category. Undoing it leaves the files.
 
 ## Draw distances of a foliage volume
 

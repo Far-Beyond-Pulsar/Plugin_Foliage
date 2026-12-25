@@ -11,6 +11,8 @@
 //! their plants reach over the ground square, sideways and down, so they are listed
 //! with the box that holds them and every ray tests that list.
 
+#[cfg(feature = "gpu")]
+use engine_backend::scene::pick::RayTest;
 use engine_backend::scene::pick::{PickShape, SelectionVolume, VolumeRelation};
 use glam::Vec3;
 use helio_foliage_api::{StoredCell, StoredForm, StoredType};
@@ -389,14 +391,11 @@ pub fn stored_local_bounds(world: &World, object: Entity) -> Option<(Vec3, Vec3)
     union
 }
 
-/// A local ray against the object's stored layers' cells
-/// (`ContentGeometryRegistration::hit`): `None` without a loaded layer.
-pub fn stored_hit(
-    world: &World,
-    object: Entity,
-    origin: Vec3,
-    direction: Vec3,
-) -> Option<Option<f32>> {
+/// A local ray against the object's stored layers (`PickRegistration::hit`): the nearest plant;
+/// where it passes between the plants, only the cell ([`RayTest::Coarse`], which any surface
+/// beats). `None` without a loaded layer.
+#[cfg(feature = "gpu")]
+pub fn stored_hit(world: &World, object: Entity, origin: Vec3, direction: Vec3) -> Option<RayTest> {
     let layers =
         pulsar_scene_model::attachments::enabled_components_of::<FoliageVolume>(world, object);
     let mut any = false;
@@ -410,7 +409,19 @@ pub fn stored_hit(
             nearest = Some(nearest.map_or(t, |n| n.min(t)));
         }
     }
-    any.then_some(nearest)
+    if !any {
+        return None;
+    }
+    // No cell met: no plant can be either.
+    let Some(cell) = nearest else {
+        return Some(RayTest::Done(None));
+    };
+    Some(
+        match crate::stored_instances::nearest_shown_plant(world, object, origin, direction) {
+            Some(plant) => RayTest::Done(Some(plant)),
+            None => RayTest::Coarse(cell),
+        },
+    )
 }
 
 /// The layer's pick shape: its cells' box, refined by [`stored_hit`] (`PickRegistration::shape`).

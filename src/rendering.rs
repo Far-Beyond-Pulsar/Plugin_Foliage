@@ -3,10 +3,10 @@
 
 use engine_backend::scene::helio_bridge::SceneRowsRegistration;
 use engine_backend::subsystems::render::helio_renderer::{
-    PickRegistration, RayTest, RenderHostPartRegistration,
+    PickRegistration, RenderHostPartRegistration,
 };
 use engine_backend::subsystems::render::{AnimatedContentRegistration, RenderFeatureRegistration};
-use foliage_component::{FoliageComponent, WindComponent};
+use foliage_component::{FoliageVolume, WindComponent};
 use helio_component::asset_component::AssetLoaderRegistration;
 use pulsar_settings::project::rendering::SettingsGroupRegistration;
 
@@ -29,7 +29,6 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         shape: foliage_component::stored_pick_shape,
         hit: Some(|world, object, ray| {
             foliage_component::stored_hit(world, object, ray.origin, ray.direction)
-                .map(RayTest::Done)
         }),
         triangles: None,
         sub_objects: Some(&foliage_component::STORED_SUB_OBJECTS),
@@ -63,7 +62,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     p.add(AnimatedContentRegistration {
         origin: p.origin(),
         name: "foliage.foliage_changes",
-        watch: |world| world.open_change_cursor::<FoliageComponent>(),
+        watch: |world| world.open_change_cursor::<FoliageVolume>(),
         animated: foliage_component::foliage_in_wind,
     });
 

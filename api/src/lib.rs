@@ -43,6 +43,7 @@ pub mod quality;
 pub mod stats;
 pub mod stored;
 pub mod stored_cull;
+pub mod stored_edit;
 pub mod stored_record;
 
 pub use bands::*;
@@ -53,6 +54,7 @@ pub use placement::*;
 pub use quality::*;
 pub use stored::*;
 pub use stored_cull::*;
+pub use stored_edit::*;
 pub use stored_record::*;
 
 pub mod components;
@@ -130,6 +132,9 @@ pub const GROUND_MARKER: &str = "//!use helio_foliage_ground";
 #[cfg(feature = "gpu")]
 pub const GROUND_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!(GROUND_MARKER, "shaders/foliage_ground.wgsl");
+
+/// Procedural plant types one foliage volume holds: the records of its source row.
+pub const FOLIAGE_VOLUME_PLANT_TYPES: usize = 8;
 
 /// Cubes in the tallest blocky blade ([`FoliageKind::Block`]): a stack of the type's
 /// cube (`width_range[0]`) as tall as its height rounds to, at most this many.

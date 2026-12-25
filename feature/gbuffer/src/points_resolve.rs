@@ -37,7 +37,11 @@ fn entry(binding: u32, ty: wgpu::BufferBindingType) -> wgpu::BindGroupLayoutEntr
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::FRAGMENT,
-        ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None },
+        ty: wgpu::BindingType::Buffer {
+            ty,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
         count: None,
     }
 }
@@ -77,7 +81,11 @@ impl StoredPointsResolvePass {
                     compilation_options: Default::default(),
                     buffers: &[],
                 },
-                primitive: wgpu::PrimitiveState { front_face: view.front_face(), cull_mode: None, ..Default::default() },
+                primitive: wgpu::PrimitiveState {
+                    front_face: view.front_face(),
+                    cull_mode: None,
+                    ..Default::default()
+                },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: wgpu::TextureFormat::Depth32Float,
                     depth_write_enabled: Some(true),
@@ -148,8 +156,10 @@ impl RenderPass for StoredPointsResolvePass {
     /// A member while far plants are drawn as points.
     fn is_member(&mut self, scene: &mut helio_core::SceneContent<'_>) -> bool {
         // As `StoredPointsPass`: with no layer drawn the pixel buffers are not written, so not read.
-        self.live.get().point_pixels > 0.0
-            && scene.scene_buffers().is_some_and(helio_pass_foliage_place::lists_layers)
+        self.live.get().point_size.0 > 0.0
+            && scene
+                .scene_buffers()
+                .is_some_and(helio_pass_foliage_place::lists_layers)
     }
 
     fn ports(&self) -> &[PortDecl] {
@@ -183,7 +193,10 @@ impl RenderPass for StoredPointsResolvePass {
         ctx.write_buffer(
             &self.uniforms,
             0,
-            bytemuck::bytes_of(&ResolveUniforms { screen: [ctx.width, ctx.height], _pad: [0; 2] }),
+            bytemuck::bytes_of(&ResolveUniforms {
+                screen: [ctx.width, ctx.height],
+                _pad: [0; 2],
+            }),
         );
         Ok(())
     }
@@ -199,10 +212,22 @@ impl RenderPass for StoredPointsResolvePass {
             label: Some("Stored Points Resolve BG"),
             layout: &self.layout,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: ctx.camera.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: self.uniforms.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: depth.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: pixels.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: ctx.camera.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: self.uniforms.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: depth.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: pixels.as_entire_binding(),
+                },
             ],
         });
         let Some(mut pass) = ctx.render_cmds() else {

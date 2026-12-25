@@ -9,20 +9,27 @@ use helio_core::graph::ports::{Access, Io, Ports};
 use helio_feature_api::{missing, pass_node, Feature, FeatureRegistrar, NodeBuild};
 use helio_frame_api::{FrameNode, Phase};
 use helio_pass_foliage_place::{
-    FoliagePlaceNode, FoliagePlaceNodePorts, FoliagePlacePass, FoliageRange, FoliageSettings, OfferedGrounds, StoredCullPass, StoredExpandPass, StoredLive,
-    StoredSway, StoredWind, DEFAULT_INSTANCE_CAPACITY,
+    CullLatePorts, CullPorts, ExpandPorts, LatePorts, NearPorts, PointsPorts, StoredVgPass,
+    VgPorts, STORED_LATE_HIZ,
 };
 use helio_pass_foliage_place::{
-    CullLatePorts, CullPorts, ExpandPorts, LatePorts, NearPorts, PointsPorts, StoredVgPass, VgPorts,
-    STORED_LATE_HIZ,
+    FoliagePlaceNode, FoliagePlaceNodePorts, FoliagePlacePass, FoliageRange, FoliageSettings,
+    OfferedGrounds, StoredCullPass, StoredExpandPass, StoredLive, StoredSway, StoredWind,
+    DEFAULT_INSTANCE_CAPACITY,
 };
 
 use crate::points_resolve::ResolvePorts;
-use crate::{BoxesPorts, DrawPorts, FoliageBoxesPass, FoliageGBufferPass, OccurrenceDrawPorts, OccurrenceInputs};
+use crate::{
+    BoxesPorts, DrawPorts, FoliageBoxesPass, FoliageGBufferPass, OccurrenceDrawPorts,
+    OccurrenceInputs,
+};
 
 /// The ports of a mid-frame depth pyramid (`HiZBuildPass::mid_frame`) into `output`, which
 /// its node declares beside the pass that reads it.
-fn declare_pyramid(io: &mut Io, output: helio_core::graph::ports::Contract<helio_core::graph::ports::Texture>) {
+fn declare_pyramid(
+    io: &mut Io,
+    output: helio_core::graph::ports::Contract<helio_core::graph::ports::Texture>,
+) {
     io.read_as("depth", helio_frame_api::gbuffer::DEPTH, Access::CopySrc);
     io.write(output.name, output, Access::StorageReadWrite);
 }
@@ -151,13 +158,20 @@ const STORED_CULL_LATE_ORDER: i32 = 10;
 // The passes that turn the list's far plants into draws follow it, in this order, before their drawers.
 const STORED_EXPAND_LATE_ORDER: i32 = STORED_CULL_LATE_ORDER + 1;
 const STORED_POINTS_LATE_ORDER: i32 = STORED_CULL_LATE_ORDER + 2;
-const _: () = assert!(STORED_POINTS_LATE_ORDER < 21 && STORED_POINTS_LATE_ORDER < helio_mesh_api::IMPOSTOR_DRAWER_ORDER);
+const _: () = assert!(
+    STORED_POINTS_LATE_ORDER < 21
+        && STORED_POINTS_LATE_ORDER < helio_mesh_api::IMPOSTOR_DRAWER_ORDER
+);
 
 /// The foliage settings of a build, and whether its stored cull runs in two passes against depth: then
 /// the passes that read the list's far plants are built by their nodes inside the G-buffer phase, after
 /// the cull's second half, and not by their nodes before the phase.
 fn stored_settings(build: &NodeBuild<'_, '_>) -> (FoliageSettings, bool) {
-    let settings = build.env.setting::<FoliageSettings>().copied().unwrap_or_default();
+    let settings = build
+        .env
+        .setting::<FoliageSettings>()
+        .copied()
+        .unwrap_or_default();
     (settings, settings.enabled && settings.stored_cull_occlusion)
 }
 
@@ -168,7 +182,7 @@ fn stored_live(build: &NodeBuild<'_, '_>) -> StoredLive {
         .env
         .setting::<StoredLive>()
         .cloned()
-        .unwrap_or_else(|| StoredLive::fixed(&stored_settings(build).0, build.env.frame.render_scale()))
+        .unwrap_or_else(|| StoredLive::fixed(&stored_settings(build).0))
 }
 
 /// The level's wind as the stored passes lean their plants in it (`foliage.stored_sway`; the
@@ -187,18 +201,36 @@ fn add_stored_expand(build: &mut NodeBuild<'_, '_>, in_phase: bool) -> Result<()
         return Ok(());
     }
     let pass = StoredExpandPass::new(build.env.device, DEFAULT_INSTANCE_CAPACITY)
-        .with_budget(settings.impostor_row_budget_mb, settings.thin_distant_impostors)
+        .with_budget(
+            settings.impostor_row_budget_mb,
+            settings.thin_distant_impostors,
+        )
         .with_live(stored_live(build))
-        .with_bands(settings.impostor_depth_bands, settings.impostor_row_shrink_frames)
-        .with_cost(build.env.device, settings.impostor_band_balance, settings.stored_fast_workgroups)
+        .with_bands(
+            settings.impostor_depth_bands,
+            settings.impostor_row_shrink_frames,
+        )
+        .with_cost(
+            build.env.device,
+            settings.impostor_band_balance,
+            settings.stored_fast_workgroups,
+        )
         .with_stats(build.env.stats);
     let pass = pass.with_sway(stored_sway(build));
     let pass = if settings.stored_reuse_lists {
-        pass.with_list_revision(build.env.shared(helio_pass_foliage_place::StoredListRevision::default).clone())
+        pass.with_list_revision(
+            build
+                .env
+                .shared(helio_pass_foliage_place::StoredListRevision::default)
+                .clone(),
+        )
     } else {
         pass
     };
-    let sources = build.env.shared(helio_mesh_api::ImpostorSources::default).clone();
+    let sources = build
+        .env
+        .shared(helio_mesh_api::ImpostorSources::default)
+        .clone();
     let pass = pass.with_far_quads(sources.clone());
     sources.offer("foliage.stored", pass.source());
     build.env.shared(StoredRows::default).0 = Some(pass.source());
@@ -206,17 +238,31 @@ fn add_stored_expand(build: &mut NodeBuild<'_, '_>, in_phase: bool) -> Result<()
     // (each plant's atlas along the ray to the sun), drawn into the sun's static faces, or
     // both where rays shadow the surfaces and the faces serve only fog, flare and
     // transparency (`stored_sun_shadows`): no surface counts a plant twice.
-    let shadows = build.env.setting::<helio_light_api::ShadowSettings>().copied().unwrap_or_default();
-    let surfaces_traced =
-        shadows.sun_mode.traces(build.env.device) && helio_frame_api::view::view_of(build.env).is_primary();
+    let shadows = build
+        .env
+        .setting::<helio_light_api::ShadowSettings>()
+        .copied()
+        .unwrap_or_default();
+    let surfaces_traced = shadows.sun_mode.traces(build.env.device)
+        && helio_frame_api::view::view_of(build.env).is_primary();
     let casts = helio_pass_foliage_place::stored_sun_shadows(&settings, surfaces_traced);
-    let proxies = build.env.shared(helio_mesh_api::ShadowProxies::default).clone();
+    let proxies = build
+        .env
+        .shared(helio_mesh_api::ShadowProxies::default)
+        .clone();
     if casts.traced {
-        proxies.offer_traced("foliage.stored", pass.traced_source(settings.stored_traced_casters_k.saturating_mul(1024)));
+        proxies.offer_traced(
+            "foliage.stored",
+            pass.traced_source(settings.stored_traced_casters_k.saturating_mul(1024)),
+        );
     }
     if casts.faces {
-        pass.shadow_source().set_row_limit(helio_pass_foliage_place::rows_in(settings.stored_shadow_row_budget_mb));
-        pass.shadow_source().set_shrink_after(settings.stored_shadow_row_shrink_builds);
+        pass.shadow_source()
+            .set_row_limit(helio_pass_foliage_place::rows_in(
+                settings.stored_shadow_row_budget_mb,
+            ));
+        pass.shadow_source()
+            .set_shrink_after(settings.stored_shadow_row_shrink_builds);
         proxies.offer_source("foliage.stored", pass.shadow_source());
     }
     build.graph.add_pass(Box::new(pass));
@@ -231,7 +277,8 @@ fn add_stored_points(build: &mut NodeBuild<'_, '_>, in_phase: bool) -> Result<()
         return Ok(());
     }
     build.graph.add_pass(Box::new(
-        helio_pass_foliage_place::StoredPointsPass::new(build.env.device).with_live(stored_live(build)),
+        helio_pass_foliage_place::StoredPointsPass::new(build.env.device)
+            .with_live(stored_live(build)),
     ));
     Ok(())
 }
@@ -304,9 +351,13 @@ impl Feature for FoliageFeature {
                         .place
                         .set_grounds(build.env.shared(OfferedGrounds::default).clone());
                     if settings.stored_sway > 0.0 {
-                        passes.place.set_stored_wind(build.env.shared(StoredWind::default).clone());
+                        passes
+                            .place
+                            .set_stored_wind(build.env.shared(StoredWind::default).clone());
                     }
-                    build.graph.add_pass(Box::new(FoliagePlaceNode::new(passes.place)));
+                    build
+                        .graph
+                        .add_pass(Box::new(FoliagePlaceNode::new(passes.place)));
                     let pending = build.env.shared(PendingFoliage::default);
                     pending.boxes = Some(passes.boxes);
                     pending.draw = Some(passes.draw);

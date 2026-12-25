@@ -633,6 +633,27 @@ impl RenderHostPart for FoliageHostPart {
         *self.layers.lock().unwrap_or_else(|p| p.into_inner()) = layers;
     }
 
+    /// Draws the Foliage mode's brush ring (editor-only lines; an empty set takes it away).
+    fn publish_frame(
+        &mut self,
+        _scene: &SharedScene,
+        renderer: &mut helio::Renderer,
+        _camera: Option<&helio::Camera>,
+    ) {
+        let lines = match crate::stored::brush_ring() {
+            Some((centre, radius)) => helio::DebugBatch::collect_lines(|batch| {
+                batch.circle(
+                    centre + glam::DVec3::Y * 0.1,
+                    radius,
+                    [0.35, 0.85, 0.35, 1.0],
+                    64,
+                );
+            }),
+            None => Vec::new(),
+        };
+        renderer.debug_set_editor_lines("foliage.brush", lines);
+    }
+
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }

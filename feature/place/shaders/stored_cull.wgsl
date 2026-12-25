@@ -9,6 +9,7 @@
 //!use helio_foliage_stored_geometry
 //!use helio_foliage_stored_layers
 //!use mesh_owned_composed
+//!use mesh_clade_form
 //!use helio_foliage_clade
 //!use helio_foliage_stored_atlas
 
@@ -343,7 +344,10 @@ fn cs_cells(
     if workgroup_id.y >= cull.layer_count {
         return;
     }
-    publish_frustum_planes();
+    // One lane writes the shared planes: FXC rejects 64 lanes writing them (X3695).
+    if lane == 0u {
+        publish_frustum_planes();
+    }
     workgroupBarrier();
     if workgroup_id.y >= layer_rows[0] {
         return;
@@ -752,8 +756,8 @@ fn stored_tally(lane: u32, tested: u32) {
 
 // The plants of the listed cell `listed_cell`, decided and listed: one workgroup a cell, rounds of 64.
 fn stored_cell_plants(listed_cell: u32, lane: u32, late_stage: bool) {
-    publish_frustum_planes();
     if lane == 0u {
+        publish_frustum_planes();
         var count = 0u;
         if listed_cell < min(atomicLoad(&cell_args[0]), arrayLength(&cell_list)) {
             count = cells[cell_list[listed_cell].y].count;

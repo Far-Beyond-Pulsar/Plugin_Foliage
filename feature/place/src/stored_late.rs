@@ -22,10 +22,11 @@ use crate::stored_hold::ListHold;
 /// The graph texture the mid-frame pyramid is built into (`HiZBuildPass::mid_frame`).
 pub const STORED_LATE_HIZ: Contract<Texture> = crate::depth_pyramid("foliage_stored_hiz");
 
-
 /// The snippets `stored_late.wgsl` is compiled with.
-pub const STORED_LATE_SNIPPETS: [helio_core::shader::ShaderSnippet; 2] =
-    [helio_foliage_api::VISIBILITY_SNIPPET, helio_mesh_api::DRAW_ROWS_SNIPPET];
+pub const STORED_LATE_SNIPPETS: [helio_core::shader::ShaderSnippet; 2] = [
+    helio_foliage_api::VISIBILITY_SNIPPET,
+    helio_mesh_api::DRAW_ROWS_SNIPPET,
+];
 
 /// The shader as given to the shader loader.
 pub const STORED_LATE_SOURCE: &str = include_str!("../shaders/stored_late.wgsl");
@@ -62,7 +63,11 @@ pub fn late_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     let buffer = |binding, ty| wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None },
+        ty: wgpu::BindingType::Buffer {
+            ty,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
         count: None,
     };
     let read = wgpu::BufferBindingType::Storage { read_only: true };
@@ -93,8 +98,12 @@ pub fn late_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 
 /// The test's pipeline over `bgl`.
 pub fn late_pipeline(device: &wgpu::Device, bgl: &wgpu::BindGroupLayout) -> wgpu::ComputePipeline {
-    let module =
-        helio_core::shader::module_with(device, "Stored Foliage Late Shader", STORED_LATE_SOURCE, &STORED_LATE_SNIPPETS);
+    let module = helio_core::shader::module_with(
+        device,
+        "Stored Foliage Late Shader",
+        STORED_LATE_SOURCE,
+        &STORED_LATE_SNIPPETS,
+    );
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Stored Foliage Late Layout"),
         bind_group_layouts: &[Some(bgl)],
@@ -147,8 +156,13 @@ pub struct StoredLatePass {
 }
 
 /// The later bands' draws this pass leaves of the expansion's.
-pub const STORED_LATE_ARGS: Contract<Buffer> =
-    Contract::buffer("foliage_stored_late_args", Layout { id: "helio.draw_indirect", stride: 16 });
+pub const STORED_LATE_ARGS: Contract<Buffer> = Contract::buffer(
+    "foliage_stored_late_args",
+    Layout {
+        id: "helio.draw_indirect",
+        stride: 16,
+    },
+);
 
 /// What the pass reads and writes.
 #[derive(Clone, Copy)]
@@ -203,7 +217,10 @@ impl StoredLatePass {
 }
 
 fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
-    wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }
+    wgpu::BindGroupEntry {
+        binding,
+        resource: buffer.as_entire_binding(),
+    }
 }
 
 impl RenderPass for StoredLatePass {
@@ -241,13 +258,17 @@ impl RenderPass for StoredLatePass {
         if early == 0 {
             return Ok(());
         }
-        let stale = self
-            .out
-            .as_ref()
-            .is_none_or(|out| out.args.size() != all.args.size() || out.visible.size() != all.visible.size());
+        let stale = self.out.as_ref().is_none_or(|out| {
+            out.args.size() != all.args.size() || out.visible.size() != all.visible.size()
+        });
         if stale {
             let buffer = |label: &str, size: u64, usage: wgpu::BufferUsages| {
-                ctx.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
+                ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size,
+                    usage,
+                    mapped_at_creation: false,
+                })
             };
             let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC;
             self.out = Some(Out {
@@ -285,7 +306,10 @@ impl RenderPass for StoredLatePass {
                 entry(2, &all.instances),
                 entry(3, &all.visible),
                 entry(4, &all.args),
-                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&hiz) },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&hiz),
+                },
                 entry(6, &out.args),
                 entry(7, &out.visible),
             ],

@@ -80,7 +80,11 @@ const FORM_SHIFT: u32 = 30;
 impl StoredForm {
     /// 16-byte slots a plant takes.
     pub fn slots(self) -> u32 {
-        if self == Self::Free { 2 } else { 1 }
+        if self == Self::Free {
+            2
+        } else {
+            1
+        }
     }
 }
 
@@ -112,11 +116,16 @@ impl StoredCell {
 
     /// The slot after its last plant.
     pub fn end_slot(&self) -> Option<u32> {
-        self.count.checked_mul(self.form().slots())?.checked_add(self.first_slot())
+        self.count
+            .checked_mul(self.form().slots())?
+            .checked_add(self.first_slot())
     }
 
     /// The first slots of its plants, in order.
-    pub fn records<'a>(&self, instances: &'a [StoredInstance]) -> impl Iterator<Item = &'a StoredInstance> + 'a {
+    pub fn records<'a>(
+        &self,
+        instances: &'a [StoredInstance],
+    ) -> impl Iterator<Item = &'a StoredInstance> + 'a {
         let first = self.first_slot() as usize;
         let slots = self.form().slots() as usize;
         instances
@@ -155,12 +164,22 @@ impl PlacedInstance {
     /// A plant turned by `rotation`, then `scale` along its own axes (negative: mirrored).
     pub fn new(kind: u16, position: [f64; 3], rotation: Quat, scale: Vec3) -> Self {
         let axes = Mat3::from_quat(rotation) * Mat3::from_diagonal(scale);
-        Self { kind, position, axes: axes.to_cols_array_2d(), variant: 0 }
+        Self {
+            kind,
+            position,
+            axes: axes.to_cols_array_2d(),
+            variant: 0,
+        }
     }
 
     /// A plant that stands upright, turned about the vertical.
     pub fn upright(kind: u16, position: [f64; 3], yaw_degrees: f32, scale: f32) -> Self {
-        Self::new(kind, position, Quat::from_rotation_y(yaw_degrees.to_radians()), Vec3::splat(scale))
+        Self::new(
+            kind,
+            position,
+            Quat::from_rotation_y(yaw_degrees.to_radians()),
+            Vec3::splat(scale),
+        )
     }
 
     /// The matrix from the plant's mesh to the world, without the position.
@@ -189,7 +208,11 @@ impl PlacedInstance {
         }
         let turn = m * (1.0 / scale);
         let off = turn.transpose() * turn - Mat3::IDENTITY;
-        if off.to_cols_array().iter().any(|v| v.abs() > 2.0 * UNIFORM_TOLERANCE) {
+        if off
+            .to_cols_array()
+            .iter()
+            .any(|v| v.abs() > 2.0 * UNIFORM_TOLERANCE)
+        {
             return None;
         }
         let (yaw, pitch, roll) = Quat::from_mat3(&turn).normalize().to_euler(EulerRot::YXZ);
@@ -218,7 +241,8 @@ struct Slope {
 
 impl Slope {
     fn steps(&self) -> [i8; 2] {
-        self.tilt.map(|t| (t / MAX_TILT_DEGREES * 127.0).round().clamp(-127.0, 127.0) as i8)
+        self.tilt
+            .map(|t| (t / MAX_TILT_DEGREES * 127.0).round().clamp(-127.0, 127.0) as i8)
     }
 }
 
@@ -231,7 +255,12 @@ fn quantize(value: f64, low: f64, high: f64) -> u16 {
 
 /// Appends the record of `p` (one slot or two) to `out`. `form` holds the plant: its own
 /// ([`PlacedInstance::form`]), or `Slope` for an upright one.
-pub(crate) fn pack(p: &PlacedInstance, cell: &StoredCell, form: StoredForm, out: &mut Vec<StoredInstance>) {
+pub(crate) fn pack(
+    p: &PlacedInstance,
+    cell: &StoredCell,
+    form: StoredForm,
+    out: &mut Vec<StoredInstance>,
+) {
     let edge = f64::from(cell.edge);
     let west = f64::from(cell.coord[0]) * edge;
     let north = f64::from(cell.coord[1]) * edge;
@@ -245,7 +274,8 @@ pub(crate) fn pack(p: &PlacedInstance, cell: &StoredCell, form: StoredForm, out:
     };
     if form != StoredForm::Free {
         if let Some(slope) = p.slope() {
-            head.yaw = ((slope.yaw / std::f32::consts::TAU).rem_euclid(1.0) * 65536.0).round() as u32 as u16;
+            head.yaw = ((slope.yaw / std::f32::consts::TAU).rem_euclid(1.0) * 65536.0).round()
+                as u32 as u16;
             head.tilt = slope.steps();
             head.scale = (slope.scale * SCALE_STEPS).round().clamp(0.0, 65535.0) as u16;
         }
@@ -263,7 +293,9 @@ pub(crate) fn pack(p: &PlacedInstance, cell: &StoredCell, form: StoredForm, out:
     head.yaw = words[7] as u16;
     head.tilt = bytemuck::cast((words[7] >> 16) as u16);
     // Rounding an axis to 1/32767 may lengthen it by that much.
-    head.scale = (stretch * fit * SCALE_STEPS * (1.0 + 1.0 / 16384.0)).ceil().clamp(0.0, 65535.0) as u16;
+    head.scale = (stretch * fit * SCALE_STEPS * (1.0 + 1.0 / 16384.0))
+        .ceil()
+        .clamp(0.0, 65535.0) as u16;
     out.push(head);
     out.push(bytemuck::cast([words[3], words[4], words[5], words[6]]));
 }
@@ -271,7 +303,11 @@ pub(crate) fn pack(p: &PlacedInstance, cell: &StoredCell, form: StoredForm, out:
 /// The plant `index` of `cell` in world terms: what a reader that holds the records and cells
 /// (a layer component, not a whole [`crate::StoredFoliage`]) takes one plant out with. `None` past
 /// the cell's plants.
-pub fn placed_instance(cell: &StoredCell, instances: &[StoredInstance], index: u32) -> Option<PlacedInstance> {
+pub fn placed_instance(
+    cell: &StoredCell,
+    instances: &[StoredInstance],
+    index: u32,
+) -> Option<PlacedInstance> {
     if index >= cell.count {
         return None;
     }
@@ -286,20 +322,30 @@ pub fn placed_instance(cell: &StoredCell, instances: &[StoredInstance], index: u
         let words = [0, 0, 0, axes[0], axes[1], axes[2], axes[3], last];
         bytemuck::cast::<_, MeshInstanceRecord>(words).columns()
     } else {
-        let tilt = record.tilt.map(|t| (f32::from(t) / 127.0 * MAX_TILT_DEGREES).to_radians());
+        let tilt = record
+            .tilt
+            .map(|t| (f32::from(t) / 127.0 * MAX_TILT_DEGREES).to_radians());
         let (rx, ry, rz) = (
             Mat3::from_rotation_x(tilt[0]),
             Mat3::from_rotation_y(f32::from(record.yaw) / 65536.0 * std::f32::consts::TAU),
             Mat3::from_rotation_z(tilt[1]),
         );
-        let turn = if form == StoredForm::Slope { ry * rx * rz } else { rx * ry * rz };
+        let turn = if form == StoredForm::Slope {
+            ry * rx * rz
+        } else {
+            rx * ry * rz
+        };
         (turn * (f32::from(record.scale) / SCALE_STEPS)).to_cols_array_2d()
     };
     Some(PlacedInstance {
         kind: record.kind,
         position: [
             along(record.x, f64::from(cell.coord[0]) * edge, edge),
-            along(record.y, f64::from(cell.min_y), f64::from(cell.max_y - cell.min_y)),
+            along(
+                record.y,
+                f64::from(cell.min_y),
+                f64::from(cell.max_y - cell.min_y),
+            ),
             along(record.z, f64::from(cell.coord[1]) * edge, edge),
         ],
         axes,
@@ -314,7 +360,11 @@ mod tests {
 
     /// `placed` through a layer and back.
     fn stored(placed: PlacedInstance) -> (StoredForm, PlacedInstance) {
-        let types = vec![StoredType { radius: 2.0, height: 5.0, ..Default::default() }];
+        let types = vec![StoredType {
+            radius: 2.0,
+            height: 5.0,
+            ..Default::default()
+        }];
         let layer = StoredFoliage::build(128.0, types, [placed]);
         let read = StoredFoliage::decode(&layer.encode()).unwrap();
         assert_eq!(read, layer);
@@ -324,8 +374,11 @@ mod tests {
 
     /// The farthest any corner of a one metre cube is from where it belongs.
     fn miss(a: &PlacedInstance, b: &PlacedInstance) -> f32 {
-        let corner = |i: u32| Vec3::from_array([0, 1, 2].map(|b| if i >> b & 1 == 0 { -1.0 } else { 1.0 }));
-        (0..8).map(|i| (a.matrix() * corner(i) - b.matrix() * corner(i)).length()).fold(0.0, f32::max)
+        let corner =
+            |i: u32| Vec3::from_array([0, 1, 2].map(|b| if i >> b & 1 == 0 { -1.0 } else { 1.0 }));
+        (0..8)
+            .map(|i| (a.matrix() * corner(i) - b.matrix() * corner(i)).length())
+            .fold(0.0, f32::max)
     }
 
     /// Rotations all over the sphere, evenly enough: a spiral of axes at several angles.
@@ -335,7 +388,8 @@ mod tests {
             let around = i as f32 * 2.399_963;
             let r = (1.0 - y * y).sqrt();
             let axis = Vec3::new(r * around.cos(), y, r * around.sin());
-            (0..13).map(move |k| Quat::from_axis_angle(axis, k as f32 / 12.0 * std::f32::consts::PI))
+            (0..13)
+                .map(move |k| Quat::from_axis_angle(axis, k as f32 / 12.0 * std::f32::consts::PI))
         })
     }
 
@@ -344,19 +398,35 @@ mod tests {
         for (i, turn) in rotations().enumerate() {
             let placed = PlacedInstance::new(0, [10.0, 3.0, 20.0], turn, Vec3::splat(1.3));
             let (form, back) = stored(placed);
-            let within = if form == StoredForm::Free { 0.0003 } else { 0.012 };
-            assert!(miss(&placed, &back) < within, "{i} {form:?}: {}", miss(&placed, &back));
+            let within = if form == StoredForm::Free {
+                0.0003
+            } else {
+                0.012
+            };
+            assert!(
+                miss(&placed, &back) < within,
+                "{i} {form:?}: {}",
+                miss(&placed, &back)
+            );
         }
     }
 
     #[test]
     fn stretch_and_mirror_come_back() {
         for (i, turn) in rotations().enumerate() {
-            for scale in [Vec3::new(1.0, 1.5, 0.7), Vec3::new(-1.0, 1.0, 1.0), Vec3::new(-0.4, 2.0, 1.1)] {
+            for scale in [
+                Vec3::new(1.0, 1.5, 0.7),
+                Vec3::new(-1.0, 1.0, 1.0),
+                Vec3::new(-0.4, 2.0, 1.1),
+            ] {
                 let placed = PlacedInstance::new(0, [10.0, 3.0, 20.0], turn, scale);
                 let (form, back) = stored(placed);
                 assert_eq!(form, StoredForm::Free);
-                assert!(miss(&placed, &back) < 0.0003, "{i} {scale}: {}", miss(&placed, &back));
+                assert!(
+                    miss(&placed, &back) < 0.0003,
+                    "{i} {scale}: {}",
+                    miss(&placed, &back)
+                );
                 assert_eq!(back.matrix().determinant() < 0.0, scale.x < 0.0);
                 assert!((placed.stretch() - scale.abs().max_element()).abs() < 0.002);
             }
@@ -366,12 +436,22 @@ mod tests {
     /// The scale of a free record bounds how far any point of the plant moves from its base.
     #[test]
     fn a_free_records_scale_bounds_its_plant() {
-        let mut cell = StoredCell { edge: 128.0, max_y: 1.0, ..Default::default() };
+        let mut cell = StoredCell {
+            edge: 128.0,
+            max_y: 1.0,
+            ..Default::default()
+        };
         cell.first = StoredCell::pack_first(StoredForm::Free, 0);
         cell.count = 1;
         let sheared = [[1.0, 0.2, 0.0], [0.4, 1.7, -0.3], [0.0, 0.5, 0.6]];
-        for (axes, most) in [(sheared, 2.2), ([[50.0, 0.0, 0.0], [0.0, 60.0, 0.0], [0.0, 0.0, 1.0]], 32.0)] {
-            let placed = PlacedInstance { axes, ..PlacedInstance::upright(0, [1.0; 3], 0.0, 1.0) };
+        for (axes, most) in [
+            (sheared, 2.2),
+            ([[50.0, 0.0, 0.0], [0.0, 60.0, 0.0], [0.0, 0.0, 1.0]], 32.0),
+        ] {
+            let placed = PlacedInstance {
+                axes,
+                ..PlacedInstance::upright(0, [1.0; 3], 0.0, 1.0)
+            };
             let mut records = Vec::new();
             pack(&placed, &cell, StoredForm::Free, &mut records);
             let back = placed_instance(&cell, &records, 0).unwrap().matrix();
@@ -392,19 +472,32 @@ mod tests {
         let yaw = Quat::from_rotation_y(90f32.to_radians());
         for lean in [Vec3::X, Vec3::Z] {
             // Turned about the vertical, then leaned 20 degrees towards `lean`.
-            let turn = Quat::from_rotation_arc(Vec3::Y, Quat::from_axis_angle(Vec3::Y.cross(lean), 20f32.to_radians()) * Vec3::Y) * yaw;
+            let turn = Quat::from_rotation_arc(
+                Vec3::Y,
+                Quat::from_axis_angle(Vec3::Y.cross(lean), 20f32.to_radians()) * Vec3::Y,
+            ) * yaw;
             let placed = PlacedInstance::new(0, [10.0, 3.0, 20.0], turn, Vec3::ONE);
             let (form, back) = stored(placed);
             assert_eq!(form, StoredForm::Slope);
-            let degrees = |p: &PlacedInstance| p.matrix().y_axis.angle_between(turn * Vec3::Y).to_degrees();
+            let degrees =
+                |p: &PlacedInstance| p.matrix().y_axis.angle_between(turn * Vec3::Y).to_degrees();
             assert!(degrees(&back) < 0.3, "{lean}: {}", degrees(&back));
             // The nearest of every tilt the old order writes at that yaw.
-            let cell = StoredCell { edge: 128.0, count: 1, ..Default::default() };
+            let cell = StoredCell {
+                edge: 128.0,
+                count: 1,
+                ..Default::default()
+            };
             let nearest = (-127..=127i8)
                 .step_by(4)
                 .flat_map(|x| (-127..=127i8).step_by(4).map(move |z| [x, z]))
                 .map(|tilt| {
-                    let record = StoredInstance { yaw: 16384, tilt, scale: 2048, ..Default::default() };
+                    let record = StoredInstance {
+                        yaw: 16384,
+                        tilt,
+                        scale: 2048,
+                        ..Default::default()
+                    };
                     degrees(&placed_instance(&cell, &[record], 0).unwrap())
                 })
                 .fold(f32::MAX, f32::min);
@@ -421,18 +514,38 @@ mod tests {
     #[test]
     fn only_free_plants_pay_for_a_second_slot() {
         let at = |i: f64| [i, 0.0, 5.0];
-        let standing = (0..10).map(|i| PlacedInstance::upright(0, at(f64::from(i)), 40.0 * i as f32, 1.0));
+        let standing =
+            (0..10).map(|i| PlacedInstance::upright(0, at(f64::from(i)), 40.0 * i as f32, 1.0));
         let hanging = (0..3).map(|i| {
-            PlacedInstance::new(0, at(20.0 + f64::from(i)), Quat::from_rotation_x(2.5), Vec3::ONE)
+            PlacedInstance::new(
+                0,
+                at(20.0 + f64::from(i)),
+                Quat::from_rotation_x(2.5),
+                Vec3::ONE,
+            )
         });
-        let types = vec![StoredType { radius: 2.0, height: 5.0, ..Default::default() }];
+        let types = vec![StoredType {
+            radius: 2.0,
+            height: 5.0,
+            ..Default::default()
+        }];
         let upright = StoredFoliage::build(128.0, types.clone(), standing.clone());
         assert_eq!(upright.encode()[8..12], crate::STORED_VERSION.to_le_bytes());
         let mixed = StoredFoliage::build(128.0, types, standing.chain(hanging));
-        assert_eq!(mixed.instances[..10], upright.instances[..], "the same records");
+        assert_eq!(
+            mixed.instances[..10],
+            upright.instances[..],
+            "the same records"
+        );
         assert_eq!(mixed.cells[0], upright.cells[0], "in the same cell");
-        assert_eq!((mixed.cells.len(), mixed.instances.len(), mixed.plants()), (2, 16, 13));
-        assert_eq!(mixed.encode()[8..12], crate::STORED_VERSION_FORMS.to_le_bytes());
+        assert_eq!(
+            (mixed.cells.len(), mixed.instances.len(), mixed.plants()),
+            (2, 16, 13)
+        );
+        assert_eq!(
+            mixed.encode()[8..12],
+            crate::STORED_VERSION_FORMS.to_le_bytes()
+        );
         assert_eq!(StoredFoliage::decode(&mixed.encode()).as_ref(), Ok(&mixed));
     }
 }

@@ -10,7 +10,9 @@ use crate::{
 };
 use glam::DVec3;
 use helio_core::graph::ports::{Buffer, Contract, Io, Opt, Port, PortDecl, Ports, Texture, Value};
-use helio_core::{PassContext, PassIo, PortReads, PrepareContext, RenderPass, Result as HelioResult};
+use helio_core::{
+    PassContext, PassIo, PortReads, PrepareContext, RenderPass, Result as HelioResult,
+};
 use helio_frame_api::depth;
 use wgpu::util::DeviceExt;
 
@@ -326,7 +328,6 @@ pub struct FoliagePlacePass {
     total_slots: u32,
     cluster_size: u32,
     clusters_per_tile: u32,
-
 
     // Per-frame state handed from `prepare` to `execute`.
     active: bool,
@@ -1128,11 +1129,18 @@ impl FoliagePlacePass {
             return;
         };
         let source = &wind_handle.buffer;
-        if self.wind_bind_group.as_ref().is_none_or(|(key, _)| key != source) {
+        if self
+            .wind_bind_group
+            .as_ref()
+            .is_none_or(|(key, _)| key != source)
+        {
             let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Foliage Wind Resolve BG"),
                 layout: &self.wind_pipeline.get_bind_group_layout(0),
-                entries: &[entry(0, source.as_entire_binding()), entry(1, self.wind.as_entire_binding())],
+                entries: &[
+                    entry(0, source.as_entire_binding()),
+                    entry(1, self.wind.as_entire_binding()),
+                ],
             });
             self.wind_bind_group = Some((source.clone(), group));
         }
@@ -1257,14 +1265,11 @@ impl FoliagePlacePass {
         let reach = f64::from(self.bands.bands[0].outer.max(1.0));
         // A route gone frees its set (its tiles stay resident until another route takes it).
         for set in &mut self.sets[1..] {
-            if set
-                .key
-                .is_some_and(|key| {
-                    !chains
-                        .iter()
-                        .any(|chain| chain.key == key && chain.destination_space == 0)
-                })
-            {
+            if set.key.is_some_and(|key| {
+                !chains
+                    .iter()
+                    .any(|chain| chain.key == key && chain.destination_space == 0)
+            }) {
                 set.key = None;
             }
         }
@@ -1523,7 +1528,8 @@ impl RenderPass for FoliagePlacePass {
         self.type_liveness
             .update(ctx.device, ctx.queue, Some(&type_handle));
         let source = ctx.rows(self.io.sources);
-        self.source_liveness.update(ctx.device, ctx.queue, source.as_ref());
+        self.source_liveness
+            .update(ctx.device, ctx.queue, source.as_ref());
         if !self.type_liveness.maybe_live(&type_handle) {
             return Ok(());
         }
@@ -1864,9 +1870,10 @@ impl RenderPass for FoliagePlacePass {
         let hiz_view = ctx
             .try_view(self.io.hiz)
             .unwrap_or_else(|| self.placeholder_hiz.clone());
-        let hiz_sampler = ctx
-            .try_value(self.io.hiz_sampler)
-            .map_or_else(|| self.placeholder_hiz_sampler.clone(), |sampler| (*sampler).clone());
+        let hiz_sampler = ctx.try_value(self.io.hiz_sampler).map_or_else(
+            || self.placeholder_hiz_sampler.clone(),
+            |sampler| (*sampler).clone(),
+        );
         let type_buffer = ctx
             .rows(self.io.types)
             .map(|h| h.buffer)
