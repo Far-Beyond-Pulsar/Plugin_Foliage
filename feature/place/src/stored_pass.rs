@@ -52,7 +52,7 @@ use crate::stored_live::{StoredLive, StoredLiveValues};
 pub const CELL_CAPACITY: u32 = 65536;
 
 /// The snippets `stored_cull.wgsl` is compiled with.
-pub const STORED_CULL_SNIPPETS: [helio_core::shader::ShaderSnippet; 12] = [
+pub const STORED_CULL_SNIPPETS: [helio_core::shader::ShaderSnippet; 13] = [
     helio_foliage_api::STORED_LAYERS_SNIPPET,
     helio_mesh_api::MESH_INSTANCE_RECORD_SNIPPET,
     helio_foliage_api::STORED_SNIPPET,
@@ -63,6 +63,7 @@ pub const STORED_CULL_SNIPPETS: [helio_core::shader::ShaderSnippet; 12] = [
     helio_mesh_api::OWNED_GEOMETRY_SNIPPET,
     helio_foliage_api::STORED_GEOMETRY_SNIPPET,
     helio_mesh_api::OWNED_COMPOSED_SNIPPET,
+    helio_mesh_api::CLADE_FORM_SNIPPET,
     CLADE_FORM_SNIPPET,
     helio_foliage_api::STORED_ATLAS_SNIPPET,
 ];
