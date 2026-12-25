@@ -45,11 +45,12 @@ pub const CLADE_CASTER_SNIPPET: helio_core::shader::ShaderSnippet = helio_core::
 );
 
 /// The snippets `stored_clade_casters.wgsl` is compiled with.
-pub const STORED_CLADE_CASTERS_SNIPPETS: [helio_core::shader::ShaderSnippet; 9] = [
+pub const STORED_CLADE_CASTERS_SNIPPETS: [helio_core::shader::ShaderSnippet; 10] = [
     helio_mesh_api::MESH_INSTANCE_RECORD_SNIPPET,
     helio_foliage_api::STORED_SNIPPET,
     helio_foliage_api::STORED_VISIBLE_SNIPPET,
     helio_foliage_api::STORED_GEOMETRY_SNIPPET,
+    helio_foliage_api::STORED_LAYERS_SNIPPET,
     helio_mesh_api::OWNED_GEOMETRY_SNIPPET,
     helio_mesh_api::IMPOSTOR_READY_SNIPPET,
     helio_mesh_api::OWNED_COMPOSED_SNIPPET,
