@@ -321,6 +321,14 @@ pub struct StoredExpandStages {
     pub finish: wgpu::ComputePipeline,
 }
 
+/// The GPU timing scopes of the expansion, in order: what each stage costs is read from the graph's
+/// timings under these names.
+pub const EXPAND_SCOPES: [&str; 3] = [
+    "Stored expand: count",
+    "Stored expand: layout",
+    "Stored expand: fill",
+];
+
 /// Records the stages over a bound group: `work` and `args` cleared first, the next stages'
 /// dispatch copied from `work` into `dispatch` between the first stage and the rest (a buffer the
 /// stages write as storage cannot be their indirect arguments).
@@ -330,35 +338,81 @@ pub fn record_expand(
     group: &wgpu::BindGroup,
     buffers: &StoredExpandBuffers,
 ) {
+    record_expand_scoped(encoder, stages, group, buffers, None);
+}
+
+/// Told that a scope of [`EXPAND_SCOPES`] begins (`true`) or ends, between passes.
+pub type ExpandScope<'a> = dyn FnMut(&mut helio_core::CommandRecorder<'_>, &'static str, bool) + 'a;
+
+/// [`record_expand`], with a timing scope around each of [`EXPAND_SCOPES`] when `scope` is given: the
+/// stages are then three compute passes instead of one, with the same dispatches in the same order.
+pub fn record_expand_scoped(
+    encoder: &mut helio_core::CommandRecorder<'_>,
+    stages: &StoredExpandStages,
+    group: &wgpu::BindGroup,
+    buffers: &StoredExpandBuffers,
+    mut scope: Option<&mut ExpandScope<'_>>,
+) {
+    fn begin<'e>(
+        encoder: &'e mut helio_core::CommandRecorder<'_>,
+        label: &str,
+    ) -> helio_core::ComputeCmds<'e> {
+        encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(label),
+            timestamp_writes: None,
+        })
+    }
     encoder.clear_buffer(&buffers.work, 0, None);
     encoder.clear_buffer(&buffers.args, 0, None);
+    if let Some(scope) = scope.as_mut() {
+        scope(encoder, EXPAND_SCOPES[0], true);
+    }
     {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("Stored Foliage Expand Args"),
-            timestamp_writes: None,
-        });
+        let mut pass = begin(encoder, "Stored Foliage Expand Args");
         pass.set_bind_group(0, group, &[]);
         pass.set_pipeline(&stages.args);
         pass.dispatch_workgroups(1, 1, 1);
     }
     encoder.copy_buffer_to_buffer(&buffers.work, 0, &buffers.dispatch, 0, 16);
-    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-        label: Some("Stored Foliage Expand"),
-        timestamp_writes: None,
-    });
-    pass.set_bind_group(0, group, &[]);
-    pass.set_pipeline(&stages.measure);
-    pass.dispatch_workgroups_indirect(&buffers.dispatch, 0);
-    pass.set_pipeline(&stages.policy);
-    pass.dispatch_workgroups(1, 1, 1);
-    pass.set_pipeline(&stages.count);
-    pass.dispatch_workgroups_indirect(&buffers.dispatch, 0);
-    pass.set_pipeline(&stages.layout);
-    pass.dispatch_workgroups(1, 1, 1);
-    pass.set_pipeline(&stages.list);
-    pass.dispatch_workgroups_indirect(&buffers.dispatch, 0);
-    pass.set_pipeline(&stages.finish);
-    pass.dispatch_workgroups(MAX_ENTRIES.div_ceil(WORKGROUP), 1, 1);
+    let measured = |pass: &mut helio_core::ComputeCmds<'_>| {
+        pass.set_pipeline(&stages.measure);
+        pass.dispatch_workgroups_indirect(&buffers.dispatch, 0);
+        pass.set_pipeline(&stages.policy);
+        pass.dispatch_workgroups(1, 1, 1);
+        pass.set_pipeline(&stages.count);
+        pass.dispatch_workgroups_indirect(&buffers.dispatch, 0);
+    };
+    let laid_out = |pass: &mut helio_core::ComputeCmds<'_>| {
+        pass.set_pipeline(&stages.layout);
+        pass.dispatch_workgroups(1, 1, 1);
+    };
+    let filled = |pass: &mut helio_core::ComputeCmds<'_>| {
+        pass.set_pipeline(&stages.list);
+        pass.dispatch_workgroups_indirect(&buffers.dispatch, 0);
+        pass.set_pipeline(&stages.finish);
+        pass.dispatch_workgroups(MAX_ENTRIES.div_ceil(WORKGROUP), 1, 1);
+    };
+    let Some(scope) = scope else {
+        let mut pass = begin(encoder, "Stored Foliage Expand");
+        pass.set_bind_group(0, group, &[]);
+        measured(&mut pass);
+        laid_out(&mut pass);
+        filled(&mut pass);
+        return;
+    };
+    let parts: [&dyn Fn(&mut helio_core::ComputeCmds<'_>); 3] = [&measured, &laid_out, &filled];
+    for (at, part) in parts.into_iter().enumerate() {
+        // The first scope is already open: the args pass is part of the count.
+        if at != 0 {
+            scope(encoder, EXPAND_SCOPES[at], true);
+        }
+        {
+            let mut pass = begin(encoder, "Stored Foliage Expand");
+            pass.set_bind_group(0, group, &[]);
+            part(&mut pass);
+        }
+        scope(encoder, EXPAND_SCOPES[at], false);
+    }
 }
 
 /// What the expansion writes and the drawer reads.
@@ -1003,7 +1057,26 @@ impl RenderPass for StoredExpandPass {
             (self.list.as_ref().map_or(0, StoredListRevision::get), pools, uniforms)
         });
         if key.is_none() || key != self.written_key {
-            record_expand(&mut encoder, &self.stages, group, &self.buffers);
+            if ctx.gpu_scopes_enabled() {
+                let mut scope = |cmds: &mut helio_core::CommandRecorder<'_>,
+                                 name: &'static str,
+                                 begins: bool| {
+                    if begins {
+                        ctx.begin_gpu_scope(cmds, name);
+                    } else {
+                        ctx.end_gpu_scope(cmds, name);
+                    }
+                };
+                record_expand_scoped(
+                    &mut encoder,
+                    &self.stages,
+                    group,
+                    &self.buffers,
+                    Some(&mut scope),
+                );
+            } else {
+                record_expand(&mut encoder, &self.stages, group, &self.buffers);
+            }
             self.written_key = key;
         }
         if let Some(stats) = self.stats.as_mut().filter(|stats| stats.readback.is_none()) {
