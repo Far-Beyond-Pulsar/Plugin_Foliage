@@ -136,6 +136,27 @@ pub fn lists_layers(buffers: &helio_core::SceneBufferProjection) -> bool {
         .is_some()
 }
 
+/// Whether the last frame's membership round found a stored layer to list. Set by [`StoredCullPass`];
+/// the depth pyramids and second passes that only serve stored plants are gated on it, so a level with
+/// no stored foliage builds no pyramid.
+#[derive(Clone, Debug, Default)]
+pub struct StoredListing(Arc<std::sync::atomic::AtomicBool>);
+
+impl StoredListing {
+    fn set(&self, listing: bool) {
+        self.0.store(listing, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// A member gate open while a stored layer exists, and while `outer` (the gate already in force) is.
+    pub fn gate(&self, outer: Option<helio_core::MemberGate>) -> helio_core::MemberGate {
+        let listing = self.clone();
+        Arc::new(move || {
+            listing.0.load(std::sync::atomic::Ordering::Relaxed)
+                && outer.as_ref().is_none_or(|open| open())
+        })
+    }
+}
+
 /// Whether the content of the named pools changed: a signature of their allocations and contents.
 pub(crate) fn pools_signature(
     pool: impl Fn(&'static str) -> Option<BufferHandle>,
@@ -854,6 +875,7 @@ impl LateLink {
 /// The stored foliage cull pass (the first half; [`Self::late_pass`] is the second).
 pub struct StoredCullPass {
     decls: Vec<PortDecl>,
+    listing: StoredListing,
     io: CullPorts,
     parts: Arc<CullParts>,
     uniforms: wgpu::Buffer,
@@ -1048,6 +1070,12 @@ impl StoredCullPass {
     /// the drawers whose depth it should cull by, right after a `HiZBuildPass::mid_frame` into
     /// [`Self::LATE_HIZ`], and before every pass that reads the far plants of the list (the near
     /// plants' passes may run before it: no near plant is set aside). Taken once, before the first frame.
+    /// Reports whether a stored layer exists into `listing` each frame.
+    pub fn with_listing(mut self, listing: StoredListing) -> Self {
+        self.listing = listing;
+        self
+    }
+
     pub fn late_pass(&mut self, device: &wgpu::Device) -> StoredCullLatePass {
         debug_assert!(
             !self.held,
@@ -1077,6 +1105,7 @@ impl StoredCullPass {
         let (decls, io) = CullPorts::declared(Vec::new());
         Self {
             decls,
+            listing: StoredListing::default(),
             io,
             parts: Arc::new(CullParts { stages, bgl }),
             uniforms: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1131,6 +1160,14 @@ impl StoredCullPass {
 impl RenderPass for StoredCullPass {
     fn name(&self) -> &'static str {
         "StoredFoliageCull"
+    }
+
+    /// Always a member; its answer also says whether a stored layer exists, for the passes built to
+    /// follow it ([`StoredListing`]). Membership is asked in build order, so this is set before theirs.
+    fn is_member(&mut self, scene: &mut helio_core::SceneContent<'_>) -> bool {
+        self.listing
+            .set(scene.scene_buffers().is_some_and(lists_layers));
+        true
     }
 
     fn ports(&self) -> &[PortDecl] {
@@ -1453,6 +1490,10 @@ pub struct StoredCullLatePass {
 impl RenderPass for StoredCullLatePass {
     fn name(&self) -> &'static str {
         "StoredFoliageCullLate"
+    }
+
+    fn on_leave(&mut self, _device: &wgpu::Device) {
+        self.bind_group = None;
     }
 
     fn ports(&self) -> &[PortDecl] {

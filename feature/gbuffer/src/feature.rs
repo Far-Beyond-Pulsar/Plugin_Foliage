@@ -392,6 +392,7 @@ impl Feature for FoliageFeature {
                     let mut cull =
                         StoredCullPass::new(build.env.device, switch, 0.0)
                         .with_sway(sway)
+                        .with_listing(build.env.shared(helio_pass_foliage_place::StoredListing::default).clone())
                         .with_live(stored_live(build))
                         .with_row_budget(build.env.shared(helio_pass_foliage_place::CladeRowBudget::default).clone())
                         .with_stats(build.env.stats)
@@ -444,6 +445,9 @@ impl Feature for FoliageFeature {
                         return Ok(());
                     };
                     let (width, height) = build.env.internal_size();
+                    let listing = build.env.shared(helio_pass_foliage_place::StoredListing::default).clone();
+                    let outer = build.graph.member_gate();
+                    build.graph.set_member_gate(Some(listing.gate(outer.clone())));
                     build.graph.add_pass(Box::new(helio_pass_hiz::HiZBuildPass::mid_frame(
                         build.env.device,
                         build.env.queue,
@@ -453,6 +457,7 @@ impl Feature for FoliageFeature {
                         StoredCullPass::LATE_HIZ,
                     )));
                     build.graph.add_pass(late);
+                    build.graph.set_member_gate(outer);
                     Ok(())
                 },
             )
@@ -493,6 +498,9 @@ impl Feature for FoliageFeature {
                     build.env.shared(helio_mesh_api::ImpostorLateSources::default).offer("foliage.stored.late", late.source());
                     // Split only here, where the other bands have a drawer.
                     rows.split_at(settings.stored_occlusion_early_percent);
+                    let listing = build.env.shared(helio_pass_foliage_place::StoredListing::default).clone();
+                    let outer = build.graph.member_gate();
+                    build.graph.set_member_gate(Some(listing.gate(outer.clone())));
                     build.graph.add_pass(Box::new(helio_pass_hiz::HiZBuildPass::mid_frame(
                         build.env.device,
                         build.env.queue,
@@ -502,6 +510,7 @@ impl Feature for FoliageFeature {
                         STORED_LATE_HIZ,
                     )));
                     build.graph.add_pass(Box::new(late));
+                    build.graph.set_member_gate(outer);
                     Ok(())
                 },
             )
