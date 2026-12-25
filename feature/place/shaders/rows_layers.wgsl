@@ -2,10 +2,15 @@
 // world-aligned square of half extent `source[0]` (scaled by the owner's X and
 // Z scale) centred on the owner, spanning the authored world altitudes
 // `source[2]..source[3]` in Y; `source[1]` is the infinite-extent flag, which
-// the placement pass reads from `bounds_max.w`. Written in the frame's space,
+// the placement pass reads from `bounds_max.w` alone (such a layer has no
+// bounds, so its row stays the same wherever its owner and the frame go). Written in the frame's space,
 // where placement tests its points, the altitudes included.
 fn placement_write_row(row: u32, slot: u32, output: u32) -> bool {
     let source = source_base(row);
+    if bitcast<f32>(sources[source + 1u]) >= 0.5 {
+        rows_out[output + 7u] = sources[source + 1u];
+        return true;
+    }
     let t = transforms[owners[row].owner_index];
     let center = placed_position(t);
     let scale = abs(object_scale(t));

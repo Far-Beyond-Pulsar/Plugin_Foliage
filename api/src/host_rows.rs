@@ -30,7 +30,7 @@ pub struct FoliageTypeComponent {
     #[gpu]
     pub material_id: u32,
     #[gpu]
-    pub density_layer: u32,
+    pub seed: u32,
     #[gpu]
     pub kind_and_flags: u32,
     #[gpu]
@@ -57,7 +57,7 @@ pub struct FoliageTypeComponent {
     pub patch_strength: f32,
 }
 
-same_layout!(FoliageTypeComponent, crate::FoliageTypeRow, crate::FOLIAGE_TYPES, "foliage_types"; density, height_range, width_range, slope_range, altitude_range, lod_distances, wind_response, interaction_stiffness, material_id, density_layer, kind_and_flags, mesh_or_impostor_id, base_color, roughness_metallic, ground_mask, blades_per_tuft, lean_range, curve, fall_chance, tip_color, patch_scale, patch_strength);
+same_layout!(FoliageTypeComponent, crate::FoliageTypeRow, crate::FOLIAGE_TYPES, "foliage_types"; density, height_range, width_range, slope_range, altitude_range, lod_distances, wind_response, interaction_stiffness, material_id, seed, kind_and_flags, mesh_or_impostor_id, base_color, roughness_metallic, ground_mask, blades_per_tuft, lean_range, curve, fall_chance, tip_color, patch_scale, patch_strength);
 
 #[derive(SceneStore, bytemuck::Pod, bytemuck::Zeroable, Clone, Copy, Debug, PartialEq)]
 #[repr(C)]

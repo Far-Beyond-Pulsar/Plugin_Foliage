@@ -590,7 +590,7 @@ pub const fn pack_kind_and_flags(kind: FoliageKind, flags: u32) -> u32 {
 /// `wind_response` is the dangerous one, because it is the one someone will reach for
 /// `vec3<f32>` on without thinking. WGSL gives `vec3<f32>` a 16-byte alignment, so that
 /// single declaration would push the field from offset 52 to 64 and shift **every field
-/// after it** — `interaction_stiffness`, `material_id`, `density_layer`,
+/// after it** — `interaction_stiffness`, `material_id`, `seed`,
 /// `kind_and_flags` and `mesh_or_impostor_id` all read from the wrong offset. Nothing
 /// crashes: trees render with a random material, foliage kinds resolve to the wrong
 /// pipeline, and the cause is twelve bytes of padding rules in a language spec.
@@ -606,7 +606,7 @@ pub const fn pack_kind_and_flags(kind: FoliageKind, flags: u32) -> u32 {
 /// 52..64  wind_response:         f32 × 3    scalars in WGSL — NEVER vec3, see above
 /// 64..68  interaction_stiffness: f32
 /// 68..72  material_id:           u32
-/// 72..76  density_layer:         u32
+/// 72..76  seed:                  u32        0: from the type's look
 /// 76..80  kind_and_flags:        u32
 /// 80..84  mesh_or_impostor_id:   u32
 /// 84..88  base_color:            u32        RGBA8 unorm, 0 = no authored material
@@ -665,8 +665,9 @@ pub struct GpuFoliageType {
     /// Index into the scene material table.
     pub material_id: u32,
 
-    /// Slice in the density texture array that supplies this type's painted weight.
-    pub density_layer: u32,
+    /// Moves the type's patches ([`Self::patch_scale`]); `0`: they follow its look
+    /// (`type_look`), never its row, which differs from one load to the next.
+    pub seed: u32,
 
     /// [`FoliageKind`] in the low byte, `FOLIAGE_FLAG_*` bits above. Build with
     /// [`pack_kind_and_flags`], read with [`GpuFoliageType::kind`] and
@@ -891,7 +892,7 @@ impl Default for GpuFoliageType {
             wind_response: [0.0, 0.3, 1.0],
             interaction_stiffness: 6.0,
             material_id: 0,
-            density_layer: 0,
+            seed: 0,
             kind_and_flags: pack_kind_and_flags(
                 FoliageKind::Blade,
                 FOLIAGE_FLAG_TWO_SIDED | FOLIAGE_FLAG_RECEIVES_INTERACTION,
@@ -1004,10 +1005,7 @@ mod tests {
             64
         );
         assert_eq!(offset_of(&value.material_id as *const u32 as *const u8), 68);
-        assert_eq!(
-            offset_of(&value.density_layer as *const u32 as *const u8),
-            72
-        );
+        assert_eq!(offset_of(&value.seed as *const u32 as *const u8), 72);
         assert_eq!(
             offset_of(&value.kind_and_flags as *const u32 as *const u8),
             76

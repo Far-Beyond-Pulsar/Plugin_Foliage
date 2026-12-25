@@ -167,8 +167,8 @@ pub use components::FOLIAGE_WIND;
 pub use frame_data::FoliageTerrainViews;
 pub use lazy_buffer::{foliage_present, LazyBuffer};
 pub use pass::{
-    FoliagePlacePass, PlacePorts, CULL_SNIPPETS, INTERACTOR_BYTES, MAX_FOLIAGE_LAYERS, MAX_FOLIAGE_TYPES,
-    PLACE_SNIPPETS,
+    FoliagePlacePass, PlacePorts, CULL_SNIPPETS, INTERACTOR_BYTES, INTERACTOR_SNIPPETS,
+    MAX_FOLIAGE_LAYERS, MAX_FOLIAGE_TYPES, PLACE_SNIPPETS,
 };
 pub use pass::{FoliagePlaceNode, FoliagePlaceNodePorts, SharedFoliagePlace, FOLIAGE_PLACE};
 pub use reference::{

@@ -66,7 +66,7 @@ pub(crate) fn gpu_type(
         // (`base_color`, `roughness_metallic`). Slot zero stays the default until
         // foliage resolves materials through the material table.
         material_id: 0u32,
-        density_layer: component.general.density_layer as u32,
+        seed: component.general.seed,
         kind_and_flags: pack_kind_and_flags(kind, flags),
         mesh_or_impostor_id: u32::MAX,
         base_color,
@@ -130,7 +130,7 @@ impl FoliageComponent {
         let mut component = Self::default();
         let flags = row.flags();
         component.general.density = row.density;
-        component.general.density_layer = u64::from(row.density_layer);
+        component.general.seed = row.seed;
         component.general.kind = match row.kind() {
             Some(FoliageKind::Block) => super::FoliageForm::Block,
             _ => super::FoliageForm::Blade,

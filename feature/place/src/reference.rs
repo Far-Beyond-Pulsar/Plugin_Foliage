@@ -192,14 +192,26 @@ pub fn chart_noise(coord: [i32; 2], uv: [f32; 2], span: u32, e: i32, salt: u32) 
     mix(a, b, s[1])
 }
 
-/// Type `t`'s patch weight at a candidate (`patch_weight`): `0..1`, bare where its noise
+/// What tells a type from the others growing beside it, whatever its row (`type_look`).
+pub fn type_look(ty: &GpuFoliageType) -> u32 {
+    hash(
+        ty.base_color
+            ^ ty.tip_color.rotate_left(7)
+            ^ ty.height_range[1].to_bits().rotate_left(13)
+            ^ ty.blades_per_tuft.rotate_left(19)
+            ^ ty.ground_mask.rotate_left(26),
+    )
+}
+
+/// The type's patch weight at a candidate (`patch_weight`): `0..1`, bare where its noise
 /// is low, by its strength.
-pub fn patch_weight(ty: &GpuFoliageType, t: u32, coord: [i32; 2], uv: [f32; 2], span: u32) -> f32 {
+pub fn patch_weight(ty: &GpuFoliageType, coord: [i32; 2], uv: [f32; 2], span: u32) -> f32 {
     if ty.patch_scale <= 0.0 || ty.patch_strength <= 0.0 {
         return 1.0;
     }
     let e = ((ty.patch_scale / 8.0).log2().round() as i32).clamp(-8, 16);
-    let salt = t.wrapping_mul(0x27d4_eb2f).wrapping_add(0x1656_67b1);
+    let key = if ty.seed != 0 { ty.seed } else { type_look(ty) };
+    let salt = key.wrapping_mul(0x27d4_eb2f).wrapping_add(0x1656_67b1);
     let n = 0.7 * chart_noise(coord, uv, span, e, salt)
         + 0.3 * chart_noise(coord, uv, span, e - 2, salt ^ 0x9e37_79b9);
     let x = ((n - 0.38) / 0.24).clamp(0.0, 1.0);
@@ -296,21 +308,21 @@ pub fn reference_candidate(
         .rposition(|t| t.density > 0.0)
         .map_or(0, |n| n + 1)
         .min(uniforms.type_count as usize);
-    let weight =
-        |t: usize| types[t].density * patch_weight(&types[t], t as u32, coord, uv, band.tile_span);
+    let weight = |t: usize| types[t].density * patch_weight(&types[t], coord, uv, band.tile_span);
     let growing: Vec<usize> = (0..live).filter(|&t| type_grows(&types[t], &g)).collect();
     let sum: f32 = growing.iter().map(|&t| weight(t)).sum();
     let wanted = sum * uniforms.density_multiplier * band.share;
     candidate.weight = (wanted / band.grid_density.max(1.0e-6)).clamp(0.0, 1.0);
     let roll = hash_to_unit(seed.rotate_left(17)) * band.grid_density.max(1.0e-6);
     if roll < wanted {
-        let pick = hash_to_unit(seed.rotate_left(5)) * sum;
-        let mut running = 0.0;
-        for &t in &growing {
-            candidate.type_id = t as u8;
-            running += weight(t);
-            if pick < running {
-                break;
+        // The shortest of the types' waits, each shorter the denser it grows.
+        let mut shortest = 1.0e30;
+        for &t in growing.iter().filter(|&&t| weight(t) > 0.0) {
+            let draw = hash_to_unit(hash(seed.rotate_left(5) ^ type_look(&types[t])));
+            let wait = -draw.max(1.0e-8).ln() / weight(t);
+            if wait < shortest {
+                shortest = wait;
+                candidate.type_id = t as u8;
             }
         }
         candidate.blades = tuft_blades(
@@ -620,6 +632,42 @@ mod tests {
             (a - 4.0).abs() < 0.6 && (b - 2.0).abs() < 0.4,
             "{a} and {b} tufts/m²"
         );
+    }
+
+    /// Rows are packed in the order the components sit in memory, which a second load of a
+    /// level changes: every tuft must keep its place and its type.
+    #[test]
+    fn a_meadow_does_not_depend_on_its_types_order() {
+        let mut types = [grass(4.0, [3, 5]), grass(2.0, [2, 2]), grass(1.0, [6, 9])];
+        for (i, t) in types.iter_mut().enumerate() {
+            t.base_color = 0xff00_0000 | (0x33_5577 * (i as u32 + 1));
+            t.patch_scale = 8.0;
+            t.patch_strength = [0.0, 0.6, 1.0][i];
+        }
+        let order = [2usize, 0, 1];
+        let moved = order.map(|i| types[i]);
+        let mut counts = [0usize; 3];
+        for tile in 0..6 {
+            let read = |types: &[GpuFoliageType], as_first: &dyn Fn(u8) -> u8| {
+                place(types, 0, [tile, 2], 0)
+                    .blades
+                    .iter()
+                    .map(|b| {
+                        let r = unpack_blade(b);
+                        (r.tile_uv, r.blade, as_first(r.type_id))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let first = read(&types, &|t| t);
+            assert_eq!(first, read(&moved, &|t| order[t as usize] as u8));
+            for (_, blade, t) in first {
+                counts[t as usize] += usize::from(blade == 0);
+            }
+        }
+        assert!(counts.iter().all(|c| *c > 0), "{counts:?}");
+        // The first type has no patches, so it keeps its own density.
+        let density = counts[0] as f32 / (6.0 * 64.0);
+        assert!((density - 4.0).abs() < 0.6, "{density} tufts/m² of 4");
     }
 
     #[test]
