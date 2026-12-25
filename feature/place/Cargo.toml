@@ -35,3 +35,4 @@ serde_json = { workspace = true }
 [dev-dependencies]
 # The expansion runs on a software adapter over a synthetic list (tests/stored_expand_gpu.rs).
 pollster = "0.4"
+naga = { version = "31", features = ["wgsl-in", "hlsl-out"] }

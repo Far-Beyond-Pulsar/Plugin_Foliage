@@ -11,6 +11,9 @@
 /// There is no far plane: the camera projection has none, and the textbook one
 /// (row 2 alone) is `(0, 0, 0, near)` under it — normalizing that divides by zero
 /// and the NaN culls everything.
+///
+/// One lane of a workgroup calls it, and a barrier comes before the planes are read: FXC
+/// rejects a shader whose every lane writes them (X3695).
 fn publish_frustum_planes() {
     let vp = cameras[0].view_proj;
     let p0 = vec4<f32>(vp[0][3] + vp[0][0], vp[1][3] + vp[1][0], vp[2][3] + vp[2][0], vp[3][3] + vp[3][0]);
