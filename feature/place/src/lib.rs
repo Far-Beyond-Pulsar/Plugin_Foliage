@@ -92,6 +92,8 @@ mod stored_shadow;
 mod stored_traced;
 mod stored_vg;
 mod stored_wind;
+#[cfg(test)]
+mod test_device;
 pub use clade_budget::{
     clade_clusters, held_eye, row_capped, CladeRowBudget, CLADE_ASKED, CLADE_BINS,
     CLADE_BIN_DIVISOR, CLADE_CANDIDATES, CLADE_CUT, CLADE_EYE_STEP, CLADE_FORM_SNIPPET, CLADE_KEPT,

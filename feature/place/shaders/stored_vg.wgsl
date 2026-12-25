@@ -11,6 +11,7 @@
 //!use helio_vg_format
 //!use mesh_owned_composed
 //!use mesh_crown_sky
+//!use mesh_clade_form
 //!use helio_foliage_clade
 //!use helio_foliage_wind
 //!use helio_foliage_stored_sway

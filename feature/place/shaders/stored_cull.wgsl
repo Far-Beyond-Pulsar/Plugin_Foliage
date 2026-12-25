@@ -9,6 +9,7 @@
 //!use helio_foliage_stored_geometry
 //!use helio_foliage_stored_layers
 //!use mesh_owned_composed
+//!use mesh_clade_form
 //!use helio_foliage_clade
 //!use helio_foliage_stored_atlas
 
