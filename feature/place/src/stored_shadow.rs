@@ -740,9 +740,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_parameters_are_the_shaders_forty_eight_bytes_and_a_job_has_room_for_them() {
-        assert_eq!(std::mem::size_of::<StoredShadowParams>(), 48);
-        const { assert!(JOB_STRIDE >= 48 && JOB_STRIDE.is_multiple_of(256)) };
+    fn the_parameters_are_the_shaders_sixty_four_bytes_and_a_job_has_room_for_them() {
+        assert_eq!(std::mem::size_of::<StoredShadowParams>(), 64);
+        const { assert!(JOB_STRIDE >= 64 && JOB_STRIDE.is_multiple_of(256)) };
         assert_eq!(std::mem::offset_of!(StoredShadowParams, origin), 32);
     }
 

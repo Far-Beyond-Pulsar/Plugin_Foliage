@@ -977,7 +977,7 @@ mod tests {
 
     #[test]
     fn the_rows_are_held_only_with_a_stored_layer() {
-        let (device, _queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let (device, _queue) = crate::test_device::noop();
         let mut pass =
             StoredNearPass::new(&device, OwnedGeometryLink::default(), 1024, false, false);
         assert_eq!(pass.buffers.row_capacity, 1);
