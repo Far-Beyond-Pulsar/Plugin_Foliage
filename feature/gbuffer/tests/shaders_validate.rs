@@ -3,7 +3,7 @@
 //! G-buffer draw and boxes (both draws).
 
 use helio_pass_foliage_place::{
-    CULL_SNIPPETS, PLACE_SNIPPETS, STORED_CULL_SNIPPETS, STORED_EXPAND_SNIPPETS, STORED_SHADOW_SNIPPETS,
+    CULL_SNIPPETS, INTERACTOR_SNIPPETS, PLACE_SNIPPETS, STORED_CULL_SNIPPETS, STORED_EXPAND_SNIPPETS, STORED_SHADOW_SNIPPETS,
     STORED_VG_SNIPPETS,
 };
 
@@ -97,7 +97,7 @@ fn the_foliage_shaders_validate() {
         (
             "foliage_interactors.wgsl",
             include_str!("../../place/shaders/foliage_interactors.wgsl"),
-            &[][..],
+            &INTERACTOR_SNIPPETS[..],
         ),
         (
             "stored_cull.wgsl",

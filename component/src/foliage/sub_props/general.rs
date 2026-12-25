@@ -9,9 +9,11 @@ pub struct GeneralFoliageProps {
     /// Instances per square metre at full density weight.
     #[property(min = 0.0, max = 2048.0, step = 1.0, category = "General")]
     pub density: f32,
-    /// Slice in the density texture array driving where this type grows.
-    #[property(min = 0.0, max = 255.0, step = 1.0, category = "General")]
-    pub density_layer: u64,
+    /// Moves this type's patches. 0: they follow its colours, height, blades
+    /// and ground, so changing those moves them too.
+    #[serde(default)]
+    #[property(min = 0.0, max = 65535.0, step = 1.0, category = "General")]
+    pub seed: u32,
     /// What a blade is: a smooth strip, or on voxel ground a stack of
     /// cubes (edge Width min) upright on one grid.
     #[serde(default)]
@@ -44,7 +46,7 @@ impl Default for GeneralFoliageProps {
         Self {
             enabled: true,
             density: 256.0,
-            density_layer: 0,
+            seed: 0,
             kind: FoliageForm::Blade,
         }
     }
@@ -58,8 +60,8 @@ impl GeneralFoliageProps {
         if let Some(v) = obj.get("density").and_then(|v| v.as_f64()) {
             self.density = v as f32;
         }
-        if let Some(v) = obj.get("density_layer").and_then(|v| v.as_u64()) {
-            self.density_layer = v;
+        if let Some(v) = obj.get("seed").and_then(|v| v.as_u64()) {
+            self.seed = v as u32;
         }
     }
 }

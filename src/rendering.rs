@@ -27,8 +27,9 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         name: "foliage.stored",
         shape: foliage_component::stored_pick_shape,
-        hit: Some(|world, object, origin, direction| {
-            foliage_component::stored_hit(world, object, origin, direction).map(RayTest::Done)
+        hit: Some(|world, object, ray| {
+            foliage_component::stored_hit(world, object, ray.origin, ray.direction)
+                .map(RayTest::Done)
         }),
         triangles: None,
         sub_objects: Some(&foliage_component::STORED_SUB_OBJECTS),

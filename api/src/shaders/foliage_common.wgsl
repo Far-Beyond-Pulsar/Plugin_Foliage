@@ -30,7 +30,7 @@ struct FoliageType {
     wind_leaf:             f32,
     interaction_stiffness: f32,
     material_id:           u32,
-    density_layer:         u32,
+    seed:                  u32,
     kind_and_flags:        u32,
     mesh_or_impostor_id:   u32,
     base_color:            u32,
