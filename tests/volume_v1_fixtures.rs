@@ -126,9 +126,7 @@ fn a_version_1_level_and_file_load_as_a_volume_with_the_same_rows() {
             start.elapsed() < std::time::Duration::from_secs(10),
             "the foliage file was not bound: loading it gives {:?}, the volumes' assets are {:?}",
             foliage_component::stored::load(
-                &project
-                    .join("assets/v1_layer.foliage")
-                    .to_string_lossy()
+                &project.join("assets/v1_layer.foliage").to_string_lossy()
             )
             .map(|_| "a layer"),
             scene

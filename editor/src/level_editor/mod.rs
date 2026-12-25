@@ -79,9 +79,7 @@ impl ToolMode for FoliageMode {
     ) -> Vec<Arc<dyn ui::dock::PanelView>> {
         let state = ctx.state.clone();
         let window = &mut *ctx.window;
-        let panel = ctx
-            .cx
-            .new(|cx| panel::FoliagePanel::new(state, window, cx));
+        let panel = ctx.cx.new(|cx| panel::FoliagePanel::new(state, window, cx));
         vec![Arc::new(panel)]
     }
     fn status(&self, _ctx: &ToolModeContext) -> Option<StatusReadout> {

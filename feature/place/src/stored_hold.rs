@@ -18,7 +18,11 @@ pub(crate) struct ListHold {
 impl ListHold {
     /// This frame's answer.
     pub(crate) fn follow(&mut self, layers: bool) -> bool {
-        self.left = if layers { RELEASE_AFTER_FRAMES } else { self.left.saturating_sub(1) };
+        self.left = if layers {
+            RELEASE_AFTER_FRAMES
+        } else {
+            self.left.saturating_sub(1)
+        };
         self.left > 0
     }
 }
@@ -30,7 +34,10 @@ mod tests {
     #[test]
     fn lists_are_held_from_the_first_layer_until_a_while_after_the_last() {
         let mut hold = ListHold::default();
-        assert!(!hold.follow(false), "a level without stored plants never holds them");
+        assert!(
+            !hold.follow(false),
+            "a level without stored plants never holds them"
+        );
         assert!(hold.follow(true), "the first layer's own frame has them");
         for _ in 1..RELEASE_AFTER_FRAMES {
             assert!(hold.follow(false), "a layer hidden for a moment");

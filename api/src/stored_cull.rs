@@ -343,28 +343,37 @@ pub const STORED_LIMITED_ROWS: helio_core::BufferContract<u32> =
 /// The drawn-as-impostor draws of the stored plants (`DrawIndirectArgs`, one a atlas slot),
 /// published by the expansion for whoever draws them.
 #[cfg(feature = "gpu")]
-pub const STORED_IMPOSTOR_ARGS: helio_core::graph::ports::Contract<helio_core::graph::ports::Buffer> =
-    helio_core::graph::ports::Contract::buffer(
-        "foliage_stored_impostor_args",
-        helio_core::graph::ports::Layout {
-            id: "helio.draw_indirect",
-            stride: 16,
-        },
-    );
+pub const STORED_IMPOSTOR_ARGS: helio_core::graph::ports::Contract<
+    helio_core::graph::ports::Buffer,
+> = helio_core::graph::ports::Contract::buffer(
+    "foliage_stored_impostor_args",
+    helio_core::graph::ports::Layout {
+        id: "helio.draw_indirect",
+        stride: 16,
+    },
+);
 
 /// The far points' compute raster: the nearest depth of each pixel, and its plant.
 #[cfg(feature = "gpu")]
-pub const STORED_POINTS_DEPTH: helio_core::graph::ports::Contract<helio_core::graph::ports::Buffer> =
-    helio_core::graph::ports::Contract::buffer(
-        "foliage_stored_points_depth",
-        helio_core::graph::ports::Layout { id: "helio.u32", stride: 4 },
-    );
+pub const STORED_POINTS_DEPTH: helio_core::graph::ports::Contract<
+    helio_core::graph::ports::Buffer,
+> = helio_core::graph::ports::Contract::buffer(
+    "foliage_stored_points_depth",
+    helio_core::graph::ports::Layout {
+        id: "helio.u32",
+        stride: 4,
+    },
+);
 #[cfg(feature = "gpu")]
-pub const STORED_POINTS_PIXELS: helio_core::graph::ports::Contract<helio_core::graph::ports::Buffer> =
-    helio_core::graph::ports::Contract::buffer(
-        "foliage_stored_points_pixels",
-        helio_core::graph::ports::Layout { id: "helio.u32", stride: 4 },
-    );
+pub const STORED_POINTS_PIXELS: helio_core::graph::ports::Contract<
+    helio_core::graph::ports::Buffer,
+> = helio_core::graph::ports::Contract::buffer(
+    "foliage_stored_points_pixels",
+    helio_core::graph::ports::Layout {
+        id: "helio.u32",
+        stride: 4,
+    },
+);
 
 /// The far field's debug views of stored plants (slice 5b), ids after the near field's `158..=161`
 /// (`debug_views`; `140..=157` are the meshes'). Reserved only: nothing paints or advertises them

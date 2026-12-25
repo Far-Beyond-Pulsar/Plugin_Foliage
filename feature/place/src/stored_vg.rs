@@ -39,24 +39,28 @@
 //! the object rows would, the cull's Clade budget is lowered ([`crate::CladeRowBudget`]), so the
 //! nearest plants keep their Clade and the rest are listed far, and the pass reports it.
 
+use crate::stored_pass::PoolPorts;
 use helio_core::graph::ports::{Buffer, Io, Opt, Port, PortDecl, Ports, Texture};
 use helio_core::{PassIo, PortReads};
-use crate::stored_pass::PoolPorts;
+use helio_foliage_api::{
+    STORED_CELLS, STORED_INSTANCES, STORED_LAYER_ROWS, STORED_TYPES, STORED_TYPE_GEOMETRY,
+};
 use helio_mesh_api::{vg_published_instances, VgPublishedInstances};
-use helio_foliage_api::{STORED_CELLS, STORED_INSTANCES, STORED_LAYER_ROWS, STORED_TYPES, STORED_TYPE_GEOMETRY};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
 use helio_foliage_api::{
-    StoredCell, StoredCounters, StoredVisible, STORED_CELLS_BUFFER, STORED_COUNTERS, STORED_INSTANCES_BUFFER,
-    STORED_LAYER_FLAGS, STORED_LAYER_FLAG_HANDLES, STORED_NEAR_LIST, STORED_NEAR_LIST_HEADER_WORDS, STORED_TYPES_BUFFER,
-    STORED_TYPES_HANDLES, STORED_TYPE_GEOMETRY_BUFFER, STORED_VISIBLE,
+    StoredCell, StoredCounters, StoredVisible, STORED_CELLS_BUFFER, STORED_COUNTERS,
+    STORED_INSTANCES_BUFFER, STORED_LAYER_FLAGS, STORED_LAYER_FLAG_HANDLES, STORED_NEAR_LIST,
+    STORED_NEAR_LIST_HEADER_WORDS, STORED_TYPES_BUFFER, STORED_TYPES_HANDLES,
+    STORED_TYPE_GEOMETRY_BUFFER, STORED_VISIBLE,
 };
 use helio_mesh_api::{
-    GpuVgInstance, OwnedComposedRow, OwnedPlacement, StaticObjectRow, VgRun, VgRunGate, OWNED_COMPOSED, OWNED_COMPOSED_PARTS,
-    OWNED_GEOMETRY, OWNED_GEOMETRY_SECTIONS, OWNED_PLACEMENTS,
+    GpuVgInstance, OwnedComposedRow, OwnedPlacement, StaticObjectRow, VgRun, VgRunGate,
+    OWNED_COMPOSED, OWNED_COMPOSED_PARTS, OWNED_GEOMETRY, OWNED_GEOMETRY_SECTIONS,
+    OWNED_PLACEMENTS,
 };
 
 /// The snippets `stored_vg.wgsl` is compiled with.
@@ -176,7 +180,10 @@ fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
 }
 
 fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
-    wgpu::BindGroupEntry { binding, resource: buffer.as_entire_binding() }
+    wgpu::BindGroupEntry {
+        binding,
+        resource: buffer.as_entire_binding(),
+    }
 }
 
 /// The bind group layout of `stored_vg.wgsl`.
@@ -231,8 +238,12 @@ pub struct StoredVgStages {
 
 /// The stages' pipelines over `bgl`.
 pub fn vg_pipelines(device: &wgpu::Device, bgl: &wgpu::BindGroupLayout) -> StoredVgStages {
-    let module =
-        helio_core::shader::module_with(device, "Stored Foliage VG Shader", STORED_VG_SOURCE, &STORED_VG_SNIPPETS);
+    let module = helio_core::shader::module_with(
+        device,
+        "Stored Foliage VG Shader",
+        STORED_VG_SOURCE,
+        &STORED_VG_SNIPPETS,
+    );
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Stored Foliage VG Layout"),
         bind_group_layouts: &[Some(bgl)],
@@ -306,16 +317,32 @@ impl StoredVgBuffers {
     }
 
     /// [`Self::new`] holding `job_capacity` composed plants a frame.
-    pub fn with_jobs(device: &wgpu::Device, instance_capacity: u32, object_capacity: u32, job_capacity: u32) -> Self {
+    pub fn with_jobs(
+        device: &wgpu::Device,
+        instance_capacity: u32,
+        object_capacity: u32,
+        job_capacity: u32,
+    ) -> Self {
         let buffer = |label: &str, size: u64, usage: wgpu::BufferUsages| {
-            device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage,
+                mapped_at_creation: false,
+            })
         };
-        let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
+        let storage = wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_DST
+            | wgpu::BufferUsages::COPY_SRC;
         let indirect = wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST;
         let hiz_stand_in = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("Stored Foliage VG HiZ Stand-in"),
-                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -333,15 +360,39 @@ impl StoredVgBuffers {
             ),
             work: buffer("Stored Foliage VG Work", u64::from(WORK_WORDS) * 4, storage),
             dispatch: buffer("Stored Foliage VG Dispatch", 16, indirect),
-            instances: buffer("Stored Foliage VG Instances", u64::from(instance_capacity) * INSTANCE_BYTES, storage),
-            objects: buffer("Stored Foliage VG Objects", u64::from(object_capacity) * OBJECT_ROW_BYTES, storage),
-            jobs: buffer("Stored Foliage VG Compose Jobs", u64::from(job_capacity.max(1)) * JOB_BYTES, storage),
+            instances: buffer(
+                "Stored Foliage VG Instances",
+                u64::from(instance_capacity) * INSTANCE_BYTES,
+                storage,
+            ),
+            objects: buffer(
+                "Stored Foliage VG Objects",
+                u64::from(object_capacity) * OBJECT_ROW_BYTES,
+                storage,
+            ),
+            jobs: buffer(
+                "Stored Foliage VG Compose Jobs",
+                u64::from(job_capacity.max(1)) * JOB_BYTES,
+                storage,
+            ),
             compose_dispatch: buffer("Stored Foliage VG Compose Dispatch", 16, indirect),
             trim_dispatch: buffer("Stored Foliage VG Trim Dispatch", 16, indirect),
-            count: buffer("Stored Foliage VG Instance Count", RUN_COUNT_WORDS * 4, storage),
+            count: buffer(
+                "Stored Foliage VG Instance Count",
+                RUN_COUNT_WORDS * 4,
+                storage,
+            ),
             composed_stand_in: (
-                buffer("Stored Foliage VG Composed Stand-in", std::mem::size_of::<OwnedComposedRow>() as u64, storage),
-                buffer("Stored Foliage VG Placements Stand-in", std::mem::size_of::<OwnedPlacement>() as u64, storage),
+                buffer(
+                    "Stored Foliage VG Composed Stand-in",
+                    std::mem::size_of::<OwnedComposedRow>() as u64,
+                    storage,
+                ),
+                buffer(
+                    "Stored Foliage VG Placements Stand-in",
+                    std::mem::size_of::<OwnedPlacement>() as u64,
+                    storage,
+                ),
             ),
             near_stand_in: buffer(
                 "Stored Foliage VG Near List Stand-in",
@@ -349,7 +400,11 @@ impl StoredVgBuffers {
                 storage,
             ),
             hiz_stand_in,
-            wind_stand_in: buffer("Stored Foliage VG Still Wind", crate::RESOLVED_WIND_BYTES, storage),
+            wind_stand_in: buffer(
+                "Stored Foliage VG Still Wind",
+                crate::RESOLVED_WIND_BYTES,
+                storage,
+            ),
             instance_capacity,
             object_capacity,
             job_capacity,
@@ -377,7 +432,12 @@ impl StoredVgBuffers {
             hiz_mip_count: 1,
             job_capacity: self.job_capacity,
             origin,
-            limits: [0.0, PROXY_MAX_ERROR_PIXELS, PLACEMENT_FLOOR_PIXELS, PLACEMENT_GROWTH_PIXELS],
+            limits: [
+                0.0,
+                PROXY_MAX_ERROR_PIXELS,
+                PLACEMENT_FLOOR_PIXELS,
+                PLACEMENT_GROWTH_PIXELS,
+            ],
             sway: [0.0; 4],
         }
     }
@@ -408,13 +468,18 @@ impl StoredVgBuffers {
                 entry(12, &self.work),
                 entry(13, &self.instances),
                 entry(14, &self.objects),
-                entry(15, inputs.owned_composed.unwrap_or(&self.composed_stand_in.0)),
+                entry(
+                    15,
+                    inputs.owned_composed.unwrap_or(&self.composed_stand_in.0),
+                ),
                 entry(16, inputs.placements.unwrap_or(&self.composed_stand_in.1)),
                 entry(17, &self.jobs),
                 entry(18, inputs.cameras),
                 wgpu::BindGroupEntry {
                     binding: 19,
-                    resource: wgpu::BindingResource::TextureView(inputs.hiz.unwrap_or(&self.hiz_stand_in)),
+                    resource: wgpu::BindingResource::TextureView(
+                        inputs.hiz.unwrap_or(&self.hiz_stand_in),
+                    ),
                 },
                 entry(20, inputs.near_list.unwrap_or(&self.near_stand_in)),
                 entry(21, &self.count),
@@ -488,7 +553,13 @@ pub fn record_vg(
         pass.set_pipeline(&stages.compose_args);
         pass.dispatch_workgroups(1, 1, 1);
     }
-    encoder.copy_buffer_to_buffer(&buffers.work, u64::from(VG_W_COMPOSE_DISPATCH) * 4, &buffers.compose_dispatch, 0, 12);
+    encoder.copy_buffer_to_buffer(
+        &buffers.work,
+        u64::from(VG_W_COMPOSE_DISPATCH) * 4,
+        &buffers.compose_dispatch,
+        0,
+        12,
+    );
     {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("Stored Foliage VG Compose"),
@@ -501,7 +572,13 @@ pub fn record_vg(
         pass.set_pipeline(&stages.finish);
         pass.dispatch_workgroups(1, 1, 1);
     }
-    encoder.copy_buffer_to_buffer(&buffers.work, u64::from(VG_W_TRIM_DISPATCH) * 4, &buffers.trim_dispatch, 0, 12);
+    encoder.copy_buffer_to_buffer(
+        &buffers.work,
+        u64::from(VG_W_TRIM_DISPATCH) * 4,
+        &buffers.trim_dispatch,
+        0,
+        12,
+    );
     let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
         label: Some("Stored Foliage VG Trim"),
         timestamp_writes: None,
@@ -514,13 +591,19 @@ pub fn record_vg(
 /// The capacities that hold `asked` instances and `rows` object rows: powers of two, never under
 /// the minimums or what is held.
 pub fn grown_capacities(held: (u32, u32), asked: u32, rows: u32) -> (u32, u32) {
-    (grown(held.0, asked, MIN_INSTANCES), grown(held.1, rows, MIN_OBJECTS))
+    (
+        grown(held.0, asked, MIN_INSTANCES),
+        grown(held.1, rows, MIN_OBJECTS),
+    )
 }
 
 /// The capacity that holds `asked` rows: a power of two, never under `min` or what is held.
 fn grown(held: u32, asked: u32, min: u32) -> u32 {
     if asked > held {
-        asked.checked_next_power_of_two().unwrap_or(u32::MAX).max(min)
+        asked
+            .checked_next_power_of_two()
+            .unwrap_or(u32::MAX)
+            .max(min)
     } else {
         held.max(min)
     }
@@ -537,7 +620,11 @@ pub struct RowLimits {
 /// The [`RowLimits`] of a device with these buffer and storage binding limits, in bytes.
 pub fn row_limits(max_binding: u64, max_buffer: u64) -> RowLimits {
     let most = |bytes: u64| u32::try_from(max_binding.min(max_buffer) / bytes).unwrap_or(u32::MAX);
-    RowLimits { instances: most(INSTANCE_BYTES), objects: most(OBJECT_ROW_BYTES), jobs: most(JOB_BYTES) }
+    RowLimits {
+        instances: most(INSTANCE_BYTES),
+        objects: most(OBJECT_ROW_BYTES),
+        jobs: most(JOB_BYTES),
+    }
 }
 
 /// The depth pyramid's mips for a view `width` by `height` (as the stored cull counts them).
@@ -710,7 +797,10 @@ impl StoredVgPass {
             live: crate::StoredLive::default(),
             limits: {
                 let limits = device.limits();
-                row_limits(limits.max_storage_buffer_binding_size, limits.max_buffer_size)
+                row_limits(
+                    limits.max_storage_buffer_binding_size,
+                    limits.max_buffer_size,
+                )
             },
             rows: crate::CladeRowBudget::default(),
             sway: crate::StoredSway::off(device),
@@ -745,13 +835,22 @@ impl StoredVgPass {
 
     /// Whether this frame's placements are tested against the pyramid: the setting, a pyramid, and a
     /// frame that follows one recorded at the same world origin (the pyramid is the last frame's).
-    fn tests_depth(on: bool, has_pyramid: bool, frame: u64, last_origin: Option<glam::DVec3>, origin: glam::DVec3) -> bool {
+    fn tests_depth(
+        on: bool,
+        has_pyramid: bool,
+        frame: u64,
+        last_origin: Option<glam::DVec3>,
+        origin: glam::DVec3,
+    ) -> bool {
         on && has_pyramid && frame > 0 && last_origin == Some(origin)
     }
 
     /// Reports the instances written (`helio_foliage_api::stats::STORED_VG_INSTANCES`) as a frame stat.
     pub fn with_stats(mut self, stats: &helio_core::FrameStats) -> Self {
-        self.stats = Some((stats.clone(), stats.slot(helio_foliage_api::stats::STORED_VG_INSTANCES)));
+        self.stats = Some((
+            stats.clone(),
+            stats.slot(helio_foliage_api::stats::STORED_VG_INSTANCES),
+        ));
         self.drop_slots = Some([
             stats.slot(helio_foliage_api::stats::STORED_VG_DROPPED),
             stats.slot(helio_foliage_api::stats::STORED_VG_DROPPED_FRAMES),
@@ -761,7 +860,9 @@ impl StoredVgPass {
 
     /// Grows the buffers to the totals the GPU asked for, once last frame's copy is read.
     fn follow_totals(&mut self, device: &wgpu::Device) {
-        let Some((buffer, ready, mapping)) = self.readback.as_mut() else { return };
+        let Some((buffer, ready, mapping)) = self.readback.as_mut() else {
+            return;
+        };
         if !*mapping {
             buffer.map_read(Arc::clone(ready));
             *mapping = true;
@@ -771,7 +872,9 @@ impl StoredVgPass {
             return;
         }
         let totals = {
-            let view = buffer.slice(..u64::from(READBACK_WORDS) * 4).get_mapped_range();
+            let view = buffer
+                .slice(..u64::from(READBACK_WORDS) * 4)
+                .get_mapped_range();
             view.map(|bytes| {
                 let word = |i: u32| {
                     let i = i as usize * 4;
@@ -794,10 +897,17 @@ impl StoredVgPass {
         self.drops.follow(dropped);
         self.rows.follow_rows(rows, self.limits.objects);
         self.last_instances = asked.min(self.buffers.instance_capacity);
-        let held = (self.buffers.instance_capacity, self.buffers.object_capacity, self.buffers.job_capacity);
+        let held = (
+            self.buffers.instance_capacity,
+            self.buffers.object_capacity,
+            self.buffers.job_capacity,
+        );
         let (instances, objects) = grown_capacities((held.0, held.1), asked, rows);
         let job_capacity = grown(held.2, jobs, MIN_JOBS).min(self.limits.jobs);
-        let (instances, objects) = (instances.min(self.limits.instances), objects.min(self.limits.objects));
+        let (instances, objects) = (
+            instances.min(self.limits.instances),
+            objects.min(self.limits.objects),
+        );
         if (instances, objects, job_capacity) != held {
             // The new buffers are zero: no row, a count of zero, nothing to trim.
             helio_core::cpu_scope!("StoredFoliageVg: grow buffers");
@@ -817,7 +927,9 @@ impl RenderPass for StoredVgPass {
     fn is_member(&mut self, scene: &mut helio_core::SceneContent<'_>) -> bool {
         // Every layer hidden: the run leaves the graph until one shows again.
         self.wanted = scene.holds_rows(STORED_LAYER_FLAGS.name())
-            && scene.scene_buffers().is_some_and(crate::stored_pass::lists_layers);
+            && scene
+                .scene_buffers()
+                .is_some_and(crate::stored_pass::lists_layers);
         self.gate.set(self.wanted);
         self.wanted
     }
@@ -904,7 +1016,11 @@ impl RenderPass for StoredVgPass {
             Some(layer_flag_handles),
             Some(owned_geometry),
             Some(sections),
-        ) = (if visible_listed { inputs } else { Default::default() })
+        ) = (if visible_listed {
+            inputs
+        } else {
+            Default::default()
+        })
         else {
             // Nothing to expand from: the run still reads this frame's rows, so they are emptied,
             // and the count with them (no row, nothing for the next frame to trim).
@@ -942,7 +1058,13 @@ impl RenderPass for StoredVgPass {
         // The pyramid is the last frame's depth, relative to the last frame's origin: tested only
         // when this frame follows one this pass recorded at the same origin.
         let hiz = ctx.try_view(self.io.hiz);
-        let hiz_valid = Self::tests_depth(self.live.get().clade_placement_depth_cull, hiz.is_some(), ctx.frame_num, self.last_origin, ctx.world_origin);
+        let hiz_valid = Self::tests_depth(
+            self.live.get().clade_placement_depth_cull,
+            hiz.is_some(),
+            ctx.frame_num,
+            self.last_origin,
+            ctx.world_origin,
+        );
         self.last_origin = Some(ctx.world_origin);
         let wind = self.sway.buffer();
 
@@ -991,15 +1113,18 @@ impl RenderPass for StoredVgPass {
         }
         // Written here, not in `prepare`: what the frame offers (the pyramid, the near list) is
         // known only now. Queue writes land before the frame's commands are submitted.
-        let mut uniforms =
-            self.buffers.uniforms_in(helio_foliage_api::VISIBLE_CAPACITY, crate::stored_pass::origin_of(ctx.world_origin));
+        let mut uniforms = self.buffers.uniforms_in(
+            helio_foliage_api::VISIBLE_CAPACITY,
+            crate::stored_pass::origin_of(ctx.world_origin),
+        );
         uniforms.near_list = u32::from(near_list.is_some());
         uniforms.hiz_valid = u32::from(hiz_valid);
         uniforms.screen_height = ctx.height;
         uniforms.hiz_mip_count = hiz_mips(ctx.width, ctx.height);
         uniforms.limits[0] = ctx.height as f32;
         uniforms.sway = self.clock;
-        ctx.queue.write_buffer(&self.buffers.uniforms, 0, bytemuck::bytes_of(&uniforms));
+        ctx.queue
+            .write_buffer(&self.buffers.uniforms, 0, bytemuck::bytes_of(&uniforms));
 
         let group = &self.bind_group.as_ref().expect("built above").group;
         let mut encoder = ctx.graphics_cmds();
@@ -1008,7 +1133,13 @@ impl RenderPass for StoredVgPass {
         if self.readback.is_none() {
             let bytes = u64::from(READBACK_WORDS) * 4;
             let buffer = self.readbacks.get(ctx.device, bytes);
-            encoder.copy_buffer_to_buffer(&self.buffers.work, u64::from(VG_W_INSTANCES) * 4, &buffer, 0, bytes);
+            encoder.copy_buffer_to_buffer(
+                &self.buffers.work,
+                u64::from(VG_W_INSTANCES) * 4,
+                &buffer,
+                0,
+                bytes,
+            );
             self.readback = Some((buffer, Arc::new(AtomicBool::new(false)), false));
         }
         Ok(())
@@ -1022,7 +1153,9 @@ const _: () = {
     assert!(std::mem::size_of::<StoredCounters>() == 32);
     assert!(WORKGROUP == 64);
     assert!(MAX_PLACEMENTS_PER_PLANT % WORKGROUP == 0);
-    assert!(VG_W_COMPOSE_DISPATCH + 3 <= VG_W_TRIM_DISPATCH && VG_W_TRIM_DISPATCH + 3 <= VG_W_CULLED);
+    assert!(
+        VG_W_COMPOSE_DISPATCH + 3 <= VG_W_TRIM_DISPATCH && VG_W_TRIM_DISPATCH + 3 <= VG_W_CULLED
+    );
 };
 
 #[cfg(test)]
@@ -1032,18 +1165,36 @@ mod tests {
     /// A `const NAME: u32 = <n>u;` of the shader.
     fn shader_word(name: &str) -> u32 {
         let declaration = format!("const {name}: u32 = ");
-        let at = STORED_VG_SOURCE.find(&declaration).unwrap_or_else(|| panic!("no const {name}")) + declaration.len();
-        let digits: String = STORED_VG_SOURCE[at..].chars().take_while(char::is_ascii_digit).collect();
-        digits.parse().unwrap_or_else(|_| panic!("const {name} is not a number"))
+        let at = STORED_VG_SOURCE
+            .find(&declaration)
+            .unwrap_or_else(|| panic!("no const {name}"))
+            + declaration.len();
+        let digits: String = STORED_VG_SOURCE[at..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        digits
+            .parse()
+            .unwrap_or_else(|_| panic!("const {name} is not a number"))
     }
 
     #[test]
     fn capacities_grow_to_a_power_of_two_and_never_shrink() {
-        assert_eq!(grown_capacities((MIN_INSTANCES, MIN_OBJECTS), 0, 0), (MIN_INSTANCES, MIN_OBJECTS));
-        assert_eq!(grown_capacities((MIN_INSTANCES, MIN_OBJECTS), 1025, 5000), (2048, 8192));
+        assert_eq!(
+            grown_capacities((MIN_INSTANCES, MIN_OBJECTS), 0, 0),
+            (MIN_INSTANCES, MIN_OBJECTS)
+        );
+        assert_eq!(
+            grown_capacities((MIN_INSTANCES, MIN_OBJECTS), 1025, 5000),
+            (2048, 8192)
+        );
         assert_eq!(grown_capacities((4096, 16384), 10, 10), (4096, 16384));
         assert_eq!(grown(MIN_JOBS, 5000, MIN_JOBS), 8192);
-        assert_eq!(grown(MIN_JOBS, u32::MAX, MIN_JOBS), u32::MAX, "a count past the last power of two does not wrap");
+        assert_eq!(
+            grown(MIN_JOBS, u32::MAX, MIN_JOBS),
+            u32::MAX,
+            "a count past the last power of two does not wrap"
+        );
     }
 
     /// The buffers stop at the device's binding limit, however much is asked for.
@@ -1053,20 +1204,40 @@ mod tests {
         assert_eq!(limits.objects, ((128u64 << 20) / OBJECT_ROW_BYTES) as u32);
         assert!(u64::from(limits.objects) * OBJECT_ROW_BYTES <= 128 << 20);
         let (_, objects) = grown_capacities((MIN_INSTANCES, MIN_OBJECTS), 0, limits.objects + 1);
-        assert!(objects > limits.objects, "the power of two alone passes the limit");
+        assert!(
+            objects > limits.objects,
+            "the power of two alone passes the limit"
+        );
         assert_eq!(row_limits(u64::MAX, u64::MAX).objects, u32::MAX);
         const { assert!(VG_W_INSTANCES + READBACK_WORDS <= WORK_WORDS) };
     }
 
     #[test]
     fn the_work_words_are_distinct_and_in_the_buffer() {
-        let words = [VG_W_INSTANCES, VG_W_OBJECTS, VG_W_OVERFLOW, VG_W_LISTED, VG_W_JOBS, VG_W_CULLED, VG_W_PROXIES, VG_W_CUT];
+        let words = [
+            VG_W_INSTANCES,
+            VG_W_OBJECTS,
+            VG_W_OVERFLOW,
+            VG_W_LISTED,
+            VG_W_JOBS,
+            VG_W_CULLED,
+            VG_W_PROXIES,
+            VG_W_CUT,
+        ];
         assert!(words.iter().all(|word| *word >= 4 && *word < WORK_WORDS));
-        assert_eq!(words.len(), words.iter().collect::<std::collections::BTreeSet<_>>().len());
+        assert_eq!(
+            words.len(),
+            words
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+        );
         // No counter lies in a dispatch's three words.
         for dispatch in [VG_W_COMPOSE_DISPATCH, VG_W_TRIM_DISPATCH] {
             assert!(dispatch + 3 <= WORK_WORDS);
-            assert!(words.iter().all(|word| !(dispatch..dispatch + 3).contains(word)));
+            assert!(words
+                .iter()
+                .all(|word| !(dispatch..dispatch + 3).contains(word)));
         }
     }
 
@@ -1091,8 +1262,15 @@ mod tests {
             assert_eq!(shader_word(name), word, "{name}");
         }
         // The run's count words this pass adds are inside the buffer, past the run's own.
-        assert!(u64::from(shader_word("RUN_NEXT_TRIM")) < RUN_COUNT_WORDS && u64::from(shader_word("RUN_TRIM_END")) < RUN_COUNT_WORDS);
-        assert!(shader_word("RUN_NEXT_TRIM") != 0 && shader_word("RUN_TRIM_END") != 0 && shader_word("RUN_NEXT_TRIM") != shader_word("RUN_TRIM_END"));
+        assert!(
+            u64::from(shader_word("RUN_NEXT_TRIM")) < RUN_COUNT_WORDS
+                && u64::from(shader_word("RUN_TRIM_END")) < RUN_COUNT_WORDS
+        );
+        assert!(
+            shader_word("RUN_NEXT_TRIM") != 0
+                && shader_word("RUN_TRIM_END") != 0
+                && shader_word("RUN_NEXT_TRIM") != shader_word("RUN_TRIM_END")
+        );
     }
 
     /// Placements are tested against the last frame's depth only where the setting asks, the frame has a
@@ -1102,11 +1280,26 @@ mod tests {
     fn placements_are_tested_against_the_last_depth_only_where_the_setting_asks() {
         let here = glam::DVec3::new(1024.0, 0.0, 0.0);
         assert!(StoredVgPass::tests_depth(true, true, 7, Some(here), here));
-        assert!(!StoredVgPass::tests_depth(false, true, 7, Some(here), here), "off by default: never tested");
-        assert!(!StoredVgPass::tests_depth(true, false, 7, Some(here), here), "no pyramid");
-        assert!(!StoredVgPass::tests_depth(true, true, 0, Some(here), here), "the first frame has no last depth");
-        assert!(!StoredVgPass::tests_depth(true, true, 7, Some(glam::DVec3::ZERO), here), "the origin stepped");
-        assert!(!StoredVgPass::tests_depth(true, true, 7, None, here), "the last frame was not recorded");
+        assert!(
+            !StoredVgPass::tests_depth(false, true, 7, Some(here), here),
+            "off by default: never tested"
+        );
+        assert!(
+            !StoredVgPass::tests_depth(true, false, 7, Some(here), here),
+            "no pyramid"
+        );
+        assert!(
+            !StoredVgPass::tests_depth(true, true, 0, Some(here), here),
+            "the first frame has no last depth"
+        );
+        assert!(
+            !StoredVgPass::tests_depth(true, true, 7, Some(glam::DVec3::ZERO), here),
+            "the origin stepped"
+        );
+        assert!(
+            !StoredVgPass::tests_depth(true, true, 7, None, here),
+            "the last frame was not recorded"
+        );
         assert!(!crate::FoliageSettings::default().clade_placement_depth_cull);
     }
 

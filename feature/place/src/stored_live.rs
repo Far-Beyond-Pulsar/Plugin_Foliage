@@ -84,7 +84,16 @@ mod tests {
             .filter(|s| s.advanced && s.applies == Applies::Live)
             .map(|s| s.key)
             .collect();
-        assert_eq!(live, ["clade_max_clusters", "fill_missing_stand_ins", "clade_placement_depth_cull", "far_point_size", "thin_size"]);
+        assert_eq!(
+            live,
+            [
+                "clade_max_clusters",
+                "fill_missing_stand_ins",
+                "clade_placement_depth_cull",
+                "far_point_size",
+                "thin_size"
+            ]
+        );
         let defaults = StoredLiveValues::from(&FoliageSettings::default());
         for key in live {
             let other = match crate::FOLIAGE.setting(key).expect("listed").default {
@@ -92,8 +101,15 @@ mod tests {
                 _ => Value::Number(7.0),
             };
             let changed = crate::FOLIAGE.resolve(|k| (k == key).then(|| other.clone()));
-            assert!(changed.same_graph(&crate::FOLIAGE.defaults()), "`{key}` rebuilds the graph");
-            assert_ne!(StoredLiveValues::from(&FoliageSettings::from_settings(&changed)), defaults, "`{key}` reaches nothing");
+            assert!(
+                changed.same_graph(&crate::FOLIAGE.defaults()),
+                "`{key}` rebuilds the graph"
+            );
+            assert_ne!(
+                StoredLiveValues::from(&FoliageSettings::from_settings(&changed)),
+                defaults,
+                "`{key}` reaches nothing"
+            );
         }
     }
 

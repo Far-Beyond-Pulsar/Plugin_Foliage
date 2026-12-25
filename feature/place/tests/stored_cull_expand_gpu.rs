@@ -12,19 +12,18 @@ mod common;
 
 use common::{read, software_device, upload};
 use glam::Vec3;
-use std::sync::OnceLock;
 use helio_core::GpuCameraUniforms;
 use helio_foliage_api::{
-    PlacedInstance, StoredCounters, StoredFoliage, StoredType, StoredTypeAtlas, StoredTypeGeometry, StoredTypeGpu,
-    StoredVisible, VISIBLE_CAPACITY,
+    PlacedInstance, StoredCounters, StoredFoliage, StoredType, StoredTypeAtlas, StoredTypeGeometry,
+    StoredTypeGpu, StoredVisible, VISIBLE_CAPACITY,
 };
-use helio_mesh_api::{
-    GpuInstanceData, ImpostorReadyRow, ImpostorSwitch, OwnedGeometryRow,
-};
+use helio_mesh_api::{GpuInstanceData, ImpostorReadyRow, ImpostorSwitch, OwnedGeometryRow};
 use helio_pass_foliage_place::{
-    cull_layout, cull_pipelines, expand_layout, expand_pipelines, record_expand, work_bytes, StoredCullStages,
-    StoredCullUniforms, StoredExpandBuffers, StoredExpandInputs, StoredExpandStages, CELL_CAPACITY, MAX_ENTRIES, W_LISTED, W_NO_ATLAS, W_OVERFLOW,
+    cull_layout, cull_pipelines, expand_layout, expand_pipelines, record_expand, work_bytes,
+    StoredCullStages, StoredCullUniforms, StoredExpandBuffers, StoredExpandInputs,
+    StoredExpandStages, CELL_CAPACITY, MAX_ENTRIES, W_LISTED, W_NO_ATLAS, W_OVERFLOW,
 };
+use std::sync::OnceLock;
 
 /// Type 0 (a tree) has an atlas key and a resident atlas; type 1 (a rock) has a key whose atlas is
 /// not resident; type 2 has no key at all.
@@ -58,7 +57,12 @@ fn pipelines_of(device: &wgpu::Device) -> &'static Pipelines {
         let cull_stages = cull_pipelines(device, &cull_bgl);
         let expand_bgl = expand_layout(device);
         let expand_stages = expand_pipelines(device, &expand_bgl);
-        Pipelines { cull_bgl, cull_stages, expand_bgl, expand_stages }
+        Pipelines {
+            cull_bgl,
+            cull_stages,
+            expand_bgl,
+            expand_stages,
+        }
     })
 }
 
@@ -68,7 +72,12 @@ fn run(device: &wgpu::Device, queue: &wgpu::Queue, atlas_keys: &[Option<u128>; 3
 
 /// [`run`] in a frame whose world origin is `origin`: the plants stay where they are in the world
 /// (shifted by `origin`) and the camera, relative to the origin, does not move.
-fn run_at(device: &wgpu::Device, queue: &wgpu::Queue, atlas_keys: &[Option<u128>; 3], origin: glam::DVec3) -> Outcome {
+fn run_at(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    atlas_keys: &[Option<u128>; 3],
+    origin: glam::DVec3,
+) -> Outcome {
     run_scene(device, queue, atlas_keys, origin, None, 0.0)
 }
 
@@ -92,13 +101,26 @@ fn run_scene(
     let layer = StoredFoliage::build(
         128.0,
         ["tree", "rock", "bush"]
-            .map(|name| StoredType { mesh: format!("{name}.mesh"), materials: String::new(), radius: 2.0, height: 6.0 })
+            .map(|name| StoredType {
+                mesh: format!("{name}.mesh"),
+                materials: String::new(),
+                radius: 2.0,
+                height: 6.0,
+            })
             .to_vec(),
-        plants.clone().unwrap_or_else(|| {
-            vec![(0, 0.0, -300.0), (0, 10.0, -320.0), (1, 0.0, -340.0), (2, -10.0, -350.0), (0, 0.0, 200.0)]
-        })
-        .into_iter()
-        .map(|(kind, x, z)| place(kind, x, z)),
+        plants
+            .clone()
+            .unwrap_or_else(|| {
+                vec![
+                    (0, 0.0, -300.0),
+                    (0, 10.0, -320.0),
+                    (1, 0.0, -340.0),
+                    (2, -10.0, -350.0),
+                    (0, 0.0, 200.0),
+                ]
+            })
+            .into_iter()
+            .map(|(kind, x, z)| place(kind, x, z)),
     );
     assert_eq!(layer.instances.len(), plants.as_ref().map_or(5, Vec::len));
 
@@ -108,7 +130,12 @@ fn run_scene(
     let camera = GpuCameraUniforms::new(view, proj, eye, 0.1, 1000.0, 1, [0.0; 2], proj * view);
     let cameras = upload(device, "cameras", &[camera, camera]);
 
-    let types = [StoredTypeGpu { radius: 2.0, height: 6.0, draw_ends: 0, flags: 0 }; 3];
+    let types = [StoredTypeGpu {
+        radius: 2.0,
+        height: 6.0,
+        draw_ends: 0,
+        flags: 0,
+    }; 3];
     let layer_flags = upload(device, "layer flags", &[0u32]);
     // The layer is the entity at row 100: past `MAX_LAYERS`, as a level with many entities has it.
     let handles = |handle: [u32; 2]| {
@@ -121,23 +148,47 @@ fn run_scene(
     let type_geometry = upload(device, "type geometry", &[StoredTypeGeometry::new(0); 3]);
     let owned = upload(device, "owned geometry", &[OwnedGeometryRow::PADDING]);
     // No Clade: one zero composed row (`helio_mesh_api::OwnedComposedRow`), with no placements.
-    let composed = upload(device, "owned composed", &[helio_mesh_api::OwnedComposedRow::default()]);
+    let composed = upload(
+        device,
+        "owned composed",
+        &[helio_mesh_api::OwnedComposedRow::default()],
+    );
     let instances = upload(device, "instances", &layer.instances);
-    let instance_handles = upload(device, "instance handles", &handles([0u32, layer.instances.len() as u32]));
+    let instance_handles = upload(
+        device,
+        "instance handles",
+        &handles([0u32, layer.instances.len() as u32]),
+    );
     let cells = upload(device, "cells", &layer.cells);
-    let cell_handles = upload(device, "cell handles", &handles([0u32, layer.cells.len() as u32]));
+    let cell_handles = upload(
+        device,
+        "cell handles",
+        &handles([0u32, layer.cells.len() as u32]),
+    );
     let types = upload(device, "types", &types);
     let type_handles = upload(device, "type handles", &handles([0u32, 3]));
 
     // The cull: its own buffers, no depth to cull by (the first half alone).
     let buffer = |label: &str, size: u64, usage: wgpu::BufferUsages| {
-        device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false })
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size,
+            usage,
+            mapped_at_creation: false,
+        })
     };
-    let uniforms = buffer("cull uniforms", std::mem::size_of::<StoredCullUniforms>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+    let uniforms = buffer(
+        "cull uniforms",
+        std::mem::size_of::<StoredCullUniforms>() as u64,
+        wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+    );
     let cull = StoredCullStages::buffers(device, VISIBLE_CAPACITY, 1, 1);
     let (visible, counters) = (cull.visible.clone(), cull.counters.clone());
     // An impostor takes a plant whose bounding sphere is no wider than 200 pixels.
-    let switch = ImpostorSwitch { size: helio_core::DisplayPixels(200.0), dissolve_band: 0.0 };
+    let switch = ImpostorSwitch {
+        size: helio_core::DisplayPixels(200.0),
+        dissolve_band: 0.0,
+    };
     queue.write_buffer(
         &uniforms,
         0,
@@ -162,14 +213,26 @@ fn run_scene(
         }),
     );
     let made = pipelines_of(device);
-    let Pipelines { cull_bgl, cull_stages: stages, expand_bgl: layout, expand_stages } = made;
-    let type_atlas: Vec<StoredTypeAtlas> = atlas_keys.iter().map(|key| StoredTypeAtlas::of(*key)).collect();
+    let Pipelines {
+        cull_bgl,
+        cull_stages: stages,
+        expand_bgl: layout,
+        expand_stages,
+    } = made;
+    let type_atlas: Vec<StoredTypeAtlas> = atlas_keys
+        .iter()
+        .map(|key| StoredTypeAtlas::of(*key))
+        .collect();
     let type_atlas = upload(device, "type atlas", &type_atlas);
     // The meshes' `impostor_ready`: sorted by key, padded; the rock's atlas is not in it.
     let ready = upload(
         device,
         "ready",
-        &[ImpostorReadyRow::new(TREE_KEY, TREE_SLOT), ImpostorReadyRow::new(1 << 100, 9), ImpostorReadyRow::PADDING],
+        &[
+            ImpostorReadyRow::new(TREE_KEY, TREE_SLOT),
+            ImpostorReadyRow::new(1 << 100, 9),
+            ImpostorReadyRow::PADDING,
+        ],
     );
     let cull_group = cull.bind_group(
         device,
@@ -195,12 +258,28 @@ fn run_scene(
         ],
     );
     let mut encoder = device.create_command_encoder(&Default::default());
-    stages.record(&mut helio_core::CommandRecorder::from_encoder(&mut encoder), &cull_group, &cull, false);
+    stages.record(
+        &mut helio_core::CommandRecorder::from_encoder(&mut encoder),
+        &cull_group,
+        &cull,
+        false,
+    );
     queue.submit([encoder.finish()]);
 
     // The expansion over the cull's own list and counters.
     let expand = StoredExpandBuffers::new(device, rows);
-    queue.write_buffer(&expand.uniforms, 0, bytemuck::bytes_of(&helio_pass_foliage_place::StoredExpandUniforms { thin_pixels, ..expand.uniforms_in(VISIBLE_CAPACITY, false, helio_pass_foliage_place::origin_of(origin)) }));
+    queue.write_buffer(
+        &expand.uniforms,
+        0,
+        bytemuck::bytes_of(&helio_pass_foliage_place::StoredExpandUniforms {
+            thin_pixels,
+            ..expand.uniforms_in(
+                VISIBLE_CAPACITY,
+                false,
+                helio_pass_foliage_place::origin_of(origin),
+            )
+        }),
+    );
     let group = expand.bind_group(
         device,
         layout,
@@ -217,12 +296,21 @@ fn run_scene(
         },
     );
     let mut encoder = device.create_command_encoder(&Default::default());
-    record_expand(&mut helio_core::CommandRecorder::from_encoder(&mut encoder), expand_stages, &group, &expand);
+    record_expand(
+        &mut helio_core::CommandRecorder::from_encoder(&mut encoder),
+        expand_stages,
+        &group,
+        &expand,
+    );
     queue.submit([encoder.finish()]);
 
     let words = |bytes: Vec<u8>| bytemuck::pod_collect_to_vec::<u8, u32>(&bytes);
-    let counters_out: Vec<StoredCounters> =
-        bytemuck::pod_collect_to_vec(&read(device, queue, &counters, std::mem::size_of::<StoredCounters>() as u64));
+    let counters_out: Vec<StoredCounters> = bytemuck::pod_collect_to_vec(&read(
+        device,
+        queue,
+        &counters,
+        std::mem::size_of::<StoredCounters>() as u64,
+    ));
     let listed = counters_out[0].visible.min(rows) as u64;
     Outcome {
         counters: counters_out[0],
@@ -236,7 +324,12 @@ fn run_scene(
         .take(listed as usize)
         .collect(),
         work: words(read(device, queue, &expand.work, work_bytes())),
-        args: words(read(device, queue, &expand.args, 16 * u64::from(MAX_ENTRIES))),
+        args: words(read(
+            device,
+            queue,
+            &expand.args,
+            16 * u64::from(MAX_ENTRIES),
+        )),
         instances: bytemuck::pod_collect_to_vec(&read(
             device,
             queue,
@@ -257,28 +350,53 @@ fn a_types_resident_atlas_draws_its_plants_in_view_as_rows_of_its_slot() {
     // The cull: the plant behind the camera is not listed; the four in view are, all far (an
     // impostor takes a plant this small) and none near.
     assert_eq!(out.counters.visible, 4, "{:?}", out.counters);
-    assert_eq!((out.counters.far, out.counters.near, out.counters.overflow), (4, 0, 0), "{:?}", out.counters);
+    assert_eq!(
+        (out.counters.far, out.counters.near, out.counters.overflow),
+        (4, 0, 0),
+        "{:?}",
+        out.counters
+    );
     let mut kinds: Vec<u32> = out.visible.iter().map(|v| v.kind_class & 0xffff).collect();
     kinds.sort_unstable();
     assert_eq!(kinds, [0, 0, 1, 2]);
-    assert!(out.visible.iter().all(|v| v.layer == LAYER_ROW), "listed by the layer's row, past MAX_LAYERS");
+    assert!(
+        out.visible.iter().all(|v| v.layer == LAYER_ROW),
+        "listed by the layer's row, past MAX_LAYERS"
+    );
 
     // The expansion: the two trees are rows of the tree's slot; the rock's atlas is not resident
     // and the bush has no key, so neither is drawn (and neither is lost: both are counted).
     // Both are about 300 m away. Which depth band the frame cuts them into depends on how the
     // four far plants split over the depth bins, so the tree slot's draws are summed over the bands.
     let bands = out.args.len() / 4 / 1024;
-    let trees: u32 = (0..bands).map(|band| out.args[(band * 1024 + TREE_SLOT as usize) * 4 + 1]).sum();
-    assert_eq!(trees, 2, "two trees in the tree slot's draws, whichever bands");
-    assert_eq!(out.args.chunks(4).map(|d| d[1]).sum::<u32>(), 2, "and nothing else is drawn");
+    let trees: u32 = (0..bands)
+        .map(|band| out.args[(band * 1024 + TREE_SLOT as usize) * 4 + 1])
+        .sum();
+    assert_eq!(
+        trees, 2,
+        "two trees in the tree slot's draws, whichever bands"
+    );
+    assert_eq!(
+        out.args.chunks(4).map(|d| d[1]).sum::<u32>(),
+        2,
+        "and nothing else is drawn"
+    );
     assert_eq!(out.work[W_LISTED as usize], 2);
     assert_eq!(out.work[W_NO_ATLAS as usize], 2);
     assert_eq!(out.work[W_OVERFLOW as usize], 0);
-    let mut places: Vec<(f32, f32)> =
-        out.instances[..2].iter().map(|row| (row.model[12], row.model[14])).collect();
+    let mut places: Vec<(f32, f32)> = out.instances[..2]
+        .iter()
+        .map(|row| (row.model[12], row.model[14]))
+        .collect();
     places.sort_by(|a, b| a.1.total_cmp(&b.1));
-    assert!((places[0].1 + 320.0).abs() < 0.01 && (places[0].0 - 10.0).abs() < 0.01, "{places:?}");
-    assert!((places[1].1 + 300.0).abs() < 0.01 && places[1].0.abs() < 0.01, "{places:?}");
+    assert!(
+        (places[0].1 + 320.0).abs() < 0.01 && (places[0].0 - 10.0).abs() < 0.01,
+        "{places:?}"
+    );
+    assert!(
+        (places[1].1 + 300.0).abs() < 0.01 && places[1].0.abs() < 0.01,
+        "{places:?}"
+    );
 }
 
 #[test]
@@ -289,10 +407,16 @@ fn a_type_whose_key_is_not_published_yet_draws_nothing_and_loses_no_plant() {
     };
     // The atlases are still being loaded: no type has a key.
     let out = run(&device, &queue, &[None, None, None]);
-    assert_eq!(out.counters.visible, 4, "the cull lists every plant in view regardless");
+    assert_eq!(
+        out.counters.visible, 4,
+        "the cull lists every plant in view regardless"
+    );
     assert_eq!(out.work[W_LISTED as usize], 0);
     assert_eq!(out.work[W_NO_ATLAS as usize], 4);
-    assert!(out.args.chunks(4).all(|draw| draw[1] == 0), "nothing is drawn");
+    assert!(
+        out.args.chunks(4).all(|draw| draw[1] == 0),
+        "nothing is drawn"
+    );
 
     // The next frame the trees' key is published: the same list now draws them.
     let out = run(&device, &queue, &[Some(TREE_KEY), None, None]);
@@ -313,14 +437,30 @@ fn a_step_of_the_frame_origin_moves_no_plant() {
     let base = run(&device, &queue, &keys);
     for origin in [glam::DVec3::new(1024.0, 2048.0, -3072.0)] {
         let moved = run_at(&device, &queue, &keys, origin);
-        assert_eq!(moved.counters.visible, base.counters.visible, "{origin:?} {:?}", moved.counters);
-        assert_eq!(moved.work[W_LISTED as usize], base.work[W_LISTED as usize], "{origin:?}");
-        let mut a: Vec<(f32, f32, f32)> = base.instances[..2].iter().map(|r| (r.model[12], r.model[13], r.model[14])).collect();
-        let mut b: Vec<(f32, f32, f32)> = moved.instances[..2].iter().map(|r| (r.model[12], r.model[13], r.model[14])).collect();
+        assert_eq!(
+            moved.counters.visible, base.counters.visible,
+            "{origin:?} {:?}",
+            moved.counters
+        );
+        assert_eq!(
+            moved.work[W_LISTED as usize], base.work[W_LISTED as usize],
+            "{origin:?}"
+        );
+        let mut a: Vec<(f32, f32, f32)> = base.instances[..2]
+            .iter()
+            .map(|r| (r.model[12], r.model[13], r.model[14]))
+            .collect();
+        let mut b: Vec<(f32, f32, f32)> = moved.instances[..2]
+            .iter()
+            .map(|r| (r.model[12], r.model[13], r.model[14]))
+            .collect();
         a.sort_by(|p, q| p.2.total_cmp(&q.2));
         b.sort_by(|p, q| p.2.total_cmp(&q.2));
         for (p, q) in a.iter().zip(&b) {
-            assert!((p.0 - q.0).abs() < 0.02 && (p.1 - q.1).abs() < 0.02 && (p.2 - q.2).abs() < 0.02, "{origin:?}: {a:?} vs {b:?}");
+            assert!(
+                (p.0 - q.0).abs() < 0.02 && (p.1 - q.1).abs() < 0.02 && (p.2 - q.2).abs() < 0.02,
+                "{origin:?}: {a:?} vs {b:?}"
+            );
         }
     }
 }
@@ -335,22 +475,62 @@ fn thinning_in_the_cull_lists_fewer_keeps_the_area_and_the_same_plants() {
         return;
     };
     let keys = [Some(TREE_KEY), Some(ROCK_KEY), None];
-    let plants: Vec<(u16, f64, f64)> =
-        (0..1000).map(|i| (0u16, -20.0 + f64::from(i % 20) * 2.0, -300.0 - f64::from(i / 20) * 2.4)).collect();
-    let off = run_scene(&device, &queue, &keys, glam::DVec3::ZERO, Some(plants.clone()), 0.0);
-    assert_eq!(off.counters.visible, 1000, "every tree in view is listed with thinning off");
-    let on = run_scene(&device, &queue, &keys, glam::DVec3::ZERO, Some(plants.clone()), 64.0);
+    let plants: Vec<(u16, f64, f64)> = (0..1000)
+        .map(|i| {
+            (
+                0u16,
+                -20.0 + f64::from(i % 20) * 2.0,
+                -300.0 - f64::from(i / 20) * 2.4,
+            )
+        })
+        .collect();
+    let off = run_scene(
+        &device,
+        &queue,
+        &keys,
+        glam::DVec3::ZERO,
+        Some(plants.clone()),
+        0.0,
+    );
+    assert_eq!(
+        off.counters.visible, 1000,
+        "every tree in view is listed with thinning off"
+    );
+    let on = run_scene(
+        &device,
+        &queue,
+        &keys,
+        glam::DVec3::ZERO,
+        Some(plants.clone()),
+        64.0,
+    );
     let listed = on.counters.visible;
-    assert!((90..=170).contains(&listed), "{listed} listed of 1000 at a share near an eighth");
+    assert!(
+        (90..=170).contains(&listed),
+        "{listed} listed of 1000 at a share near an eighth"
+    );
     // What the expansion draws is what the cull listed, each wider by the root of the share's inverse.
     let drawn = on.work[W_LISTED as usize] as usize;
     assert_eq!(drawn as u32, listed);
-    let area: f32 = on.instances[..drawn].iter().map(|row| row.model[0] * row.model[0]).sum();
+    let area: f32 = on.instances[..drawn]
+        .iter()
+        .map(|row| row.model[0] * row.model[0])
+        .sum();
     // The kept area is a sum of ~125 survivors weighted by 8: its spread is 1000 x sqrt(7/8 / 125) = 84 (8.4%),
     // so 150 was 1.8 sigma and failed for a perfectly unbiased hash (indices 0..999 keep 95 of an expected 125;
     // the rank hash keeps 25157 of 200000 over 200k consecutive indices, 1 sigma). Allowed: 3.5 sigma.
-    assert!((area - 1000.0).abs() < 300.0, "the survivors cover {area} of 1000 trees' area");
-    let again = run_scene(&device, &queue, &keys, glam::DVec3::ZERO, Some(plants), 64.0);
+    assert!(
+        (area - 1000.0).abs() < 300.0,
+        "the survivors cover {area} of 1000 trees' area"
+    );
+    let again = run_scene(
+        &device,
+        &queue,
+        &keys,
+        glam::DVec3::ZERO,
+        Some(plants),
+        64.0,
+    );
     let mut a: Vec<u32> = on.visible.iter().map(|v| v.instance).collect();
     let mut b: Vec<u32> = again.visible.iter().map(|v| v.instance).collect();
     a.sort_unstable();

@@ -22,5 +22,9 @@ fn the_stored_foliage_shaders_compile_under_fxc() {
     let vg = helio_core::shader::resolve_with(STORED_VG_SOURCE, &STORED_VG_SNIPPETS);
     let mut failures = fxc::fxc_failures(&fxc_exe, "foliage_stored_cull", &cull);
     failures.extend(fxc::fxc_failures(&fxc_exe, "foliage_stored_vg", &vg));
-    assert!(failures.is_empty(), "FXC rejected:\n{}", failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "FXC rejected:\n{}",
+        failures.join("\n")
+    );
 }

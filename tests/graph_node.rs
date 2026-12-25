@@ -265,7 +265,9 @@ fn a_disabled_plugin_has_no_nodes_and_a_graph_naming_them_says_so() {
     let mut asset = asset_of(&CASES[0], &with_plugin);
     asset.nodes.retain(|n| !is_ours(&n.kind));
     for (kind, ..) in NODES {
-        asset.nodes.push(NodeInstance::new(format!("ours:{kind}"), *kind));
+        asset
+            .nodes
+            .push(NodeInstance::new(format!("ours:{kind}"), *kind));
     }
 
     pulsar_plugins::activate(&pulsar_plugins::resolve(
