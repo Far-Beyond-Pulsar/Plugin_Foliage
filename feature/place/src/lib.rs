@@ -117,7 +117,7 @@ pub use stored_near::{
     near_layout, near_pipelines, record_near, rows_for, segments_of, view_planes,
     StoredNearBuffers, StoredNearInputs, StoredNearPass, StoredNearSource, StoredNearStages,
     StoredNearUniforms, MAX_DRAWS, NEAR_WORK_WORDS, NEAR_W_OVERFLOW, NEAR_W_PLANTS,
-    NEAR_W_ROWS_ASKED, OPEN_PLANES, ROWS_PER_PLANT, STORED_NEAR_GROUND_SNIPPETS,
+    NEAR_W_ROWS_ASKED, NEAR_W_TRIANGLES, OPEN_PLANES, ROWS_PER_PLANT, STORED_NEAR_GROUND_SNIPPETS,
     STORED_NEAR_GROUND_SOURCE, STORED_NEAR_SNIPPETS, STORED_NEAR_SOURCE,
 };
 pub use stored_pass::{

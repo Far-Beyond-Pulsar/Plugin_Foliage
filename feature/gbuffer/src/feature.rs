@@ -534,7 +534,8 @@ impl Feature for FoliageFeature {
                         settings.near_hashed_alpha,
                         settings.near_ground_conform,
                     )
-                    .with_sway(stored_sway(build));
+                    .with_sway(stored_sway(build))
+                    .with_stats(build.env.stats);
                     let pass = if settings.stored_reuse_lists {
                         pass.with_list_revision(build.env.shared(helio_pass_foliage_place::StoredListRevision::default).clone())
                     } else {

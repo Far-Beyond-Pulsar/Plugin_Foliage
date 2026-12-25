@@ -84,6 +84,8 @@ pub const NEAR_W_ROWS_ASKED: u32 = 4;
 pub const NEAR_W_OVERFLOW: u32 = 5;
 /// Word counting the plants that wrote a row.
 pub const NEAR_W_PLANTS: u32 = 6;
+/// Word counting the triangles the rows written draw (published as `STORED_NEAR_TRIANGLES`).
+pub const NEAR_W_TRIANGLES: u32 = 7;
 
 const TABLE_WORDS_PER_DRAW: u64 = 4;
 const DRAW_BYTES: u64 = helio_mesh_api::DRAW_INDEXED_INDIRECT_STRIDE;
@@ -596,6 +598,7 @@ pub struct StoredNearPass {
     /// The wind the rows' plants lean in, and this frame's clock of it.
     sway: crate::StoredSway,
     clock: [f32; 4],
+    triangles: Option<(helio_core::FrameStats, helio_core::stats::StatSlot)>,
 }
 
 /// What the near rows are made from, besides the buffers bound.
@@ -688,7 +691,17 @@ impl StoredNearPass {
             written: None,
             sway: crate::StoredSway::off(device),
             clock: [0.0; 4],
+            triangles: None,
         }
+    }
+
+    /// Publishes the triangles of the near plants each frame under `STORED_NEAR_TRIANGLES`.
+    pub fn with_stats(mut self, stats: &helio_core::FrameStats) -> Self {
+        self.triangles = Some((
+            stats.clone(),
+            stats.slot(helio_foliage_api::stats::STORED_NEAR_TRIANGLES),
+        ));
+        self
     }
 
     /// Holds rows while the level has a stored layer to draw (`layers`), and one otherwise.
@@ -947,6 +960,17 @@ impl RenderPass for StoredNearPass {
                     pass.dispatch_workgroups(self.draw_count.min(MAX_DRAWS), 1, 1);
                 }
             }
+        }
+        // The frame's counters are cleared each frame, the work words only when the rows are
+        // rewritten: copied every frame, kept rows count too.
+        if let Some((stats, slot)) = self.triangles.as_ref() {
+            encoder.copy_buffer_to_buffer(
+                &self.buffers.work,
+                u64::from(NEAR_W_TRIANGLES) * 4,
+                stats.buffer(),
+                u64::from(slot.index()) * 4,
+                4,
+            );
         }
         if let Some((_, segments)) = self.built.as_ref() {
             self.source.set(Some(Offer {
