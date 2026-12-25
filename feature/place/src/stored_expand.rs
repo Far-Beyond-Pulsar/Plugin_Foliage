@@ -12,12 +12,15 @@
 //! atlas (and its key in `foliage_stored_type_atlas`) is the type's owner's business
 //! (`.agents/FOLIAGE_STORED_PLAN.md`); until it publishes the table this pass records nothing.
 
+use helio_core::graph::ports::{Buffer, Io, Opt, Port, PortDecl, Ports};
+use helio_core::{PassIo, PortReads};
+use helio_foliage_api::{STORED_CELLS, STORED_INSTANCES, STORED_TYPES};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bytemuck::{Pod, Zeroable};
 use crate::stored_hold::ListHold;
-use crate::stored_pass::{origin_of, pools_signature, StoredListRevision};
+use crate::stored_pass::{origin_of, PoolPorts, StoredListRevision};
 use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
 use helio_foliage_api::{
     STORED_CELLS_HANDLES, STORED_COUNTERS, STORED_IMPOSTOR_ARGS, STORED_INSTANCES_BUFFER, STORED_INSTANCES_HANDLES,
@@ -225,10 +228,6 @@ impl ImpostorInstanceSource for StoredImpostorSource {
         }
         Some(buffers)
     }
-}
-
-fn key(name: &'static str) -> helio_core::BufferKey {
-    helio_core::BufferKey::of(name)
 }
 
 fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
@@ -516,6 +515,8 @@ pub struct StoredExpandInputs<'a> {
 
 /// The stored foliage impostor expansion pass.
 pub struct StoredExpandPass {
+    decls: Vec<PortDecl>,
+    io: ExpandPorts,
     stages: StoredExpandStages,
     bgl: wgpu::BindGroupLayout,
     /// The rows, one until the level has a stored layer ([`Self::follow_layers`]).
@@ -645,10 +646,49 @@ impl StoredStats {
     }
 }
 
+/// What the expansion reads and writes.
+#[derive(Clone)]
+pub struct ExpandPorts {
+    pools: PoolPorts,
+    visible: Opt<Buffer>,
+    counters: Opt<Buffer>,
+    args: Port<Buffer>,
+}
+
+impl Ports for ExpandPorts {
+    fn declare(io: &mut Io) -> Self {
+        let mut pools = PoolPorts::default();
+        pools.add(io, STORED_INSTANCES);
+        pools.add(io, STORED_CELLS);
+        pools.add(io, STORED_TYPES);
+        pools.add(io, STORED_TYPES_HANDLES);
+        pools.add(io, STORED_TYPE_ATLAS);
+        pools.add(io, IMPOSTOR_READY);
+        // The shadow casters' cull (`StoredShadowSource`) reads the pools' handle tables and the layers.
+        pools.add(io, STORED_INSTANCES_HANDLES);
+        pools.add(io, STORED_CELLS_HANDLES);
+        pools.add(io, STORED_LAYER_ROWS);
+        // Whether the casters depend on where the eye is.
+        pools.add(io, STORED_LIMITED_ROWS);
+        // Whether a layer's near plants are Clades, which do not lean.
+        pools.add(io, STORED_LAYER_FLAGS);
+        pools.add(io, STORED_LAYER_FLAG_HANDLES);
+        Self {
+            pools,
+            visible: io.maybe("stored_visible", STORED_VISIBLE),
+            counters: io.maybe("stored_counters", STORED_COUNTERS),
+            args: io.publish("stored_impostor_args", STORED_IMPOSTOR_ARGS),
+        }
+    }
+}
+
 impl StoredExpandPass {
     pub fn new(device: &wgpu::Device, instance_capacity: u32) -> Self {
         let bgl = expand_layout(device);
+        let (decls, io) = ExpandPorts::declared(Vec::new());
         Self {
+            decls,
+            io,
             stages: expand_pipelines(device, &bgl),
             buffers: StoredExpandBuffers::new(device, 1),
             hold: ListHold::default(),
@@ -801,52 +841,18 @@ impl RenderPass for StoredExpandPass {
         "StoredFoliageExpand"
     }
 
-    fn scene_buffers(&self) -> &'static [&'static str] {
-        const LIST: &[&str] = &[
-            STORED_INSTANCES_BUFFER,
-            STORED_CELLS_BUFFER,
-            STORED_TYPES_BUFFER,
-            STORED_TYPES_HANDLES,
-            STORED_TYPE_ATLAS.name(),
-            IMPOSTOR_READY.name(),
-            // The shadow casters' cull (`StoredShadowSource`) reads the pools' handle tables and the layers.
-            STORED_INSTANCES_HANDLES,
-            STORED_CELLS_HANDLES,
-            STORED_LAYER_ROWS.name(),
-            // Whether the casters depend on where the eye is.
-            STORED_LIMITED_ROWS.name(),
-            // Whether a layer's near plants are Clades, which do not lean.
-            STORED_LAYER_FLAGS,
-            STORED_LAYER_FLAG_HANDLES,
-        ];
-        LIST
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
 
-    fn reads(&self) -> &'static [&'static str] {
-        &[STORED_VISIBLE, STORED_COUNTERS]
-    }
-
-    fn writes(&self) -> &'static [&'static str] {
-        &[STORED_IMPOSTOR_ARGS]
-    }
-
-    fn publish<'a>(&self, frame: &mut helio_core::ResourceRegistry<'a>) {
-        frame.write_buffer_binding(STORED_IMPOSTOR_ARGS, &self.buffers.args, "StoredFoliageExpand");
-    }
-
-    fn render_pass_descriptor<'a>(
-        &'a self,
-        _target: &'a wgpu::TextureView,
-        _depth: &'a wgpu::TextureView,
-        _resources: &'a helio_core::ResourceRegistry<'a>,
-    ) -> Option<wgpu::RenderPassDescriptor<'a>> {
-        None
+    fn publish(&self, ports: &mut PassIo<'_>) {
+        ports.publish_buffer(self.io.args, &self.buffers.args);
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
         // Nothing is offered until this frame's lists are written.
         self.source.set(None);
-        self.follow_layers(ctx.device, crate::stored_pass::lists_layers(ctx.scene_buffers));
+        self.follow_layers(ctx.device, self.io.pools.lists_layers(ctx));
         let mut wanted = None;
         if let Some(stats) = self.stats.as_mut() {
             stats.rows = if self.held { self.buffers.instance_capacity } else { 0 };
@@ -878,22 +884,22 @@ impl RenderPass for StoredExpandPass {
             STORED_INSTANCES_BUFFER,
             STORED_CELLS_BUFFER,
             STORED_TYPES_BUFFER,
-            STORED_TYPES_HANDLES,
+            STORED_TYPES_HANDLES.name(),
             STORED_TYPE_ATLAS.name(),
             IMPOSTOR_READY.name(),
         ]
         .iter()
-        .all(|name| ctx.scene_buffers.get(key(name)).is_some())
+        .all(|name| self.io.pools.handle(ctx, name).is_some())
             // No layer to draw: the cull lists nothing, so its last list is not read again.
-            && crate::stored_pass::lists_layers(ctx.scene_buffers);
+            && self.io.pools.lists_layers(ctx);
         // The sun shadows' casters read the same pools: they are listed when the shadow drawer asks.
-        self.limits_eye = ctx.scene_buffers.get(key(STORED_LIMITED_ROWS.name())).map(|_| {
+        self.limits_eye = self.io.pools.handle(ctx, STORED_LIMITED_ROWS.name()).map(|_| {
             let [x, y, z, _] = ctx.camera_data.position_near;
             let eye = ctx.world_origin + glam::DVec3::new(x.into(), y.into(), z.into());
             crate::clade_budget::held_within(self.limits_eye, eye, crate::stored_shadow::LIMITS_EYE_STEP)
         });
         let pools = if self.active {
-            crate::stored_shadow::StoredShadowPools::of(ctx.scene_buffers)
+            crate::stored_shadow::StoredShadowPools::of(|name| self.io.pools.handle(ctx, name))
                 .map(|pools| crate::stored_shadow::StoredShadowPools { limits_eye: self.limits_eye, ..pools })
         } else {
             None
@@ -927,7 +933,7 @@ impl RenderPass for StoredExpandPass {
             uniforms.thin |= flags;
             ctx.write_buffer(&self.buffers.uniforms, 0, bytemuck::bytes_of(&uniforms));
             // The revision is read in `execute`, after the cull has decided.
-            self.frame_key = self.list.is_some().then(|| (pools_signature(ctx.scene_buffers, self.scene_buffers()), uniforms));
+            self.frame_key = self.list.is_some().then(|| (self.io.pools.signature(ctx), uniforms));
         } else {
             self.written_key = None;
         }
@@ -939,17 +945,17 @@ impl RenderPass for StoredExpandPass {
             return Ok(());
         }
         let (Some(visible), Some(counters)) = (
-            ctx.registry.buffer_binding(STORED_VISIBLE),
-            ctx.registry.buffer_binding(STORED_COUNTERS),
+            ctx.try_buffer(self.io.visible),
+            ctx.try_buffer(self.io.counters),
         ) else {
             return Ok(());
         };
-        let pool = |name: &'static str| ctx.scene_buffers.get(key(name)).map(|handle| handle.buffer.clone());
+        let pool = |name: &'static str| self.io.pools.buffer(ctx, name);
         let (Some(instances), Some(cells), Some(types), Some(type_handles), Some(type_atlas), Some(ready)) = (
             pool(STORED_INSTANCES_BUFFER),
             pool(STORED_CELLS_BUFFER),
             pool(STORED_TYPES_BUFFER),
-            pool(STORED_TYPES_HANDLES),
+            pool(STORED_TYPES_HANDLES.name()),
             pool(STORED_TYPE_ATLAS.name()),
             pool(IMPOSTOR_READY.name()),
         ) else {

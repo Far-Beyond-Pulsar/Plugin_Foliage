@@ -7,21 +7,21 @@
 //! rewritten, so kept rows (`foliage.stored_reuse_lists`) are tested again each frame against that
 //! frame's depth.
 
+use helio_core::graph::ports::{Buffer, Contract, Io, Layout, Opt, Port, PortDecl, Ports, Texture};
+use helio_core::{PassIo, PortReads};
 use std::sync::{Arc, Mutex};
 
 use bytemuck::{Pod, Zeroable};
 use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
-use helio_foliage_api::STORED_IMPOSTOR_ARGS;
+use helio_foliage_api::{STORED_IMPOSTOR_ARGS, STORED_LAYER_ROWS};
 use helio_mesh_api::{ImpostorInstanceSource, ImpostorSourceBuffers, IMPOSTOR_MAX_SLOTS};
 
 use crate::stored_expand::StoredImpostorSource;
 use crate::stored_hold::ListHold;
 
 /// The graph texture the mid-frame pyramid is built into (`HiZBuildPass::mid_frame`).
-pub const STORED_LATE_HIZ: &str = "foliage_stored_hiz";
+pub const STORED_LATE_HIZ: Contract<Texture> = crate::depth_pyramid("foliage_stored_hiz");
 
-/// The late draw list, as a graph resource: the drawer's late node draws after it is written.
-pub const STORED_LATE_ARGS: &str = "foliage_stored_late_args";
 
 /// The snippets `stored_late.wgsl` is compiled with.
 pub const STORED_LATE_SNIPPETS: [helio_core::shader::ShaderSnippet; 2] =
@@ -134,6 +134,8 @@ struct Out {
 
 /// The stored impostors' late occlusion pass.
 pub struct StoredLatePass {
+    decls: Vec<PortDecl>,
+    io: LatePorts,
     pipeline: wgpu::ComputePipeline,
     bgl: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
@@ -144,12 +146,41 @@ pub struct StoredLatePass {
     source: Arc<StoredLateSource>,
 }
 
+/// The later bands' draws this pass leaves of the expansion's.
+pub const STORED_LATE_ARGS: Contract<Buffer> =
+    Contract::buffer("foliage_stored_late_args", Layout { id: "helio.draw_indirect", stride: 16 });
+
+/// What the pass reads and writes.
+#[derive(Clone, Copy)]
+pub struct LatePorts {
+    /// Orders the pass after the expansion.
+    args: Port<Buffer>,
+    /// The owner's list of layers: none, nothing to draw.
+    layers: Port<Buffer>,
+    hiz: Opt<Texture>,
+    late_args: Port<Buffer>,
+}
+
+impl Ports for LatePorts {
+    fn declare(io: &mut Io) -> Self {
+        Self {
+            args: io.read("stored_impostor_args", STORED_IMPOSTOR_ARGS),
+            layers: io.scene(STORED_LAYER_ROWS),
+            hiz: io.maybe("late_hiz", STORED_LATE_HIZ),
+            late_args: io.publish("stored_late_args", STORED_LATE_ARGS),
+        }
+    }
+}
+
 impl StoredLatePass {
     /// Tests the later bands of what `rows` (the expansion's source, split by
     /// `StoredImpostorSource::split_at`) holds.
     pub fn new(device: &wgpu::Device, rows: Arc<StoredImpostorSource>) -> Self {
         let bgl = late_layout(device);
+        let (decls, io) = LatePorts::declared(Vec::new());
         Self {
+            decls,
+            io,
             pipeline: late_pipeline(device, &bgl),
             uniforms: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Stored Foliage Late Uniforms"),
@@ -180,33 +211,20 @@ impl RenderPass for StoredLatePass {
         "StoredFoliageLate"
     }
 
-    fn reads(&self) -> &'static [&'static str] {
-        &[STORED_IMPOSTOR_ARGS, STORED_LATE_HIZ]
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
 
-    fn writes(&self) -> &'static [&'static str] {
-        &[STORED_LATE_ARGS]
-    }
-
-    fn publish<'a>(&self, frame: &mut helio_core::ResourceRegistry<'a>) {
+    fn publish(&self, ports: &mut PassIo<'_>) {
         if let Some(out) = self.out.as_ref() {
-            frame.write_buffer_binding(STORED_LATE_ARGS, &out.args, "StoredFoliageLate");
+            ports.publish_buffer(self.io.late_args, &out.args);
         }
-    }
-
-    fn render_pass_descriptor<'a>(
-        &'a self,
-        _target: &'a wgpu::TextureView,
-        _depth: &'a wgpu::TextureView,
-        _resources: &'a helio_core::ResourceRegistry<'a>,
-    ) -> Option<wgpu::RenderPassDescriptor<'a>> {
-        None
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
         // Nothing is offered until this frame's lists are written.
         self.source.set(None);
-        if !self.hold.follow(crate::stored_pass::lists_layers(ctx.scene_buffers)) {
+        if !self.hold.follow(ctx.rows(self.io.layers).is_some()) {
             self.out = None;
         }
         Ok(())
@@ -217,7 +235,7 @@ impl RenderPass for StoredLatePass {
             return Ok(());
         };
         let early = self.rows.early_bands(all.bands);
-        let Some(hiz) = ctx.resource_pool.get_view_2d(STORED_LATE_HIZ) else {
+        let Some(hiz) = ctx.try_view(self.io.hiz) else {
             return Ok(());
         };
         if early == 0 {
@@ -267,7 +285,7 @@ impl RenderPass for StoredLatePass {
                 entry(2, &all.instances),
                 entry(3, &all.visible),
                 entry(4, &all.args),
-                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(hiz) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&hiz) },
                 entry(6, &out.args),
                 entry(7, &out.visible),
             ],

@@ -23,6 +23,9 @@
 //! camera's motion or a moved occluder reveals is drawn in the frame it shows. The first half sets
 //! nothing aside without a second half to list it. `shaders/stored_cull.wgsl` has the rest.
 
+use helio_core::graph::ports::{Buffer, Contract, Io, Opt, Port, PortDecl, Ports, Texture};
+use helio_core::{BufferHandle, PassIo, PortReads};
+use helio_foliage_api::{STORED_CELLS, STORED_INSTANCES, STORED_TYPES, STORED_TYPE_GEOMETRY};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -130,13 +133,111 @@ pub fn lists_layers(buffers: &helio_core::SceneBufferProjection) -> bool {
 }
 
 /// Whether the content of the named pools changed: a signature of their allocations and contents.
-pub(crate) fn pools_signature(buffers: &helio_core::SceneBufferProjection, names: &[&'static str]) -> u64 {
+pub(crate) fn pools_signature(pool: impl Fn(&'static str) -> Option<BufferHandle>, names: &[&'static str]) -> u64 {
     names.iter().fold(0u64, |sum, name| {
-        let part = buffers.get(key(name)).map_or(u64::MAX, |handle| {
+        let part = pool(name).map_or(u64::MAX, |handle| {
             handle.epoch.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ handle.content_generation.rotate_left(29)
         });
         (sum ^ part).wrapping_mul(0xbf58_476d_1ce4_e5b9).rotate_left(31)
     })
+}
+
+/// The scene columns a stored pass reads, each with the name of its pool.
+#[derive(Clone, Default)]
+pub(crate) struct PoolPorts(Vec<(&'static str, Port<Buffer>)>);
+
+impl PoolPorts {
+    pub(crate) fn add<R>(&mut self, io: &mut Io, contract: helio_core::BufferContract<R>) {
+        self.0.push((contract.name(), io.scene(contract)));
+    }
+
+    /// The rows of the pool `name` this frame; `None` while it has none, or for a pool the pass does not declare.
+    pub(crate) fn handle(&self, ctx: &impl PortReads, name: &str) -> Option<BufferHandle> {
+        self.0.iter().find(|(pool, _)| *pool == name).and_then(|(_, port)| ctx.rows(*port))
+    }
+
+    pub(crate) fn buffer(&self, ctx: &impl PortReads, name: &str) -> Option<wgpu::Buffer> {
+        self.handle(ctx, name).map(|handle| handle.buffer)
+    }
+
+    pub(crate) fn all(&self, ctx: &impl PortReads, names: &[&str]) -> bool {
+        names.iter().all(|name| self.handle(ctx, name).is_some())
+    }
+
+    /// The owner lists a stored layer to draw ([`lists_layers`]).
+    pub(crate) fn lists_layers(&self, ctx: &impl PortReads) -> bool {
+        self.handle(ctx, STORED_LAYER_ROWS.name()).is_some()
+    }
+
+    /// A signature of every pool declared.
+    pub(crate) fn signature(&self, ctx: &impl PortReads) -> u64 {
+        let names: Vec<&'static str> = self.0.iter().map(|(name, _)| *name).collect();
+        pools_signature(|name| self.handle(ctx, name), &names)
+    }
+}
+
+/// What the cull reads and writes. Its two halves share the lists.
+#[derive(Clone, Default)]
+pub struct CullPorts {
+    pools: PoolPorts,
+    hiz: Option<Opt<Texture>>,
+    lists: Option<ListPorts>,
+}
+
+#[derive(Clone, Copy)]
+struct ListPorts {
+    visible: Port<Buffer>,
+    counters: Port<Buffer>,
+    near_list: Port<Buffer>,
+}
+
+impl Ports for CullPorts {
+    fn declare(io: &mut Io) -> Self {
+        let mut pools = PoolPorts::default();
+        pools.add(io, STORED_INSTANCES);
+        pools.add(io, STORED_INSTANCES_HANDLES);
+        pools.add(io, STORED_CELLS);
+        pools.add(io, STORED_CELLS_HANDLES);
+        pools.add(io, STORED_TYPES);
+        pools.add(io, STORED_TYPES_HANDLES);
+        pools.add(io, STORED_LAYER_FLAGS);
+        pools.add(io, STORED_LAYER_FLAG_HANDLES);
+        pools.add(io, STORED_TYPE_GEOMETRY);
+        pools.add(io, STORED_LAYER_ROWS);
+        pools.add(io, helio_mesh_api::OWNED_GEOMETRY);
+        pools.add(io, helio_mesh_api::OWNED_COMPOSED);
+        pools.add(io, STORED_TYPE_ATLAS);
+        pools.add(io, IMPOSTOR_READY);
+        pools.add(io, helio_mesh_api::IMPOSTOR_THUMBS);
+        Self {
+            pools,
+            // The last frame's depth, which only the first of two halves culls by.
+            hiz: Some(io.maybe("hiz", helio_frame_api::depth::HIZ)),
+            lists: Some(ListPorts {
+                visible: io.publish("stored_visible", STORED_VISIBLE),
+                counters: io.publish("stored_counters", STORED_COUNTERS),
+                near_list: io.publish("stored_near_list", STORED_NEAR_LIST),
+            }),
+        }
+    }
+}
+
+/// What the cull's second half reads.
+#[derive(Clone, Copy)]
+pub struct CullLatePorts {
+    visible: Port<Buffer>,
+    counters: Port<Buffer>,
+    hiz: Opt<Texture>,
+}
+
+impl Ports for CullLatePorts {
+    fn declare(io: &mut Io) -> Self {
+        Self {
+            visible: io.read("stored_visible", STORED_VISIBLE),
+            counters: io.read("stored_counters", STORED_COUNTERS),
+            hiz: io.maybe("late_hiz", StoredCullPass::LATE_HIZ),
+        }
+    }
 }
 
 /// Everything a list depends on besides the buffers bound: with the same, the same list.
@@ -168,10 +269,6 @@ fn key_bytes(uniforms: StoredCullUniforms) -> [u8; std::mem::size_of::<StoredCul
     let mut bytes = [0; std::mem::size_of::<StoredCullUniforms>()];
     bytes.copy_from_slice(bytemuck::bytes_of(&StoredCullUniforms { hiz_valid: 0, ..uniforms }));
     bytes
-}
-
-fn key(name: &'static str) -> helio_core::BufferKey {
-    helio_core::BufferKey::of(name)
 }
 
 fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
@@ -505,13 +602,13 @@ impl StoredCullStages {
     pub const POOLS: [&'static str; 15] = [
         "cameras",
         STORED_INSTANCES_BUFFER,
-        STORED_INSTANCES_HANDLES,
+        STORED_INSTANCES_HANDLES.name(),
         STORED_CELLS_BUFFER,
-        STORED_CELLS_HANDLES,
+        STORED_CELLS_HANDLES.name(),
         STORED_TYPES_BUFFER,
-        STORED_TYPES_HANDLES,
-        STORED_LAYER_FLAGS,
-        STORED_LAYER_FLAG_HANDLES,
+        STORED_TYPES_HANDLES.name(),
+        STORED_LAYER_FLAGS.name(),
+        STORED_LAYER_FLAG_HANDLES.name(),
         STORED_TYPE_GEOMETRY_BUFFER,
         helio_mesh_api::OWNED_GEOMETRY.name(),
         STORED_LAYER_ROWS.name(),
@@ -647,6 +744,8 @@ impl LateLink {
 
 /// The stored foliage cull pass (the first half; [`Self::late_pass`] is the second).
 pub struct StoredCullPass {
+    decls: Vec<PortDecl>,
+    io: CullPorts,
     parts: Arc<CullParts>,
     uniforms: wgpu::Buffer,
     /// The lists, one entry each until the level has a stored layer ([`Self::follow_layers`]).
@@ -713,7 +812,7 @@ pub struct StoredCullPass {
 impl StoredCullPass {
     /// The graph texture the second half's pyramid of this frame's depth is built into
     /// (`HiZBuildPass::mid_frame`, placed just before [`Self::late_pass`]).
-    pub const LATE_HIZ: &'static str = "foliage_stored_cull_hiz";
+    pub const LATE_HIZ: Contract<Texture> = crate::depth_pyramid("foliage_stored_cull_hiz");
 
     /// Holds a visible list of `entries` entries, at most [`VISIBLE_CAPACITY`]
     /// (`foliage.stored_list_capacity_k`). The passes that read the list bound it by its length too.
@@ -834,7 +933,10 @@ impl StoredCullPass {
         debug_assert!(!self.held, "the second half is taken before the lists are made");
         let link = Arc::new(LateLink::default());
         self.late = Some(Arc::clone(&link));
+        let (decls, io) = CullLatePorts::declared(Vec::new());
         StoredCullLatePass {
+            decls,
+            io,
             parts: Arc::clone(&self.parts),
             uniforms: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Stored Foliage Late Cull Uniforms"),
@@ -850,7 +952,10 @@ impl StoredCullPass {
     pub fn new(device: &wgpu::Device, switch: ImpostorSwitch, draw_distance: f32) -> Self {
         let bgl = cull_layout(device);
         let stages = cull_pipelines(device, &bgl);
+        let (decls, io) = CullPorts::declared(Vec::new());
         Self {
+            decls,
+            io,
             parts: Arc::new(CullParts { stages, bgl }),
             uniforms: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Stored Foliage Cull Uniforms"),
@@ -904,52 +1009,17 @@ impl RenderPass for StoredCullPass {
         "StoredFoliageCull"
     }
 
-    fn scene_buffers(&self) -> &'static [&'static str] {
-        const LIST: &[&str] = &[
-            STORED_INSTANCES_BUFFER,
-            STORED_INSTANCES_HANDLES,
-            STORED_CELLS_BUFFER,
-            STORED_CELLS_HANDLES,
-            STORED_TYPES_BUFFER,
-            STORED_TYPES_HANDLES,
-            STORED_LAYER_FLAGS,
-            STORED_LAYER_FLAG_HANDLES,
-            STORED_TYPE_GEOMETRY_BUFFER,
-            STORED_LAYER_ROWS.name(),
-            helio_mesh_api::OWNED_GEOMETRY.name(),
-            helio_mesh_api::OWNED_COMPOSED.name(),
-            STORED_TYPE_ATLAS.name(),
-            IMPOSTOR_READY.name(),
-        ];
-        LIST
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
 
-    fn reads(&self) -> &'static [&'static str] {
-        // The frame's pyramid (the last frame's depth), only where the first half culls by it.
-        if self.late.is_some() {
-            &[helio_frame_api::depth::HIZ]
-        } else {
-            &[]
-        }
-    }
-
-    fn writes(&self) -> &'static [&'static str] {
-        &[STORED_VISIBLE, STORED_COUNTERS, STORED_NEAR_LIST]
-    }
-
-    fn publish<'a>(&self, frame: &mut helio_core::ResourceRegistry<'a>) {
-        frame.write_buffer_binding(STORED_VISIBLE, &self.buffers.visible, "StoredFoliageCull");
-        frame.write_buffer_binding(STORED_COUNTERS, &self.buffers.counters, "StoredFoliageCull");
-        frame.write_buffer_binding(STORED_NEAR_LIST, &self.buffers.near_list, "StoredFoliageCull");
-    }
-
-    fn render_pass_descriptor<'a>(
-        &'a self,
-        _target: &'a wgpu::TextureView,
-        _depth: &'a wgpu::TextureView,
-        _resources: &'a helio_core::ResourceRegistry<'a>,
-    ) -> Option<wgpu::RenderPassDescriptor<'a>> {
-        None
+    fn publish(&self, ports: &mut PassIo<'_>) {
+        let Some(lists) = self.io.lists else {
+            return;
+        };
+        ports.publish_buffer(lists.visible, &self.buffers.visible);
+        ports.publish_buffer(lists.counters, &self.buffers.counters);
+        ports.publish_buffer(lists.near_list, &self.buffers.near_list);
     }
 
     fn diagnostics(&self) -> Option<String> {
@@ -981,21 +1051,20 @@ impl RenderPass for StoredCullPass {
         if let Some(link) = self.late.as_ref() {
             link.set(None);
         }
-        self.follow_layers(ctx.device, lists_layers(ctx.scene_buffers));
+        self.follow_layers(ctx.device, self.io.pools.lists_layers(ctx));
         // The layers to visit are listed by their owner (`foliage_stored_layer_rows`: the count, then
         // the rows, a layer's row being its entity's index into the pools' handle tables, which the
         // number of entities in the level bounds, not the number of layers). The workgroup rows
         // dispatched are what the list has room for; the shader reads its count. No list, or no
         // instances pool yet: nothing to cull.
-        let rows = ctx
-            .scene_buffers
-            .get(key(STORED_LAYER_ROWS.name()))
+        let rows = self
+            .io
+            .pools
+            .handle(ctx, STORED_LAYER_ROWS.name())
             .map_or(0, |handle| (handle.buffer.size() / 4).saturating_sub(1) as u32);
         self.layer_count = rows.min(MAX_LAYERS);
         self.active = self.layer_count > 0
-            && ctx.scene_buffers.get(key(STORED_INSTANCES_BUFFER)).is_some()
-            && ctx.scene_buffers.get(key(STORED_CELLS_BUFFER)).is_some()
-            && ctx.scene_buffers.get(key(STORED_TYPES_BUFFER)).is_some();
+            && self.io.pools.all(ctx, &[STORED_INSTANCES_BUFFER, STORED_CELLS_BUFFER, STORED_TYPES_BUFFER]);
         if !self.active {
             self.listed_key = None;
             self.depth_origin = None;
@@ -1031,7 +1100,7 @@ impl RenderPass for StoredCullPass {
             },
             points: [
                 // Points need the thumbs of each atlas: without them nothing would draw them.
-                if ctx.scene_buffers.get(key(helio_mesh_api::IMPOSTOR_THUMBS.name())).is_some() {
+                if self.io.pools.handle(ctx, helio_mesh_api::IMPOSTOR_THUMBS.name()).is_some() {
                     live.point_pixels
                 } else {
                     0.0
@@ -1050,7 +1119,7 @@ impl RenderPass for StoredCullPass {
         self.frame_key = self.reuse.then(|| ListKey {
             camera_generation: ctx.camera_generation,
             camera: steady_camera(ctx.camera_data),
-            pools: pools_signature(ctx.scene_buffers, self.scene_buffers()),
+            pools: self.io.pools.signature(ctx),
             uniforms: key_bytes(uniforms),
         });
         // The first half culls by the frame's pyramid where there is a second half to list what it
@@ -1063,7 +1132,7 @@ impl RenderPass for StoredCullPass {
         let depth_holds = ctx.frame_num > 0
             && !ctx.resize
             && self.depth_origin == Some(origin)
-            && ctx.registry.contains(helio_frame_api::depth::HIZ);
+            && self.io.hiz.is_some_and(|hiz| ctx.try_view(hiz).is_some());
         self.depth_origin = Some(origin);
         if self.late.is_some() && depth_holds && !keeping {
             uniforms.hiz_valid = 1;
@@ -1078,16 +1147,13 @@ impl RenderPass for StoredCullPass {
             return Ok(());
         }
         let pool = |name: &'static str| {
-            ctx.scene_buffers
-                .get(key(name))
-                .map(|handle| handle.buffer.clone())
-                .unwrap_or_else(|| self.placeholder_pool.clone())
+            self.io.pools.buffer(ctx, name).unwrap_or_else(|| self.placeholder_pool.clone())
         };
         // In the order of `StoredCullStages::POOLS`.
         let mut buffers = vec![ctx.camera.clone()];
         buffers.extend(StoredCullStages::POOLS[1..].iter().map(|name| pool(*name)));
         let hiz = if self.frame_uniforms.hiz_valid != 0 {
-            ctx.resource_pool.get_view_2d(helio_frame_api::depth::HIZ).unwrap_or(&self.open_depth).clone()
+            self.io.hiz.and_then(|hiz| ctx.try_view(hiz)).unwrap_or_else(|| self.open_depth.clone())
         } else {
             self.open_depth.clone()
         };
@@ -1192,6 +1258,8 @@ fn clade_warning(asked: (u32, u32), rows_capped: bool) -> Option<String> {
 /// cells and plants aside, lists those this frame's depth does not hide. Cost follows what was set
 /// aside; nothing is recorded on a frame the first half kept its list or culled by the view alone.
 pub struct StoredCullLatePass {
+    decls: Vec<PortDecl>,
+    io: CullLatePorts,
     parts: Arc<CullParts>,
     /// The first half's uniforms with this half's depth valid.
     uniforms: wgpu::Buffer,
@@ -1206,17 +1274,8 @@ impl RenderPass for StoredCullLatePass {
         "StoredFoliageCullLate"
     }
 
-    fn reads(&self) -> &'static [&'static str] {
-        &[STORED_VISIBLE, STORED_COUNTERS, StoredCullPass::LATE_HIZ]
-    }
-
-    fn render_pass_descriptor<'a>(
-        &'a self,
-        _target: &'a wgpu::TextureView,
-        _depth: &'a wgpu::TextureView,
-        _resources: &'a helio_core::ResourceRegistry<'a>,
-    ) -> Option<wgpu::RenderPassDescriptor<'a>> {
-        None
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
 
     fn prepare(&mut self, _ctx: &PrepareContext) -> HelioResult<()> {
@@ -1232,7 +1291,7 @@ impl RenderPass for StoredCullLatePass {
         // The first half's lists are made and let go of together.
         pools.push(buffers.visible.clone());
         // Without this frame's pyramid nothing is proven hidden: everything set aside is listed.
-        let hiz = ctx.resource_pool.get_view_2d(StoredCullPass::LATE_HIZ).unwrap_or(&self.open_depth).clone();
+        let hiz = ctx.try_view(self.io.hiz).unwrap_or_else(|| self.open_depth.clone());
         let stale = self.bind_group.as_ref().is_none_or(|(held, depth, _)| {
             *depth != hiz || held.len() != pools.len() || held.iter().zip(&pools).any(|(a, b)| a != b)
         });

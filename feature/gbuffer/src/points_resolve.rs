@@ -2,8 +2,11 @@
 //! (`shaders/points_resolve.wgsl`), after the compute stages of `StoredPointsPass` that found each pixel's
 //! point. The G-buffer targets and the depth state are the impostor drawer's (copied, not shared).
 
-use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
-use helio_pass_foliage_place::{STORED_POINTS_DEPTH, STORED_POINTS_PIXELS};
+use helio_core::graph::ports::{Buffer, Io, Opt, Port, PortDecl, Ports, Texture};
+use helio_core::{
+    DescriptorContext, PassContext, PortReads, PrepareContext, RenderPass, Result as HelioResult,
+};
+use helio_frame_api::gbuffer::{self, GBufferTargets};
 
 /// The snippets `points_resolve.wgsl` is compiled with.
 pub const POINTS_RESOLVE_SNIPPETS: [helio_core::shader::ShaderSnippet; 4] = [
@@ -21,6 +24,8 @@ struct ResolveUniforms {
 }
 
 pub struct StoredPointsResolvePass {
+    decls: Vec<PortDecl>,
+    io: ResolvePorts,
     layout: wgpu::BindGroupLayout,
     pipeline: helio_core::shader::deferred::DeferredRender,
     uniforms: wgpu::Buffer,
@@ -91,7 +96,10 @@ impl StoredPointsResolvePass {
                 cache: None,
             },
         );
+        let (decls, io) = ResolvePorts::declared(Vec::new());
         Self {
+            decls,
+            io,
             layout,
             pipeline,
             uniforms: device.create_buffer(&wgpu::BufferDescriptor {
@@ -112,6 +120,26 @@ impl StoredPointsResolvePass {
     }
 }
 
+/// The G-buffer the far points are written into, and the compute stages' per-pixel buffers.
+#[derive(Clone, Copy)]
+pub(crate) struct ResolvePorts {
+    targets: GBufferTargets,
+    depth: Port<Texture>,
+    points_depth: Opt<Buffer>,
+    pixels: Opt<Buffer>,
+}
+
+impl Ports for ResolvePorts {
+    fn declare(io: &mut Io) -> Self {
+        Self {
+            targets: GBufferTargets::declare(io),
+            depth: io.draw("depth", gbuffer::DEPTH),
+            points_depth: io.maybe("points_depth", helio_foliage_api::STORED_POINTS_DEPTH),
+            pixels: io.maybe("points_pixels", helio_foliage_api::STORED_POINTS_PIXELS),
+        }
+    }
+}
+
 impl RenderPass for StoredPointsResolvePass {
     fn name(&self) -> &'static str {
         "StoredFoliagePointsResolve"
@@ -124,58 +152,25 @@ impl RenderPass for StoredPointsResolvePass {
             && scene.scene_buffers().is_some_and(helio_pass_foliage_place::lists_layers)
     }
 
-    fn declare_resources(&self, builder: &mut helio_core::graph::ResourceBuilder) {
-        // The G-buffer opener's targets, loaded, and the compute stages' per-pixel buffers.
-        builder.read(helio_frame_api::gbuffer::GROUP);
-        builder.read(STORED_POINTS_DEPTH);
-        builder.read(STORED_POINTS_PIXELS);
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
 
     fn render_pass_descriptor<'a>(
         &'a self,
-        _target: &'a wgpu::TextureView,
-        _depth: &'a wgpu::TextureView,
-        _resources: &'a helio_core::ResourceRegistry<'a>,
-    ) -> Option<wgpu::RenderPassDescriptor<'a>> {
-        None
-    }
-
-    fn render_pass_descriptor_with_storage<'a>(
-        &'a self,
-        _target: &'a wgpu::TextureView,
-        depth: &'a wgpu::TextureView,
-        resources: &'a helio_core::ResourceRegistry<'a>,
+        ctx: &DescriptorContext<'a>,
         storage: &'a mut helio_core::RenderFrameStorage,
     ) -> Option<wgpu::RenderPassDescriptor<'a>> {
-        let gbuffer = resources.read::<helio_core::ViewGroup<'_, 4>>(
-            helio_core::ResourceKey::new(helio_frame_api::gbuffer::GROUP),
-            "StoredPointsResolve",
-        )?;
-        let read = |name| resources.read(helio_core::ResourceKey::new(name), "StoredPointsResolve");
-        let views = [
-            gbuffer.views[0],
-            gbuffer.views[1],
-            gbuffer.views[2],
-            gbuffer.views[3],
-            read(helio_frame_api::gbuffer::SURFACE)?,
-            read(helio_frame_api::gbuffer::SSS)?,
-            read(helio_frame_api::gbuffer::EXTRA)?,
-            read(helio_frame_api::gbuffer::VELOCITY)?,
-        ];
-        let attachments = views.map(|view| {
-            Some(wgpu::RenderPassColorAttachment {
-                view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-            })
-        });
+        let attachments = crate::target_attachments(ctx, &self.io.targets);
         Some(wgpu::RenderPassDescriptor {
             label: Some("StoredPointsResolve"),
             color_attachments: storage.retain_boxed_slice(Box::new(attachments)),
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: depth,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                view: ctx.ports.view(self.io.depth),
+                depth_ops: Some(wgpu::Operations {
+                    load: ctx.load_op(self.io.depth, helio_core::depth::CLEAR),
+                    store: wgpu::StoreOp::Store,
+                }),
                 stencil_ops: None,
             }),
             timestamp_writes: None,
@@ -195,8 +190,8 @@ impl RenderPass for StoredPointsResolvePass {
 
     fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
         let (Some(depth), Some(pixels)) = (
-            ctx.registry.buffer_binding(STORED_POINTS_DEPTH),
-            ctx.registry.buffer_binding(STORED_POINTS_PIXELS),
+            ctx.try_buffer(self.io.points_depth),
+            ctx.try_buffer(self.io.pixels),
         ) else {
             return Ok(());
         };
