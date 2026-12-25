@@ -18,6 +18,11 @@
 //! over the cull's near list ([`STORED_NEAR_LIST`], one lane a near plant) and one lane over the table.
 //! Nothing is drawn, and the drawer is not in the graph, while no layer has a type with sections.
 
+use helio_core::graph::ports::{Buffer, Io, Opt, Port, PortDecl, Ports, Value};
+use helio_core::PortReads;
+use helio_core::render_environment::{RenderEnvironment, ENVIRONMENT};
+use crate::stored_pass::PoolPorts;
+use helio_foliage_api::{STORED_CELLS, STORED_INSTANCES, STORED_LAYER_ROWS, STORED_TYPES, STORED_TYPE_GEOMETRY};
 use std::sync::{Arc, Mutex};
 
 use bytemuck::{Pod, Zeroable};
@@ -402,10 +407,6 @@ impl ClassicInstanceSource for StoredNearSource {
     }
 }
 
-fn key(name: &'static str) -> helio_core::BufferKey {
-    helio_core::BufferKey::of(name)
-}
-
 /// The ground stage (`stored_near_ground.wgsl`): after the rows are written, the ground under each near plant into
 /// its row, where the device runs ray queries and the frame has a traced scene.
 struct NearGround {
@@ -484,6 +485,8 @@ impl NearGround {
 
 /// The stored foliage near geometry pass.
 pub struct StoredNearPass {
+    decls: Vec<PortDecl>,
+    io: NearPorts,
     stages: StoredNearStages,
     bgl: wgpu::BindGroupLayout,
     /// The rows, one until the level has a stored layer ([`Self::follow_layers`]).
@@ -527,12 +530,54 @@ struct NearKey {
     ground: Option<(u64, wgpu::Tlas, wgpu::Buffer)>,
 }
 
+/// What the near stage reads.
+#[derive(Clone)]
+pub struct NearPorts {
+    pools: PoolPorts,
+    visible: Opt<Buffer>,
+    counters: Opt<Buffer>,
+    near_list: Opt<Buffer>,
+    /// The traced scene the ground stage queries.
+    environment: Opt<Value<RenderEnvironment>>,
+    ray_rows: Opt<Buffer>,
+}
+
+impl Ports for NearPorts {
+    fn declare(io: &mut Io) -> Self {
+        let mut pools = PoolPorts::default();
+        pools.add(io, STORED_INSTANCES);
+        pools.add(io, STORED_CELLS);
+        pools.add(io, STORED_TYPES);
+        pools.add(io, STORED_TYPES_HANDLES);
+        pools.add(io, STORED_LAYER_FLAGS);
+        pools.add(io, STORED_LAYER_FLAG_HANDLES);
+        pools.add(io, STORED_TYPE_GEOMETRY);
+        pools.add(io, OWNED_GEOMETRY);
+        pools.add(io, OWNED_GEOMETRY_SECTIONS);
+        pools.add(io, STORED_TYPE_ATLAS);
+        pools.add(io, IMPOSTOR_READY);
+        // Whether the owner lists a layer to draw.
+        pools.add(io, STORED_LAYER_ROWS);
+        Self {
+            pools,
+            visible: io.maybe("stored_visible", STORED_VISIBLE),
+            counters: io.maybe("stored_counters", STORED_COUNTERS),
+            near_list: io.maybe("stored_near_list", STORED_NEAR_LIST),
+            environment: io.host_maybe("render_environment", ENVIRONMENT),
+            ray_rows: io.host_maybe("ray_instances", helio_mesh_api::RAY_INSTANCES),
+        }
+    }
+}
+
 impl StoredNearPass {
     /// The pass for `near_max_plants` plants, reading the sections `link` holds; `hashed` tests leaf
     /// cut-outs against a hashed threshold; `conform`: near plants follow the traced scene's ground.
     pub fn new(device: &wgpu::Device, link: OwnedGeometryLink, near_max_plants: u32, hashed: bool, conform: bool) -> Self {
         let bgl = near_layout(device);
+        let (decls, io) = NearPorts::declared(Vec::new());
         Self {
+            decls,
+            io,
             stages: near_pipelines(device, &bgl),
             buffers: StoredNearBuffers::new(device, 1),
             hold: ListHold::default(),
@@ -597,40 +642,14 @@ impl RenderPass for StoredNearPass {
         "StoredFoliageNear"
     }
 
-    fn scene_buffers(&self) -> &'static [&'static str] {
-        const LIST: &[&str] = &[
-            STORED_INSTANCES_BUFFER,
-            STORED_CELLS_BUFFER,
-            STORED_TYPES_BUFFER,
-            STORED_TYPES_HANDLES,
-            STORED_LAYER_FLAGS,
-            STORED_LAYER_FLAG_HANDLES,
-            STORED_TYPE_GEOMETRY_BUFFER,
-            OWNED_GEOMETRY.name(),
-            OWNED_GEOMETRY_SECTIONS.name(),
-            STORED_TYPE_ATLAS.name(),
-            IMPOSTOR_READY.name(),
-        ];
-        LIST
-    }
-
-    fn reads(&self) -> &'static [&'static str] {
-        &[STORED_VISIBLE, STORED_COUNTERS, STORED_NEAR_LIST]
-    }
-
-    fn render_pass_descriptor<'a>(
-        &'a self,
-        _target: &'a wgpu::TextureView,
-        _depth: &'a wgpu::TextureView,
-        _resources: &'a helio_core::ResourceRegistry<'a>,
-    ) -> Option<wgpu::RenderPassDescriptor<'a>> {
-        None
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
         // Nothing is offered until this frame's lists are written.
         self.source.set(None);
-        self.follow_layers(ctx.device, crate::stored_pass::lists_layers(ctx.scene_buffers));
+        self.follow_layers(ctx.device, self.io.pools.lists_layers(ctx));
         let sections = self.link.sections();
         if self.built.as_ref().is_none_or(|(held, _)| !Arc::ptr_eq(held, &sections)) {
             let segments: Arc<[DrawSegment]> = segments_of(&sections, self.hashed).into();
@@ -638,14 +657,14 @@ impl RenderPass for StoredNearPass {
         }
         self.draw_count = sections.len() as u32;
         self.active = self.draw_count != 0
-            && crate::stored_pass::lists_layers(ctx.scene_buffers)
+            && self.io.pools.lists_layers(ctx)
             && [
                 STORED_INSTANCES_BUFFER,
                 STORED_CELLS_BUFFER,
                 STORED_TYPES_BUFFER,
-                STORED_TYPES_HANDLES,
-                STORED_LAYER_FLAGS,
-                STORED_LAYER_FLAG_HANDLES,
+                STORED_TYPES_HANDLES.name(),
+                STORED_LAYER_FLAGS.name(),
+                STORED_LAYER_FLAG_HANDLES.name(),
                 STORED_TYPE_GEOMETRY_BUFFER,
                 OWNED_GEOMETRY.name(),
                 OWNED_GEOMETRY_SECTIONS.name(),
@@ -653,11 +672,11 @@ impl RenderPass for StoredNearPass {
                 IMPOSTOR_READY.name(),
             ]
             .iter()
-            .all(|name| ctx.scene_buffers.get(key(name)).is_some());
+            .all(|name| self.io.pools.handle(ctx, name).is_some());
         self.frame = (
             crate::stored_pass::origin_of(ctx.world_origin).map(f32::to_bits),
-            crate::stored_pass::pools_signature(ctx.scene_buffers, self.scene_buffers()),
-            ctx.scene_buffers.content_signature(),
+            self.io.pools.signature(ctx),
+            ctx.scene_signature,
         );
         if !self.active {
             self.written = None;
@@ -690,24 +709,23 @@ impl RenderPass for StoredNearPass {
             return Ok(());
         }
         let (Some(visible), Some(counters), Some(near_list)) = (
-            ctx.registry.buffer_binding(STORED_VISIBLE),
-            ctx.registry.buffer_binding(STORED_COUNTERS),
-            ctx.registry.buffer_binding(STORED_NEAR_LIST),
+            ctx.try_buffer(self.io.visible),
+            ctx.try_buffer(self.io.counters),
+            ctx.try_buffer(self.io.near_list),
         ) else {
             return Ok(());
         };
-        let (visible, counters, near_list) = (visible.clone(), counters.clone(), near_list.clone());
-        let pool = |name: &'static str| ctx.scene_buffers.get(key(name)).map(|handle| handle.buffer.clone());
+        let pool = |name: &'static str| self.io.pools.buffer(ctx, name);
         let pools = [
             STORED_INSTANCES_BUFFER,
             STORED_CELLS_BUFFER,
             STORED_TYPES_BUFFER,
-            STORED_TYPES_HANDLES,
+            STORED_TYPES_HANDLES.name(),
             STORED_TYPE_GEOMETRY_BUFFER,
             OWNED_GEOMETRY.name(),
             OWNED_GEOMETRY_SECTIONS.name(),
-            STORED_LAYER_FLAGS,
-            STORED_LAYER_FLAG_HANDLES,
+            STORED_LAYER_FLAGS.name(),
+            STORED_LAYER_FLAG_HANDLES.name(),
             STORED_TYPE_ATLAS.name(),
             IMPOSTOR_READY.name(),
         ]
@@ -766,15 +784,8 @@ impl RenderPass for StoredNearPass {
         }
         // The traced scene the ground stage queries, where the frame has one.
         let traced = self.ground.as_ref().and_then(|_| {
-            let tlas = ctx
-                .registry
-                .get::<helio_core::RenderEnvironment>(helio_core::resource_keys::render_environment())
-                .and_then(|environment| environment.tlas)
-                .cloned()?;
-            let rows = ctx
-                .registry
-                .get::<&wgpu::Buffer>(helio_core::ResourceKey::new(helio_mesh_api::RAY_INSTANCES))
-                .map(|buffer| (*buffer).clone())?;
+            let tlas = ctx.try_value(self.io.environment).and_then(|environment| environment.tlas.clone())?;
+            let rows = ctx.try_buffer(self.io.ray_rows)?;
             Some((tlas, rows))
         });
         let (origin, pools, scene) = self.frame;

@@ -27,11 +27,35 @@ use glam::{DVec3, Vec3};
 use std::sync::Mutex;
 
 /// Registry name of the queries buffer (`GpuGroundQuery[]`), written by placement.
-pub const GROUND_QUERIES: &str = "foliage_ground_queries";
+#[cfg(feature = "gpu")]
+pub const GROUND_QUERIES: helio_core::graph::ports::Contract<helio_core::graph::ports::Buffer> =
+    helio_core::graph::ports::Contract::buffer(
+        "foliage_ground_queries",
+        helio_core::graph::ports::Layout {
+            id: "helio.foliage.ground_query",
+            stride: std::mem::size_of::<GpuGroundQuery>() as u64,
+        },
+    );
 /// Registry name of the hits buffer (`GpuGroundHit[]`), one per query, written by the ground.
-pub const GROUND_HITS: &str = "foliage_ground_hits";
+#[cfg(feature = "gpu")]
+pub const GROUND_HITS: helio_core::graph::ports::Contract<helio_core::graph::ports::Buffer> =
+    helio_core::graph::ports::Contract::buffer(
+        "foliage_ground_hits",
+        helio_core::graph::ports::Layout {
+            id: "helio.foliage.ground_hit",
+            stride: std::mem::size_of::<GpuGroundHit>() as u64,
+        },
+    );
 /// Registry name of the queries' dispatch header ([`GpuGroundArgs`]).
-pub const GROUND_ARGS: &str = "foliage_ground_args";
+#[cfg(feature = "gpu")]
+pub const GROUND_ARGS: helio_core::graph::ports::Contract<helio_core::graph::ports::Buffer> =
+    helio_core::graph::ports::Contract::buffer(
+        "foliage_ground_args",
+        helio_core::graph::ports::Layout {
+            id: "helio.foliage.ground_args",
+            stride: std::mem::size_of::<GpuGroundArgs>() as u64,
+        },
+    );
 
 /// Ground id of a hit that met no ground (or ground no foliage may grow on).
 pub const GROUND_NONE: u32 = u32::MAX;
@@ -415,7 +439,21 @@ mod tests {
 }
 
 /// Grounds the passes that answer them (a terrain) offer foliage placement
-/// while a graph is built: build state the graph's nodes share. Placement
-/// grows on the first; with none it keeps its built-in ground.
-#[derive(Default)]
-pub struct OfferedGrounds(pub Vec<std::sync::Arc<GroundLink>>);
+/// while a graph is built: one list the graph's nodes share, which placement
+/// holds and reads every frame, so a ground built after placement counts too.
+/// Placement grows on the first present; with none it keeps its built-in ground.
+#[derive(Clone, Default)]
+pub struct OfferedGrounds(std::sync::Arc<Mutex<Vec<std::sync::Arc<GroundLink>>>>);
+
+impl OfferedGrounds {
+    /// Offers `ground`, after those already offered.
+    pub fn offer(&self, ground: std::sync::Arc<GroundLink>) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).push(ground);
+    }
+
+    /// The first offered ground `wanted` accepts.
+    pub fn first(&self, wanted: impl Fn(&GroundLink) -> bool) -> Option<std::sync::Arc<GroundLink>> {
+        let grounds = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        grounds.iter().find(|ground| wanted(ground)).cloned()
+    }
+}

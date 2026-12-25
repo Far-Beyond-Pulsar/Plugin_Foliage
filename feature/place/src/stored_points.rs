@@ -5,20 +5,21 @@
 //! (`helio_mesh_api::IMPOSTOR_THUMBS`, 16 x 16 texels a view); a plant whose atlas has none published draws nothing
 //! here.
 
+use helio_core::graph::ports::{Buffer, Io, Opt, Port, PortDecl, Ports};
+use helio_core::{PassIo, PortReads};
+use crate::stored_pass::PoolPorts;
+use helio_foliage_api::{STORED_CELLS, STORED_INSTANCES, STORED_TYPES};
 use bytemuck::{Pod, Zeroable};
 use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
 use helio_foliage_api::{
     STORED_CELLS_BUFFER, STORED_COUNTERS, STORED_INSTANCES_BUFFER, STORED_TYPES_BUFFER, STORED_TYPES_HANDLES,
     STORED_TYPE_ATLAS, STORED_VISIBLE, VISIBLE_CAPACITY,
+    STORED_POINTS_DEPTH, STORED_POINTS_PIXELS,
 };
 use helio_mesh_api::{IMPOSTOR_MEAN, IMPOSTOR_READY, IMPOSTOR_THUMBS};
 
 use crate::stored_pass::origin_of;
 
-/// The per-pixel nearest sample's depth bits (`u32` a pixel).
-pub const STORED_POINTS_DEPTH: &str = "foliage_stored_points_depth";
-/// The per-pixel packed surface (`vec4<u32>` a pixel; all zero: no point).
-pub const STORED_POINTS_PIXELS: &str = "foliage_stored_points_pixels";
 
 /// The snippets `stored_points.wgsl` is compiled with.
 pub const STORED_POINTS_SNIPPETS: [helio_core::shader::ShaderSnippet; 7] = [
@@ -238,6 +239,8 @@ pub fn record_points(
 
 /// The pass: after the cull, before the G-buffer draws.
 pub struct StoredPointsPass {
+    decls: Vec<PortDecl>,
+    io: PointsPorts,
     bgl: wgpu::BindGroupLayout,
     stages: StoredPointsStages,
     buffers: StoredPointsBuffers,
@@ -250,11 +253,45 @@ pub struct StoredPointsPass {
     uniforms: StoredPointsUniforms,
 }
 
+/// What the far points' raster reads and writes.
+#[derive(Clone)]
+pub struct PointsPorts {
+    pools: PoolPorts,
+    visible: Opt<Buffer>,
+    counters: Opt<Buffer>,
+    depth: Port<Buffer>,
+    pixels: Port<Buffer>,
+}
+
+impl Ports for PointsPorts {
+    fn declare(io: &mut Io) -> Self {
+        let mut pools = PoolPorts::default();
+        pools.add(io, STORED_INSTANCES);
+        pools.add(io, STORED_CELLS);
+        pools.add(io, STORED_TYPES);
+        pools.add(io, STORED_TYPES_HANDLES);
+        pools.add(io, STORED_TYPE_ATLAS);
+        pools.add(io, IMPOSTOR_READY);
+        pools.add(io, IMPOSTOR_MEAN);
+        pools.add(io, IMPOSTOR_THUMBS);
+        Self {
+            pools,
+            visible: io.maybe("stored_visible", STORED_VISIBLE),
+            counters: io.maybe("stored_counters", STORED_COUNTERS),
+            depth: io.publish("points_depth", STORED_POINTS_DEPTH),
+            pixels: io.publish("points_pixels", STORED_POINTS_PIXELS),
+        }
+    }
+}
+
 impl StoredPointsPass {
     pub fn new(device: &wgpu::Device) -> Self {
         let bgl = points_layout(device);
         let stages = points_pipelines(device, &bgl);
+        let (decls, io) = PointsPorts::declared(Vec::new());
         Self {
+            decls,
+            io,
             bgl,
             stages,
             buffers: StoredPointsBuffers::new(device, 1),
@@ -272,10 +309,6 @@ impl StoredPointsPass {
         self.live = live;
         self
     }
-}
-
-fn key(name: &'static str) -> helio_core::BufferKey {
-    helio_core::BufferKey::of(name)
 }
 
 impl RenderPass for StoredPointsPass {
@@ -296,36 +329,13 @@ impl RenderPass for StoredPointsPass {
         self.size = (0, 0);
     }
 
-    fn scene_buffers(&self) -> &'static [&'static str] {
-        const LIST: &[&str] = &[
-            STORED_INSTANCES_BUFFER,
-            STORED_CELLS_BUFFER,
-            STORED_TYPES_BUFFER,
-            STORED_TYPES_HANDLES,
-        ];
-        LIST
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
 
-    fn reads(&self) -> &'static [&'static str] {
-        &[STORED_VISIBLE, STORED_COUNTERS]
-    }
-
-    fn writes(&self) -> &'static [&'static str] {
-        &[STORED_POINTS_DEPTH, STORED_POINTS_PIXELS]
-    }
-
-    fn publish<'a>(&self, frame: &mut helio_core::ResourceRegistry<'a>) {
-        frame.write_buffer_binding(STORED_POINTS_DEPTH, &self.buffers.depth, "StoredFoliagePoints");
-        frame.write_buffer_binding(STORED_POINTS_PIXELS, &self.buffers.pixels, "StoredFoliagePoints");
-    }
-
-    fn render_pass_descriptor<'a>(
-        &'a self,
-        _target: &'a wgpu::TextureView,
-        _depth: &'a wgpu::TextureView,
-        _resources: &'a helio_core::ResourceRegistry<'a>,
-    ) -> Option<wgpu::RenderPassDescriptor<'a>> {
-        None
+    fn publish(&self, ports: &mut PassIo<'_>) {
+        ports.publish_buffer(self.io.depth, &self.buffers.depth);
+        ports.publish_buffer(self.io.pixels, &self.buffers.pixels);
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
@@ -333,14 +343,14 @@ impl RenderPass for StoredPointsPass {
             STORED_INSTANCES_BUFFER,
             STORED_CELLS_BUFFER,
             STORED_TYPES_BUFFER,
-            STORED_TYPES_HANDLES,
+            STORED_TYPES_HANDLES.name(),
             STORED_TYPE_ATLAS.name(),
             IMPOSTOR_READY.name(),
             IMPOSTOR_MEAN.name(),
             IMPOSTOR_THUMBS.name(),
         ]
         .iter()
-        .all(|name| ctx.scene_buffers.get(key(name)).is_some());
+        .all(|name| self.io.pools.handle(ctx, name).is_some());
         if !self.active {
             return Ok(());
         }
@@ -365,12 +375,12 @@ impl RenderPass for StoredPointsPass {
             return Ok(());
         }
         let (Some(visible), Some(counters)) = (
-            ctx.registry.buffer_binding(STORED_VISIBLE),
-            ctx.registry.buffer_binding(STORED_COUNTERS),
+            ctx.try_buffer(self.io.visible),
+            ctx.try_buffer(self.io.counters),
         ) else {
             return Ok(());
         };
-        let pool = |name: &'static str| ctx.scene_buffers.get(key(name)).map(|handle| handle.buffer.clone());
+        let pool = |name: &'static str| self.io.pools.buffer(ctx, name);
         let (
             Some(instances),
             Some(cells),
@@ -384,7 +394,7 @@ impl RenderPass for StoredPointsPass {
             pool(STORED_INSTANCES_BUFFER),
             pool(STORED_CELLS_BUFFER),
             pool(STORED_TYPES_BUFFER),
-            pool(STORED_TYPES_HANDLES),
+            pool(STORED_TYPES_HANDLES.name()),
             pool(STORED_TYPE_ATLAS.name()),
             pool(IMPOSTOR_READY.name()),
             pool(IMPOSTOR_MEAN.name()),

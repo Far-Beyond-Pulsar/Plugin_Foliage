@@ -11,10 +11,26 @@ use crate::{StoredCell, StoredInstance};
 use bytemuck::{Pod, Zeroable};
 
 /// The visible plants: [`VISIBLE_CAPACITY`] [`StoredVisible`] entries.
-pub const STORED_VISIBLE: &str = "foliage_stored_visible";
+#[cfg(feature = "gpu")]
+pub const STORED_VISIBLE: helio_core::graph::ports::Contract<helio_core::graph::ports::Buffer> =
+    helio_core::graph::ports::Contract::buffer(
+        "foliage_stored_visible",
+        helio_core::graph::ports::Layout {
+            id: "helio.foliage.stored_visible",
+            stride: std::mem::size_of::<StoredVisible>() as u64,
+        },
+    );
 /// The list's counters ([`StoredCounters`]); the first word is also the drawers' indirect
 /// dispatch count (`x`), followed by `y = 1`, `z = 1` ([`StoredCounters::dispatch`]).
-pub const STORED_COUNTERS: &str = "foliage_stored_counters";
+#[cfg(feature = "gpu")]
+pub const STORED_COUNTERS: helio_core::graph::ports::Contract<helio_core::graph::ports::Buffer> =
+    helio_core::graph::ports::Contract::buffer(
+        "foliage_stored_counters",
+        helio_core::graph::ports::Layout {
+            id: "helio.foliage.stored_counters",
+            stride: std::mem::size_of::<StoredCounters>() as u64,
+        },
+    );
 
 /// The near plants of the visible list, listed again on their own: a registry buffer of `u32`
 /// words the cull writes beside [`STORED_VISIBLE`], so a stage that draws near plants only (the
@@ -32,7 +48,15 @@ pub const STORED_COUNTERS: &str = "foliage_stored_counters";
 ///
 /// While no cull writes the list its key is absent: a reader then scans the visible list by
 /// class, as before.
-pub const STORED_NEAR_LIST: &str = "foliage_stored_near_list";
+#[cfg(feature = "gpu")]
+pub const STORED_NEAR_LIST: helio_core::graph::ports::Contract<helio_core::graph::ports::Buffer> =
+    helio_core::graph::ports::Contract::buffer(
+        "foliage_stored_near_list",
+        helio_core::graph::ports::Layout {
+            id: "helio.u32",
+            stride: 4,
+        },
+    );
 /// Words before the first entry of [`STORED_NEAR_LIST`].
 pub const STORED_NEAR_LIST_HEADER_WORDS: u32 = 4;
 /// The header word holding the entries written.
@@ -74,9 +98,15 @@ pub const STORED_INSTANCES_BUFFER: &str = STORED_INSTANCES.name();
 pub const STORED_CELLS_BUFFER: &str = STORED_CELLS.name();
 
 /// Each pool's per-row `{offset, count}` table (`VarLenHandle`s): a layer's range in the pool.
-pub const STORED_INSTANCES_HANDLES: &str = "foliage_stored_instances::handles";
-pub const STORED_CELLS_HANDLES: &str = "foliage_stored_cells::handles";
-pub const STORED_TYPES_HANDLES: &str = "foliage_stored_types::handles";
+#[cfg(feature = "gpu")]
+pub const STORED_INSTANCES_HANDLES: helio_core::BufferContract<[u32; 2]> =
+    helio_core::BufferContract::new("foliage_stored_instances::handles");
+#[cfg(feature = "gpu")]
+pub const STORED_CELLS_HANDLES: helio_core::BufferContract<[u32; 2]> =
+    helio_core::BufferContract::new("foliage_stored_cells::handles");
+#[cfg(feature = "gpu")]
+pub const STORED_TYPES_HANDLES: helio_core::BufferContract<[u32; 2]> =
+    helio_core::BufferContract::new("foliage_stored_types::handles");
 
 /// Entries the visible list holds. A frame with more drops the rest and counts them in
 /// [`StoredCounters::overflow`]; 16 bytes each, so 64 MiB.
@@ -312,7 +342,29 @@ pub const STORED_LIMITED_ROWS: helio_core::BufferContract<u32> =
 
 /// The drawn-as-impostor draws of the stored plants (`DrawIndirectArgs`, one a atlas slot),
 /// published by the expansion for whoever draws them.
-pub const STORED_IMPOSTOR_ARGS: &str = "foliage_stored_impostor_args";
+#[cfg(feature = "gpu")]
+pub const STORED_IMPOSTOR_ARGS: helio_core::graph::ports::Contract<helio_core::graph::ports::Buffer> =
+    helio_core::graph::ports::Contract::buffer(
+        "foliage_stored_impostor_args",
+        helio_core::graph::ports::Layout {
+            id: "helio.draw_indirect",
+            stride: 16,
+        },
+    );
+
+/// The far points' compute raster: the nearest depth of each pixel, and its plant.
+#[cfg(feature = "gpu")]
+pub const STORED_POINTS_DEPTH: helio_core::graph::ports::Contract<helio_core::graph::ports::Buffer> =
+    helio_core::graph::ports::Contract::buffer(
+        "foliage_stored_points_depth",
+        helio_core::graph::ports::Layout { id: "helio.u32", stride: 4 },
+    );
+#[cfg(feature = "gpu")]
+pub const STORED_POINTS_PIXELS: helio_core::graph::ports::Contract<helio_core::graph::ports::Buffer> =
+    helio_core::graph::ports::Contract::buffer(
+        "foliage_stored_points_pixels",
+        helio_core::graph::ports::Layout { id: "helio.u32", stride: 4 },
+    );
 
 /// The far field's debug views of stored plants (slice 5b), ids after the near field's `158..=161`
 /// (`debug_views`; `140..=157` are the meshes'). Reserved only: nothing paints or advertises them
@@ -341,8 +393,12 @@ pub const STORED_VISIBLE_SNIPPET: helio_core::shader::ShaderSnippet =
 /// A column of its own, so the cull reads a layer's choice with one load, and the render graph
 /// sees (`SceneContent::holds_rows`) whether any layer draws near plants with virtual geometry:
 /// every flag zero is a column of dead rows, and the virtual-geometry run is not scheduled.
-pub const STORED_LAYER_FLAGS: &str = "foliage_stored_layer_flags";
-pub const STORED_LAYER_FLAG_HANDLES: &str = "foliage_stored_layer_flags::handles";
+#[cfg(feature = "gpu")]
+pub const STORED_LAYER_FLAGS: helio_core::BufferContract<u32> =
+    helio_core::BufferContract::new("foliage_stored_layer_flags");
+#[cfg(feature = "gpu")]
+pub const STORED_LAYER_FLAG_HANDLES: helio_core::BufferContract<[u32; 2]> =
+    helio_core::BufferContract::new("foliage_stored_layer_flags::handles");
 /// A bit of the layer's flags: draw its near plants with virtual geometry. Off: the layer's plants
 /// draw as impostors at every distance, no geometry is asked of the meshes' host for its types,
 /// and nothing of it enters the virtual-geometry run.

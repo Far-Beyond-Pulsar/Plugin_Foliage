@@ -334,7 +334,7 @@ fn a_pool_rewritten_in_place_moves_both_casters_revisions() {
             };
             projection.insert(BufferKey::of(name), handle);
         }
-        StoredShadowPools::of(&projection)
+        StoredShadowPools::of(|name| projection.get(BufferKey::of(name)).cloned())
     };
     let faces = StoredShadowSource::new(1 << 20);
     let tracer = StoredTracedSource::new(1 << 20);

@@ -209,17 +209,17 @@ pub struct StoredShadowPools {
 impl StoredShadowPools {
     /// The pools of a frame's scene buffers, with no eye ([`Self::limits_eye`]), `None` while any is missing (nothing stored is
     /// resident, or no atlas is).
-    pub fn of(buffers: &helio_core::SceneBufferProjection) -> Option<Self> {
-        let pool = |name: &'static str| buffers.get(helio_core::BufferKey::of(name)).map(|handle| handle.buffer.clone());
+    pub fn of(rows: impl Fn(&'static str) -> Option<helio_core::BufferHandle>) -> Option<Self> {
+        let pool = |name: &'static str| rows(name).map(|handle| handle.buffer);
         Some(Self {
             instances: pool(STORED_INSTANCES_BUFFER)?,
-            instance_handles: pool(STORED_INSTANCES_HANDLES)?,
+            instance_handles: pool(STORED_INSTANCES_HANDLES.name())?,
             cells: pool(STORED_CELLS_BUFFER)?,
-            cell_handles: pool(STORED_CELLS_HANDLES)?,
+            cell_handles: pool(STORED_CELLS_HANDLES.name())?,
             types: pool(STORED_TYPES_BUFFER)?,
-            type_handles: pool(STORED_TYPES_HANDLES)?,
+            type_handles: pool(STORED_TYPES_HANDLES.name())?,
             layer_rows: pool(STORED_LAYER_ROWS.name())?,
-            content_signature: pools_signature(buffers, &Self::NAMES),
+            content_signature: pools_signature(&rows, &Self::NAMES),
             type_atlas: pool(STORED_TYPE_ATLAS.name())?,
             ready: pool(IMPOSTOR_READY.name())?,
             limits_eye: None,
@@ -229,11 +229,11 @@ impl StoredShadowPools {
     /// The scene buffers [`Self::of`] reads.
     pub const NAMES: [&'static str; 9] = [
         STORED_INSTANCES_BUFFER,
-        STORED_INSTANCES_HANDLES,
+        STORED_INSTANCES_HANDLES.name(),
         STORED_CELLS_BUFFER,
-        STORED_CELLS_HANDLES,
+        STORED_CELLS_HANDLES.name(),
         STORED_TYPES_BUFFER,
-        STORED_TYPES_HANDLES,
+        STORED_TYPES_HANDLES.name(),
         STORED_LAYER_ROWS.name(),
         STORED_TYPE_ATLAS.name(),
         IMPOSTOR_READY.name(),

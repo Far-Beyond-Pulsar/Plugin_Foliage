@@ -2,7 +2,7 @@
 //!
 //! Guarantee 2: "passes present but no foliage types registered ⇒ `prepare()`
 //! early-returns on an unwritten `frame.foliage` slot, `execute()` records no commands,
-//! `declare_resources` allocates nothing."
+//! the pass allocates nothing."
 //!
 //! This is exactly the kind of property that survives a refactor in spirit and dies in
 //! practice: the cost of breaking it is a couple of constant-size buffer writes and four

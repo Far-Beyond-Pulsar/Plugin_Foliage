@@ -1,6 +1,6 @@
 //! The `RenderPass` implementation: buffers, pipelines and the dispatches.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::{
     plan_bands, FoliageQuality, FoliageRange, GpuBladeInstance, GpuFoliageBands, GpuFoliageLayer,
@@ -9,7 +9,9 @@ use crate::{
     FOLIAGE_TILE_SIZE_METERS, GROUND_ARGS, GROUND_HITS, GROUND_QUERIES,
 };
 use glam::DVec3;
-use helio_core::{PassContext, PrepareContext, RenderPass, Result as HelioResult};
+use helio_core::graph::ports::{Buffer, Contract, Io, Opt, Port, PortDecl, Ports, Texture, Value};
+use helio_core::{PassContext, PassIo, PortReads, PrepareContext, RenderPass, Result as HelioResult};
+use helio_frame_api::depth;
 use wgpu::util::DeviceExt;
 
 use crate::lazy_buffer::{foliage_present, LazyBuffer};
@@ -56,6 +58,48 @@ const QUERY_CAPACITY: u32 = 1 << 16;
 
 /// Tiles one frame may queue, placed and queried each.
 const MAX_QUEUED_TILES: u32 = 64;
+
+/// What placement reads, and what it publishes for the draws and the ground.
+#[derive(Clone, Copy)]
+pub struct PlacePorts {
+    types: Port<Buffer>,
+    layers: Port<Buffer>,
+    interactors: Port<Buffer>,
+    wind: Port<Buffer>,
+    sources: Port<Buffer>,
+    hiz: Opt<Texture>,
+    hiz_sampler: Opt<Value<wgpu::Sampler>>,
+    portal_chains: Opt<Buffer>,
+    portal_stages: Opt<Buffer>,
+    live_chains: Opt<Value<Vec<helio_portal_api::LiveChain>>>,
+    /// Orders the draws after placement: the buffers themselves are shared at construction.
+    draws: Port<Value<()>>,
+    queries: Port<Buffer>,
+    hits: Port<Buffer>,
+    ground_args: Port<Buffer>,
+}
+
+impl Ports for PlacePorts {
+    fn declare(io: &mut Io) -> Self {
+        Self {
+            types: io.scene(helio_foliage_api::FOLIAGE_TYPES),
+            layers: io.scene(helio_foliage_api::FOLIAGE_LAYERS),
+            interactors: io.scene(helio_foliage_api::FOLIAGE_INTERACTORS),
+            wind: io.scene(helio_foliage_api::FOLIAGE_WIND),
+            sources: io.scene(helio_foliage_api::FOLIAGE_SOURCES),
+            // The pyramid of the last frame's depth, built before placement runs.
+            hiz: io.maybe("hiz", depth::HIZ),
+            hiz_sampler: io.maybe("hiz_sampler", depth::HIZ_SAMPLER),
+            portal_chains: io.maybe("portal_chains", helio_portal_api::PORTAL_CHAINS),
+            portal_stages: io.maybe("portal_stages", helio_portal_api::PORTAL_STAGES),
+            live_chains: io.maybe("portal_live_chains", helio_portal_api::PORTAL_LIVE_CHAINS),
+            draws: io.publish("foliage_draws", helio_foliage_api::FOLIAGE_DRAWS),
+            queries: io.publish("ground_queries", helio_foliage_api::GROUND_QUERIES),
+            hits: io.publish("ground_hits", helio_foliage_api::GROUND_HITS),
+            ground_args: io.publish("ground_args", helio_foliage_api::GROUND_ARGS),
+        }
+    }
+}
 
 /// Tiles one band's ring hands out a frame.
 const BAND_TILES_PER_FRAME: u32 = 8;
@@ -121,6 +165,8 @@ pub const INTERACTOR_BYTES: u64 = 48;
 /// `FoliageGBufferPass`. The `pub` buffer fields below are that contract: the graph
 /// builder clones the `Arc`s into the consumer's constructor.
 pub struct FoliagePlacePass {
+    decls: Vec<PortDecl>,
+    io: PlacePorts,
     // ── Shared with FoliageGBufferPass ──────────────────────────────────────────
     /// `GpuBladeInstance[]`: each band's slabs, one fixed slab per ring slot.
     ///
@@ -215,7 +261,7 @@ pub struct FoliagePlacePass {
     /// The grounds terrains offered ([`Self::set_grounds`]), in offer order: the
     /// first present one (`GroundGeometry::present`) is grown on; the built-in one
     /// while none is.
-    offered: Vec<Arc<GroundLink>>,
+    offered: crate::OfferedGrounds,
     built_in: Arc<GroundLink>,
     /// The renderer's world origin the frames were written for.
     world_origin: Option<DVec3>,
@@ -278,7 +324,6 @@ pub struct FoliagePlacePass {
     cluster_size: u32,
     clusters_per_tile: u32,
 
-    terrain_transform: Option<([f32; 2], f32)>,
 
     // Per-frame state handed from `prepare` to `execute`.
     active: bool,
@@ -872,7 +917,10 @@ impl FoliagePlacePass {
             .collect();
 
         let built_in = Arc::new(GroundLink::built_in(Box::new(PlaneGround)));
+        let (decls, io) = PlacePorts::declared(Vec::new());
         Self {
+            decls,
+            io,
             blade_arena,
             tile_table,
             visible_blades,
@@ -909,7 +957,7 @@ impl FoliagePlacePass {
             hits,
             ground_args,
             ground: built_in.clone(),
-            offered: Vec::new(),
+            offered: crate::OfferedGrounds::default(),
             built_in,
             world_origin: None,
             batch: 0,
@@ -955,7 +1003,6 @@ impl FoliagePlacePass {
             total_slots,
             cluster_size,
             clusters_per_tile,
-            terrain_transform: None,
             active: false,
             place_tile_count: 0,
             queued_tile_count: 0,
@@ -985,7 +1032,7 @@ impl FoliagePlacePass {
     /// first present one is grown on (its chart tiles the bands, its answers place the
     /// tufts), the built-in one while none is. A voxel terrain and a terrain mesh in one
     /// level: the first offered that holds content wins.
-    pub fn set_grounds(&mut self, grounds: Vec<Arc<GroundLink>>) {
+    pub fn set_grounds(&mut self, grounds: crate::OfferedGrounds) {
         self.offered = grounds;
         self.follow_present_ground();
     }
@@ -1004,10 +1051,8 @@ impl FoliagePlacePass {
     fn follow_present_ground(&mut self) {
         let want = self
             .offered
-            .iter()
-            .find(|offered| offered.geometry().present())
-            .unwrap_or(&self.built_in)
-            .clone();
+            .first(|offered| offered.geometry().present())
+            .unwrap_or_else(|| self.built_in.clone());
         if !Arc::ptr_eq(&want, &self.ground) {
             self.grow_on(want);
         }
@@ -1061,7 +1106,7 @@ impl FoliagePlacePass {
 
     /// Resolves the active wind row from wherever SceneDB stored it.
     fn resolve_wind(&mut self, ctx: &mut PassContext) {
-        let Some(wind_handle) = ctx.scene_buffers.get(helio_foliage_api::FOLIAGE_WIND.key()) else {
+        let Some(wind_handle) = ctx.rows(self.io.wind) else {
             if self.wind_resolved {
                 ctx.graphics_cmds().clear_buffer(&self.wind, 0, None);
                 self.wind_resolved = false;
@@ -1185,15 +1230,6 @@ impl FoliagePlacePass {
                 }
             }
         }
-    }
-
-    /// Publish the terrain capture's ring transform: `(min-corner world XZ, side length
-    /// in metres)`. Until this is called the built-in ground answers with the plane y = 0;
-    /// `None` goes back to it.
-    pub fn set_terrain_transform(&mut self, transform: Option<([f32; 2], f32)>) {
-        self.terrain_transform = transform.filter(|(origin, extent)| {
-            origin[0].is_finite() && origin[1].is_finite() && extent.is_finite() && *extent > 0.0
-        });
     }
 
     /// Point the eye sets at this frame's eyes: the first at the camera (`eye`), the others
@@ -1387,8 +1423,7 @@ impl FoliagePlacePass {
         let hiz_mip_count = (u32::BITS - max_dim.leading_zeros()).max(1);
         // Frame 0 has no pyramid: its texels are not depth anything drew, and testing
         // against them can cull everything. Same guard as `vg_cull.wgsl`.
-        let hiz_valid =
-            (ctx.frame_num > 0 && ctx.registry.contains(helio_frame_api::depth::HIZ)) as u32;
+        let hiz_valid = (ctx.frame_num > 0 && ctx.try_view(self.io.hiz).is_some()) as u32;
 
         ctx.write_buffer(
             &self.cull_uniforms,
@@ -1449,49 +1484,20 @@ impl FoliagePlacePass {
 }
 
 impl RenderPass for FoliagePlacePass {
-    fn scene_buffers(&self) -> &'static [&'static str] {
-        const LIST: &[&str] = &[
-            helio_foliage_api::FOLIAGE_LAYERS.name(),
-            helio_foliage_api::FOLIAGE_TYPES.name(),
-            helio_foliage_api::FOLIAGE_INTERACTORS.name(),
-            helio_foliage_api::FOLIAGE_WIND.name(),
-            helio_foliage_api::FOLIAGE_SOURCES.name(),
-        ];
-        LIST
-    }
-
     fn name(&self) -> &'static str {
         "FoliagePlace"
     }
 
-    fn reads(&self) -> &'static [&'static str] {
-        &[helio_frame_api::depth::HIZ]
-    }
-
-    /// What portals show, when the portals draw: the chains pass's rows.
-    fn declare_resources(&self, builder: &mut helio_core::graph::ResourceBuilder) {
-        builder.read_optional(helio_portal_api::PORTAL_CHAINS);
-        builder.read_optional(helio_portal_api::PORTAL_STAGES);
-    }
-
-    fn writes(&self) -> &'static [&'static str] {
-        &["foliage_draws", GROUND_QUERIES, GROUND_HITS, GROUND_ARGS]
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
     }
 
     /// The ground exchange, for a ground answered by another pass (`contract::ground`).
-    fn publish<'a>(&self, frame: &mut helio_core::ResourceRegistry<'a>) {
-        frame.write_buffer_binding(GROUND_QUERIES, &self.queries, "FoliagePlace");
-        frame.write_buffer_binding(GROUND_HITS, &self.hits, "FoliagePlace");
-        frame.write_buffer_binding(GROUND_ARGS, &self.ground_args, "FoliagePlace");
-    }
-
-    fn render_pass_descriptor<'a>(
-        &'a self,
-        _target: &'a wgpu::TextureView,
-        _depth: &'a wgpu::TextureView,
-        _resources: &'a helio_core::ResourceRegistry<'a>,
-    ) -> Option<wgpu::RenderPassDescriptor<'a>> {
-        None
+    fn publish(&self, ports: &mut PassIo<'_>) {
+        ports.publish(self.io.draws, ());
+        ports.publish_buffer(self.io.queries, &self.queries);
+        ports.publish_buffer(self.io.hits, &self.hits);
+        ports.publish_buffer(self.io.ground_args, &self.ground_args);
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
@@ -1500,29 +1506,24 @@ impl RenderPass for FoliagePlacePass {
         }
         // SceneDB is the only foliage authoring input. Zero type rows: no work.
         self.active = false;
-        let Some(type_handle) = ctx
-            .scene_buffers
-            .get(helio_foliage_api::FOLIAGE_TYPES.key())
-        else {
+        let Some(type_handle) = ctx.rows(self.io.types) else {
             return Ok(());
         };
         self.type_liveness
-            .update(ctx.device, ctx.queue, Some(type_handle));
-        let source = ctx
-            .scene_buffers
-            .get(helio_foliage_api::FOLIAGE_SOURCES.key());
-        self.source_liveness.update(ctx.device, ctx.queue, source);
-        if !self.type_liveness.maybe_live(type_handle) {
+            .update(ctx.device, ctx.queue, Some(&type_handle));
+        let source = ctx.rows(self.io.sources);
+        self.source_liveness.update(ctx.device, ctx.queue, source.as_ref());
+        if !self.type_liveness.maybe_live(&type_handle) {
             return Ok(());
         }
         if !self.buffers_allocated() {
-            let source = source.map(|handle| {
+            let source = source.as_ref().map(|handle| {
                 (
                     handle.content_generation,
                     self.source_liveness.answer(handle),
                 )
             });
-            if !foliage_present(source, self.type_liveness.answer(type_handle)) {
+            if !foliage_present(source, self.type_liveness.answer(&type_handle)) {
                 return Ok(());
             }
             self.allocate_buffers(ctx.device);
@@ -1539,8 +1540,7 @@ impl RenderPass for FoliagePlacePass {
             type_count = MAX_FOLIAGE_TYPES;
         }
         let mut layer_count = ctx
-            .scene_buffers
-            .get(helio_foliage_api::FOLIAGE_LAYERS.key())
+            .rows(self.io.layers)
             .map(|h| (h.buffer.size() / LAYER_BYTES) as u32)
             .unwrap_or(0);
         if layer_count > MAX_FOLIAGE_LAYERS {
@@ -1558,8 +1558,7 @@ impl RenderPass for FoliagePlacePass {
             let hi = world_origin.as_vec3();
             let lo = (world_origin - hi.as_dvec3()).as_vec3();
             self.gather_rows = ctx
-                .scene_buffers
-                .get(helio_foliage_api::FOLIAGE_INTERACTORS.key())
+                .rows(self.io.interactors)
                 .map_or(0, |h| (h.buffer.size() / SOURCE_INTERACTOR_BYTES) as u32);
             let mut words = [0u32; 12];
             words[..3].copy_from_slice(&hi.to_array().map(f32::to_bits));
@@ -1576,10 +1575,8 @@ impl RenderPass for FoliagePlacePass {
 
         // Where each eye set's rings follow: the camera's, and the places the portals'
         // live chains show; each chain draws the set it was given.
-        let live_chains = ctx
-            .registry
-            .get(helio_portal_api::PORTAL_LIVE_CHAINS)
-            .unwrap_or(&[]);
+        let live_chains = ctx.try_value(self.io.live_chains);
+        let live_chains = live_chains.as_deref().map_or(&[][..], |chains| &chains[..]);
         self.assign_eyes(eye, world_origin, live_chains);
         if !self.chain_views_scratch.is_empty() {
             ctx.write_buffer(
@@ -1607,11 +1604,9 @@ impl RenderPass for FoliagePlacePass {
                     .content_generation
                     .wrapping_mul(0x9e37_79b9_7f4a_7c15)
         };
-        let seed_generation = mix(type_handle) as u32;
-        let layers = ctx
-            .scene_buffers
-            .get(helio_foliage_api::FOLIAGE_LAYERS.key());
-        let tables = mix(type_handle) ^ layers.map_or(0, |h| mix(h).rotate_left(29));
+        let seed_generation = mix(&type_handle) as u32;
+        let layers = ctx.rows(self.io.layers);
+        let tables = mix(&type_handle) ^ layers.as_ref().map_or(0, |h| mix(h).rotate_left(29));
 
         // Last frame's tiles are placed from their answers where they came: the ground
         // answered the batch (the built-in plane always does), the origin the queries were
@@ -1823,12 +1818,6 @@ impl RenderPass for FoliagePlacePass {
             );
         }
 
-        let (terrain_origin, terrain_extent, terrain_valid) = match self.terrain_transform {
-            Some((origin, extent)) if ctx.registry.contains("foliage_terrain") => {
-                (origin, extent, 1)
-            }
-            _ => ([0.0, 0.0], 1.0, 0),
-        };
         ctx.write_buffer(
             &self.place_uniforms,
             0,
@@ -1840,10 +1829,10 @@ impl RenderPass for FoliagePlacePass {
                 density_multiplier: self.quality.density_multiplier() * self.density_scale,
                 type_count,
                 max_foliage_height: MAX_FOLIAGE_HEIGHT,
-                terrain_valid,
-                terrain_origin_x: terrain_origin[0],
-                terrain_origin_z: terrain_origin[1],
-                terrain_extent,
+                terrain_valid: 0,
+                terrain_origin_x: 0.0,
+                terrain_origin_z: 0.0,
+                terrain_extent: 1.0,
                 layer_count,
                 search_above: SEARCH_ABOVE_METRES,
                 search_below: SEARCH_BELOW_METRES,
@@ -1862,25 +1851,19 @@ impl RenderPass for FoliagePlacePass {
         }
 
         let hiz_view = ctx
-            .resource_pool
-            .get_view_2d(helio_frame_api::depth::HIZ)
-            .unwrap_or(&self.placeholder_hiz);
+            .try_view(self.io.hiz)
+            .unwrap_or_else(|| self.placeholder_hiz.clone());
         let hiz_sampler = ctx
-            .registry
-            .get(helio_core::ResourceKey::new(
-                helio_frame_api::depth::HIZ_SAMPLER,
-            ))
-            .unwrap_or(&self.placeholder_hiz_sampler);
+            .try_value(self.io.hiz_sampler)
+            .map_or_else(|| self.placeholder_hiz_sampler.clone(), |sampler| (*sampler).clone());
         let type_buffer = ctx
-            .scene_buffers
-            .get(helio_foliage_api::FOLIAGE_TYPES.key())
-            .map(|h| &h.buffer)
-            .unwrap_or(&self.placeholder_type);
+            .rows(self.io.types)
+            .map(|h| h.buffer)
+            .unwrap_or_else(|| self.placeholder_type.clone());
         let layer_buffer = ctx
-            .scene_buffers
-            .get(helio_foliage_api::FOLIAGE_LAYERS.key())
-            .map(|h| &h.buffer)
-            .unwrap_or(&self.placeholder_layer);
+            .rows(self.io.layers)
+            .map(|h| h.buffer)
+            .unwrap_or_else(|| self.placeholder_layer.clone());
         let place_key = (
             type_buffer.clone(),
             layer_buffer.clone(),
@@ -1936,8 +1919,8 @@ impl RenderPass for FoliagePlacePass {
                     entry(6, self.counters.as_entire_binding()),
                     entry(7, self.foliage_indirect.as_entire_binding()),
                     entry(8, self.tile_visibility.as_entire_binding()),
-                    entry(9, wgpu::BindingResource::TextureView(hiz_view)),
-                    entry(10, wgpu::BindingResource::Sampler(hiz_sampler)),
+                    entry(9, wgpu::BindingResource::TextureView(&hiz_view)),
+                    entry(10, wgpu::BindingResource::Sampler(&hiz_sampler)),
                     entry(11, self.tile_frames.as_entire_binding()),
                     entry(12, self.bands_buffer.as_entire_binding()),
                     entry(13, self.stats_buf.as_entire_binding()),
@@ -1951,18 +1934,11 @@ impl RenderPass for FoliagePlacePass {
 
         // The portals' chain rows this frame, and the occurrence cull's bind group over
         // them (while a chain draws).
-        let chains = ctx
-            .registry
-            .get::<&wgpu::Buffer>(helio_core::ResourceKey::new(
-                helio_portal_api::PORTAL_CHAINS,
-            ));
-        let stages = ctx
-            .registry
-            .get::<&wgpu::Buffer>(helio_core::ResourceKey::new(
-                helio_portal_api::PORTAL_STAGES,
-            ));
+        let chains = ctx.try_buffer(self.io.portal_chains);
+        let stages = ctx.try_buffer(self.io.portal_stages);
         let occurrence_bg = match (self.chain_count > 0, chains, stages) {
             (true, Some(chains), Some(stages)) => {
+                let (chains, stages) = (&chains, &stages);
                 let stale = self
                     .occurrence_bind_group
                     .as_ref()
@@ -2004,14 +1980,13 @@ impl RenderPass for FoliagePlacePass {
         encoder.clear_buffer(&self.interactors, 0, Some(16));
         if self.gather_rows > 0 {
             let source = ctx
-                .scene_buffers
-                .get(helio_foliage_api::FOLIAGE_INTERACTORS.key())
-                .map(|h| &h.buffer)
-                .unwrap_or(&self.placeholder_interactor);
+                .rows(self.io.interactors)
+                .map(|h| h.buffer)
+                .unwrap_or_else(|| self.placeholder_interactor.clone());
             if self
                 .gather_bind_group
                 .as_ref()
-                .is_none_or(|(key, _)| key != source)
+                .is_none_or(|(key, _)| key != &source)
             {
                 let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("Foliage Interactors BG"),
@@ -2203,6 +2178,74 @@ fn isqrt(value: u32) -> u32 {
         guess += 1;
     }
     guess as u32
+}
+
+/// A host's (or a test's) handle to the graph's [`FoliagePlacePass`]
+/// (`graph.offered(FOLIAGE_PLACE)`), shared with the [`FoliagePlaceNode`] that runs it.
+#[derive(Clone)]
+pub struct SharedFoliagePlace(Arc<Mutex<FoliagePlacePass>>);
+
+impl SharedFoliagePlace {
+    /// The pass; not to be held over a render.
+    pub fn lock(&self) -> MutexGuard<'_, FoliagePlacePass> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The graph's handle to its [`FoliagePlacePass`].
+pub const FOLIAGE_PLACE: Contract<Value<SharedFoliagePlace>> =
+    Contract::<Value<SharedFoliagePlace>>::value("foliage_place", "helio.foliage.place");
+
+/// [`FoliagePlacePass`] as a graph runs it, offering [`FOLIAGE_PLACE`].
+pub struct FoliagePlaceNode {
+    decls: Vec<PortDecl>,
+    offered: Port<Value<SharedFoliagePlace>>,
+    pass: SharedFoliagePlace,
+}
+
+impl FoliagePlaceNode {
+    pub fn new(pass: FoliagePlacePass) -> Self {
+        let mut io = Io::default();
+        PlacePorts::declare(&mut io);
+        let offered = io.offer("foliage_place", FOLIAGE_PLACE);
+        Self {
+            decls: io.into_ports(),
+            offered,
+            pass: SharedFoliagePlace(Arc::new(Mutex::new(pass))),
+        }
+    }
+}
+
+/// The pins of a node running [`FoliagePlaceNode`].
+pub struct FoliagePlaceNodePorts;
+
+impl Ports for FoliagePlaceNodePorts {
+    fn declare(io: &mut Io) -> Self {
+        PlacePorts::declare(io);
+        io.offer("foliage_place", FOLIAGE_PLACE);
+        Self
+    }
+}
+
+impl RenderPass for FoliagePlaceNode {
+    fn name(&self) -> &'static str {
+        self.pass.lock().name()
+    }
+    fn ports(&self) -> &[PortDecl] {
+        &self.decls
+    }
+    fn offer(&self, io: &mut PassIo<'_>) {
+        io.publish(self.offered, self.pass.clone());
+    }
+    fn publish(&self, io: &mut PassIo<'_>) {
+        self.pass.lock().publish(io);
+    }
+    fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
+        self.pass.lock().prepare(ctx)
+    }
+    fn execute(&mut self, ctx: &mut PassContext) -> HelioResult<()> {
+        self.pass.lock().execute(ctx)
+    }
 }
 
 #[cfg(test)]
