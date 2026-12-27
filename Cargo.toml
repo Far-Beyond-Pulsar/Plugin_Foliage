@@ -14,6 +14,7 @@ default = ["gpu"]
 gpu = [
     "dep:helio-pass-foliage-place",
     "foliage_component/gpu",
+    "helio-foliage-api/gpu",
     "helio_component/gpu",
     "engine_backend/render",
 ]
@@ -35,7 +36,7 @@ pulsar_plugins = { workspace = true }
 pulsar_class = { workspace = true }
 # The plugin's crates.
 foliage_component = { path = "component", default-features = false }
-helio-foliage-api = { workspace = true }
+helio-foliage-api = { path = "api", default-features = false }
 foliage_editor = { workspace = true, optional = true }
 # The engine seams the plugin registers into.
 engine_backend = { path = "../../../crates/core/engine_backend", default-features = false }
