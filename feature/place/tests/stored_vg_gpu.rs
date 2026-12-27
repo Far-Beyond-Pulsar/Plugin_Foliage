@@ -18,9 +18,9 @@ use helio_mesh_api::{
     INST_PUBLISHED, INST_SECTION_SHIFT, OWNED_GEOMETRY_NOT_READY,
 };
 use helio_pass_foliage_place::{
-    record_vg, vg_layout, vg_pipelines, StoredVgBuffers, StoredVgInputs, StoredVgStages,
-    MIN_INSTANCES, MIN_JOBS, MIN_OBJECTS, VG_W_INSTANCES, VG_W_LISTED, VG_W_OBJECTS, VG_W_OVERFLOW,
-    WORK_WORDS,
+    face_camera_buffer, record_face_camera, record_vg, vg_layout, vg_pipelines, StoredVgBuffers,
+    StoredVgInputs, StoredVgStages, MIN_INSTANCES, MIN_JOBS, MIN_OBJECTS, VG_W_INSTANCES,
+    VG_W_LISTED, VG_W_OBJECTS, VG_W_OVERFLOW, WORK_WORDS,
 };
 use std::sync::OnceLock;
 use wgpu::util::DeviceExt;
@@ -195,6 +195,8 @@ struct Setup {
     /// The wind's speed along +x (m/s) and the lean's clock (t, the previous frame's, the strength);
     /// `None`: no wind bound and nothing leans.
     wind: Option<(f32, [f32; 4])>,
+    /// A shadow face's expansion, of the face with this view-projection; `None`: the main view's.
+    face: Option<glam::Mat4>,
 }
 
 impl Default for Setup {
@@ -210,6 +212,7 @@ impl Default for Setup {
             near_list: None,
             jobs: MIN_JOBS,
             wind: None,
+            face: None,
         }
     }
 }
@@ -406,7 +409,26 @@ impl<'a> Rig<'a> {
             [0.0; 2],
             proj * view,
         );
-        let cameras = upload(device, "cameras", &[camera, camera]);
+        let cameras = match setup.face {
+            None => upload(device, "cameras", &[camera, camera]),
+            // The face's matrix as the shadow drawer's buffer holds it, in row 1.
+            Some(matrix) => {
+                let mut rows: [helio_light_api::GpuShadowMatrix; 2] = bytemuck::Zeroable::zeroed();
+                let bytes: &mut [u8] = bytemuck::bytes_of_mut(&mut rows[1]);
+                bytes[..64].copy_from_slice(bytemuck::cast_slice(&matrix.to_cols_array()));
+                let matrices = upload(device, "shadow matrices", &rows);
+                let face_camera = face_camera_buffer(device);
+                let mut encoder = device.create_command_encoder(&Default::default());
+                record_face_camera(
+                    &mut helio_core::CommandRecorder::from_encoder(&mut encoder),
+                    &matrices,
+                    1,
+                    &face_camera,
+                );
+                queue.submit([encoder.finish()]);
+                face_camera
+            }
+        };
         let hiz = setup.hiz.map(|depth| pyramid(device, queue, depth));
         let near_list = setup.near_list.as_ref().map(|entries| {
             let mut words = vec![0u32; STORED_NEAR_LIST_HEADER_WORDS as usize];
@@ -431,11 +453,14 @@ impl<'a> Rig<'a> {
             setup.object_capacity,
             setup.jobs,
         );
-        let mut uniforms = buffers.uniforms_in(
-            VISIBLE_CAPACITY,
-            [shift[0] as f32, shift[1] as f32, shift[2] as f32, 0.0],
-        );
-        uniforms.near_list = u32::from(near_list.is_some());
+        let origin = [shift[0] as f32, shift[1] as f32, shift[2] as f32, 0.0];
+        let mut uniforms = if setup.face.is_some() {
+            buffers.face_uniforms(VISIBLE_CAPACITY, origin)
+        } else {
+            let mut main = buffers.uniforms_in(VISIBLE_CAPACITY, origin);
+            main.near_list = u32::from(near_list.is_some());
+            main
+        };
         uniforms.hiz_valid = u32::from(hiz.is_some());
         uniforms.hiz_mip_count = 7;
         uniforms.screen_height = setup.view_height;
@@ -1415,4 +1440,123 @@ fn virtual_geometry_rows_lean_in_the_wind_and_move_from_the_previous_frame() {
             assert_eq!(row.transform, row.prev_transform);
         }
     }
+}
+
+/// A sun's face looking straight down on the box `x`, `z`, 200 m deep from 100 m up.
+fn face_over(x: [f32; 2], z: [f32; 2]) -> glam::Mat4 {
+    let centre = glam::Vec3::new((x[0] + x[1]) * 0.5, 0.0, (z[0] + z[1]) * 0.5);
+    let half = [(x[1] - x[0]) * 0.5, (z[1] - z[0]) * 0.5];
+    let view = glam::camera::rh::view::look_at_mat4(
+        centre + glam::Vec3::Y * 100.0,
+        centre,
+        glam::Vec3::NEG_Z,
+    );
+    glam::camera::rh::proj::directx::orthographic(-half[0], half[0], -half[1], half[1], 0.0, 200.0)
+        * view
+}
+
+/// The composed placements with a sphere of a quarter metre each: placement 0 of the plant at
+/// (p, p) stands at (p + 1, p), placement 1 at (p, p + 2).
+fn small_placements() -> Vec<OwnedPlacement> {
+    composed_placements()
+        .into_iter()
+        .map(|p| bounded(p, 0.25))
+        .collect()
+}
+
+/// A shadow face expands the composed plants of its list against its own side planes
+/// (Plugin_Meshes#46). No camera is bound: the plant the main view only has in its far band (at
+/// 30) is expanded like the others where the face reaches it.
+#[test]
+fn a_face_writes_the_placements_inside_its_planes_and_none_outside() {
+    let Some((device, queue)) = software_device() else {
+        eprintln!("skipped: no software adapter");
+        return;
+    };
+    let rows = |face: glam::Mat4| {
+        run(
+            &device,
+            &queue,
+            &Setup {
+                placements: small_placements(),
+                face: Some(face),
+                ..Default::default()
+            },
+        )
+    };
+    let places = |out: &Outcome| {
+        let mut places: Vec<[i32; 2]> = out
+            .enabled()
+            .iter()
+            .map(|i| {
+                assert_eq!(
+                    i.flags,
+                    ENABLED | INST_COMPOSED | (2 << SECTIONS_SHIFT),
+                    "no impostor share: the face has no other caster of this plant's pixels"
+                );
+                let row = &out.objects[i.object_row as usize];
+                [
+                    row.transform[3][0].round() as i32,
+                    row.transform[3][2].round() as i32,
+                ]
+            })
+            .collect();
+        places.sort_unstable();
+        places
+    };
+
+    // Both placements of the plant at 10, and of the plant at 20 the one short of z = 21.
+    let out = rows(face_over([0.0, 25.0], [-1.0, 21.0]));
+    assert_eq!(places(&out), [[10, 12], [11, 10], [21, 20]]);
+    assert_eq!(out.word(W_CULLED), 3);
+    assert_eq!(out.word(VG_W_OVERFLOW), 0);
+    out.assert_packed();
+
+    // Around the plant the main view has as far only.
+    let out = rows(face_over([25.0, 35.0], [25.0, 35.0]));
+    assert_eq!(places(&out), [[30, 32], [31, 30]]);
+
+    // A face that reaches no plant.
+    let out = rows(face_over([200.0, 300.0], [200.0, 300.0]));
+    assert!(out.enabled().is_empty());
+    assert_eq!(out.count[0], 0);
+}
+
+/// An ordinary type casts its impostor: a face writes no geometry for it, and none draws as a proxy
+/// for being small, as a face has no size on screen.
+#[test]
+fn a_face_writes_composed_types_only_and_never_their_proxy_for_size() {
+    let Some((device, queue)) = software_device() else {
+        eprintln!("skipped: no software adapter");
+        return;
+    };
+    let everything = face_over([0.0, 50.0], [0.0, 50.0]);
+    let ordinary = run(
+        &device,
+        &queue,
+        &Setup {
+            face: Some(everything),
+            ..Default::default()
+        },
+    );
+    assert!(ordinary.enabled().is_empty());
+    assert_eq!(ordinary.word(VG_W_OVERFLOW), 0);
+
+    // A proxy the main view would take for so small a plant.
+    let out = run(
+        &device,
+        &queue,
+        &Setup {
+            placements: small_placements(),
+            proxy: Some((5, 0.001, 1.0e6)),
+            face: Some(everything),
+            ..Default::default()
+        },
+    );
+    assert_eq!(out.word(W_PROXIES), 0);
+    assert_eq!(
+        out.enabled().len(),
+        6,
+        "two placements of each of three plants"
+    );
 }
