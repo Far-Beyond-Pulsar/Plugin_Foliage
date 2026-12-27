@@ -140,10 +140,11 @@ pub use stored_traced::{
     STORED_TRACED_SNIPPETS, STORED_TRACED_SOURCE,
 };
 pub use stored_vg::{
-    grown_capacities, record_vg, row_limits, vg_layout, vg_pipelines, RowLimits, StoredVgBuffers,
-    StoredVgInputs, StoredVgPass, StoredVgStages, StoredVgUniforms, MIN_INSTANCES, MIN_JOBS,
-    MIN_OBJECTS, PROXY_MAX_ERROR_PIXELS, STORED_VG_SNIPPETS, STORED_VG_SOURCE, VG_W_INSTANCES,
-    VG_W_LISTED, VG_W_OBJECTS, VG_W_OVERFLOW, WORK_WORDS,
+    face_camera_buffer, grown_capacities, record_face_camera, record_vg, row_limits, vg_layout,
+    vg_pipelines, RowLimits, StoredVgBuffers, StoredVgInputs, StoredVgPass, StoredVgStages,
+    StoredVgUniforms, LIST_FACE, MIN_INSTANCES, MIN_JOBS, MIN_OBJECTS, PROXY_MAX_ERROR_PIXELS,
+    STORED_VG_SNIPPETS, STORED_VG_SOURCE, VG_W_INSTANCES, VG_W_LISTED, VG_W_OBJECTS, VG_W_OVERFLOW,
+    WORK_WORDS,
 };
 pub use stored_wind::{StoredSway, StoredWind, RESOLVED_WIND_BYTES};
 pub mod settings;
