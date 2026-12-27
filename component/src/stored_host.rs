@@ -268,12 +268,30 @@ fn near_geometry_on() -> bool {
 /// Puts the layer's meshes on its entity as real-geometry wants, or takes them off (`None`). `composed`: the
 /// layer draws its near plants with virtual geometry, so each mesh is wanted as a composed plant (a Clade:
 /// `OwnedGeometryWant::composed`); the meshes' host makes a plant of no other mesh.
+///
+/// Every renderer of the scene has a host part of its own, and they share the layer's entity: wants
+/// already there for these meshes stay, so what one part waits on is what the meshes' hosts fill.
 fn set_near(
     world: &mut World,
     entity: Entity,
     types: Option<&Arc<Vec<helio_foliage_api::StoredType>>>,
     composed: bool,
 ) {
+    if let Some(types) = types {
+        let there = world
+            .get::<OwnedGeometryWants>(entity)
+            .is_some_and(|wants| {
+                wants.0.len() == types.len()
+                    && wants.0.iter().zip(types.iter()).all(|(want, kind)| {
+                        want.mesh_asset() == kind.mesh
+                            && want.materials() == kind.materials
+                            && want.wants_composed() == composed
+                    })
+            });
+        if there {
+            return;
+        }
+    }
     match types {
         Some(types) => world.insert(
             entity,
@@ -292,6 +310,24 @@ fn geometry_want(kind: &helio_foliage_api::StoredType, composed: bool) -> OwnedG
     } else {
         OwnedGeometryWant::new(kind.mesh.clone(), kind.materials.clone())
     }
+}
+
+/// The atlas wants on the layer's entity for `types` that another renderer's host part put there
+/// (none of them among `mine`, this part's own): sharing them keeps the keys the meshes' host wrote.
+fn shared_atlas_wants(
+    world: &World,
+    entity: Entity,
+    types: &[helio_foliage_api::StoredType],
+    mine: &[ImpostorWant],
+) -> Option<Vec<ImpostorWant>> {
+    let wants = &world.get::<ImpostorWants>(entity)?.0;
+    let usable = wants.len() == types.len()
+        && wants.iter().zip(types).all(|(want, kind)| {
+            want.mesh_asset() == kind.mesh
+                && want.materials() == kind.materials
+                && !mine.iter().any(|own| own.is(want))
+        });
+    usable.then(|| wants.clone())
 }
 
 /// What is held for one layer.
@@ -507,11 +543,15 @@ impl Wants {
             // Another file: nothing of it was drawn before. The one it left with: it was.
             self.end_switch(world, entity);
             let resumed = self.left_classic.remove(&entity) == Some(key);
-            let wants: Vec<ImpostorWant> = types
-                .iter()
-                .map(|t| ImpostorWant::new(t.mesh.clone(), t.materials.clone()))
-                .collect();
-            world.insert(entity, ImpostorWants(wants.clone()));
+            let mine = self.held.get(&entity).map_or(&[][..], |held| &held.wants);
+            let wants = shared_atlas_wants(world, entity, &types, mine).unwrap_or_else(|| {
+                let wants: Vec<ImpostorWant> = types
+                    .iter()
+                    .map(|t| ImpostorWant::new(t.mesh.clone(), t.materials.clone()))
+                    .collect();
+                world.insert(entity, ImpostorWants(wants.clone()));
+                wants
+            });
             // The same meshes as real geometry for the near field, held resident by the meshes' host.
             set_near(world, entity, near.then_some(&types), composed);
             if resumed && near && !near_changed && composed {
@@ -989,6 +1029,39 @@ mod tests {
         wants.land(&mut world, &landed);
         assert_eq!(flags(&world, a), vec![LAYER_VIRTUAL_GEOMETRY]);
         assert!(wants.landed().is_empty());
+    }
+
+    /// Two viewports of one scene: a part that opens while the other waits for a switch's Clades
+    /// keeps the wants on the layer's entity, so the first one still sees them land.
+    #[test]
+    fn a_second_renderer_keeps_the_wants_on_the_layer() {
+        let mut world = World::new();
+        let a = world.spawn();
+        let meshes = ["assets/tree.mesh"];
+        world.insert(a, layer(41, &meshes));
+        let mut first = Wants::default();
+        first.apply(&mut world);
+        if !first.near {
+            return;
+        }
+        let mut on = layer(41, &meshes);
+        on.virtual_geometry = true;
+        on.layer_flags = vec![LAYER_VIRTUAL_GEOMETRY];
+        world.insert(a, on);
+        first.apply(&mut world);
+        let geometry = world.get::<OwnedGeometryWants>(a).expect("wants").0[0].clone();
+        let atlas = world.get::<ImpostorWants>(a).expect("wants").0[0].clone();
+
+        let mut second = Wants::default();
+        let layers = second.apply(&mut world);
+        assert!(world.get::<OwnedGeometryWants>(a).expect("wants").0[0].is(&geometry));
+        assert!(world.get::<ImpostorWants>(a).expect("wants").0[0].is(&atlas));
+        assert!(
+            layers[0].wants[0].is(&atlas),
+            "both read the same atlas keys"
+        );
+        geometry.set_plant_ready(true);
+        assert_eq!(first.landed(), vec![a]);
     }
 
     /// An edit that writes the whole component (the assistant's tool, an undo) leaves the layer
