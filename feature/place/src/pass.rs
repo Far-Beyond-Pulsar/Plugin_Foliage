@@ -274,6 +274,8 @@ pub struct FoliagePlacePass {
     batch: u64,
     /// Tiles asked in the last batch, in query order.
     asked: Vec<Asked>,
+    /// Frames in a row that placed no tile while some were outstanding.
+    stalled: u32,
 
     // ── Internal ────────────────────────────────────────────────────────────────
     placeholder_type: wgpu::Buffer,
@@ -968,6 +970,7 @@ impl FoliagePlacePass {
             world_origin: None,
             batch: 0,
             asked: Vec::new(),
+            stalled: 0,
             placeholder_type,
             placeholder_layer,
             place_queue,
@@ -1191,6 +1194,15 @@ impl FoliagePlacePass {
     /// [`COUNTER_PLACED_BLADES`].
     pub fn debug_counters(&self) -> [u32; FOLIAGE_COUNTER_COUNT] {
         self.debug_counters
+    }
+
+    /// Whether tiles wait for their answers or for a frame's budget.
+    fn outstanding(&self) -> bool {
+        !self.asked.is_empty()
+            || self
+                .sets
+                .iter()
+                .any(|set| set.rings.iter().any(TileRing::waiting))
     }
 
     /// Tiles whose ground was queried this frame (placed the next).
@@ -1504,6 +1516,12 @@ impl RenderPass for FoliagePlacePass {
         "FoliagePlace"
     }
 
+    /// Tiles are placed a budget a frame, each a frame after its ground was
+    /// asked: a still view must draw until they are all in.
+    fn needs_frame(&self) -> bool {
+        self.active && placement_wants_frames(self.outstanding(), self.stalled)
+    }
+
     fn ports(&self) -> &[PortDecl] {
         &self.decls
     }
@@ -1765,6 +1783,11 @@ impl RenderPass for FoliagePlacePass {
         }
         self.asked = queued;
         self.queued_tile_count = self.asked.len() as u32;
+        self.stalled = if self.place_tile_count > 0 || !self.outstanding() {
+            0
+        } else {
+            self.stalled.saturating_add(1)
+        };
         if self.queued_tile_count > 0 {
             self.batch += 1;
             if self.ground.is_external() {
@@ -2214,6 +2237,15 @@ impl SharedFoliagePlace {
 pub const FOLIAGE_PLACE: Contract<Value<SharedFoliagePlace>> =
     Contract::<Value<SharedFoliagePlace>>::value("foliage_place", "helio.foliage.place");
 
+/// The frames without a placed tile after which outstanding ones are given up
+/// on: a ground that never answers, or has no chart where a set looks, must
+/// not keep the view drawing. An answer takes one frame.
+const PLACE_STALL_FRAMES: u32 = 16;
+
+fn placement_wants_frames(outstanding: bool, stalled: u32) -> bool {
+    outstanding && stalled < PLACE_STALL_FRAMES
+}
+
 /// [`FoliagePlacePass`] as a graph runs it, offering [`FOLIAGE_PLACE`].
 pub struct FoliagePlaceNode {
     decls: Vec<PortDecl>,
@@ -2258,6 +2290,9 @@ impl RenderPass for FoliagePlaceNode {
     fn publish(&self, io: &mut PassIo<'_>) {
         self.pass.lock().publish(io);
     }
+    fn needs_frame(&self) -> bool {
+        self.pass.lock().needs_frame()
+    }
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
         self.pass.lock().prepare(ctx)
     }
@@ -2269,6 +2304,13 @@ impl RenderPass for FoliagePlaceNode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn placement_asks_for_frames_while_it_progresses_and_gives_up_when_it_cannot() {
+        assert!(placement_wants_frames(true, 0));
+        assert!(!placement_wants_frames(false, 0));
+        assert!(!placement_wants_frames(true, PLACE_STALL_FRAMES));
+    }
 
     #[test]
     fn isqrt_is_exact_at_and_around_perfect_squares() {
