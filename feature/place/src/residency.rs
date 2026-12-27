@@ -227,6 +227,12 @@ impl TileRing {
         self.occupied.len() as u32
     }
 
+    /// Whether tiles wait for a later frame: entering ones past this frame's
+    /// budget, or ones to be placed again.
+    pub fn waiting(&self) -> bool {
+        !self.pending_set.is_empty() || !self.refresh_set.is_empty()
+    }
+
     /// Number of tiles still waiting on the placement budget.
     #[inline]
     pub fn pending_count(&self) -> u32 {
@@ -531,6 +537,21 @@ impl TileRing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ring_waits_until_every_tile_of_its_window_was_given_out() {
+        let mut ring = TileRing::new(16, 3, 10.0, 4);
+        assert!(!ring.waiting());
+        ring.update([0.0, 0.0], 1);
+        assert!(ring.waiting(), "nine tiles, four a frame");
+        ring.update([0.0, 0.0], 1);
+        ring.update([0.0, 0.0], 1);
+        assert!(!ring.waiting());
+        assert!(ring.refresh([0, 0]));
+        assert!(ring.waiting(), "asked to be placed again");
+        ring.update([0.0, 0.0], 1);
+        assert!(!ring.waiting());
+    }
 
     const TILE: f32 = crate::FOLIAGE_TILE_SIZE_METERS;
 
