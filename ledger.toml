@@ -121,7 +121,7 @@ status = "unverified"
 [[buffer]]
 key = "wind_sources"
 producers = ["GlobalWindSourceRow"]
-consumers = ["helio-pass-ray-fog"]
+consumers = ["helio-pass-ray-fog", "helio-pass-sky"]
 owner = "helio_component::components::environment_rows"
 disposition = "keep: the level's WindComponent, derived on every write; the environment join reads it into foliage_wind and over the wind of every water_volumes row that does not opt out (#1065)"
 target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
@@ -292,6 +292,16 @@ owner = "plugins/vendor/foliage/component"
 disposition = "keep: a row of the stored-foliage GPU store; producer and consumer columns are the ones the source declares (.agents/FOLIAGE_STORED_PLAN.md)"
 target_contract = ".agents/FOLIAGE_STORED_PLAN.md"
 test = "none: no named test covers the stored-foliage rows yet"
+status = "unverified"
+
+[[site]]
+pattern = "change-cursor"
+file = "plugins/vendor/foliage/src/runtime.rs"
+count = 1
+owner = "plugins/vendor/foliage/src/runtime.rs (the level's wind, pulsar_air::WindRegistration)"
+disposition = "keep: opens the cursor of whoever asks the level for its wind (pulsar_air::watch), so what the wind moves looks at it again only when it changed"
+target_contract = "Phase 5; 04-state-notifications.md"
+test = "none: no test names this row; the owning plugin's suites cover its behaviour"
 status = "unverified"
 
 [[site]]
