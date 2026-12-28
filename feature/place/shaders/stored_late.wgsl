@@ -35,8 +35,6 @@ struct LateUniforms {
 @group(0) @binding(5) var hiz_tex: texture_2d<f32>;
 @group(0) @binding(6) var<storage, read_write> out_draws: array<atomic<u32>>;
 @group(0) @binding(7) var<storage, read_write> out_listed: array<u32>;
-// Named by the visibility snippet; unused here, so not bound.
-@group(0) @binding(8) var hiz_samp: sampler;
 var<workgroup> wg_planes: array<vec4<f32>, 5>;
 
 const LANES: u32 = 64u;
