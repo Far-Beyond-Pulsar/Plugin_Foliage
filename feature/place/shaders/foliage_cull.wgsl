@@ -87,7 +87,6 @@ struct DrawIndirect {
 @group(0) @binding(7)  var<storage, read_write> indirect: array<DrawIndirect>;
 @group(0) @binding(8)  var<storage, read_write> tile_visible: array<u32>;
 @group(0) @binding(9)  var hiz_tex: texture_2d<f32>;
-@group(0) @binding(10) var hiz_samp: sampler;
 @group(0) @binding(11) var<storage, read> frames: array<TileFrame>;
 @group(0) @binding(12) var<uniform> foliage_bands: FoliageBands;
 // The frame's named stats (`helio_core::stats::FrameStats::buffer`), each
