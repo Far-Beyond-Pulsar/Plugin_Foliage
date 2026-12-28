@@ -3,7 +3,7 @@
 // the stored foliage cull, so there is one copy.
 //
 // A shader including this declares: `cameras: array<Camera, 2>` (storage), `cull` (a uniform
-// with `hiz_valid`, `screen_height` and `hiz_mip_count` u32 fields), `hiz_tex`, `hiz_samp`, and
+// with a `hiz_valid` u32 field), `hiz_tex`, and
 // `var<workgroup> wg_planes: array<vec4<f32>, 5>`; and includes `helio_prelude` (for `Camera`
 // and `helio_hiz_occludes`/`helio_depth_farthest`).
 
@@ -36,75 +36,40 @@ fn sphere_visible(center: vec3<f32>, radius: f32) -> bool {
         && (dot(wg_planes[4].xyz, center) + wg_planes[4].w >= -radius);
 }
 
-/// Conservative farthest-depth Hi-Z test, transcribed from `vg_cull.wgsl` (the block around
-/// lines 199-252) including the `hiz_valid` frame-0 guard.
+/// Whether the depth on screen proves the sphere hidden.
 ///
-/// Rejects only when the *complete* projected sphere is on screen and all four corners of
-/// its footprint are behind existing depth at the chosen mip. Every early `return false`
-/// below is "cannot prove occlusion" — the conservative answer — not "visible".
-fn hiz_occluded(center_ws: vec3<f32>, world_radius: f32) -> bool {
-    return hiz_occluded_in(cameras[0].view_proj, center_ws, world_radius);
-}
-
-/// The same test with the view-projection `vp` the Hi-Z's depth was drawn with (`cameras[0].prev_view_proj`
-/// for the pyramid built from the last frame's depth), which is what a test of that pyramid needs.
-fn hiz_occluded_in(vp: mat4x4<f32>, center_ws: vec3<f32>, world_radius: f32) -> bool {
+/// The rectangle and the nearest depth are those of every point whose clip coordinates are within the sphere's
+/// reach of its centre's: they hold the sphere wherever it stands in the view. (A sphere to the side reaches
+/// farther out than its radius over its depth.) Every early `return false` is "cannot prove occlusion": here, a
+/// sphere that reaches the near plane.
+fn hiz_occluded(center: vec3<f32>, radius: f32) -> bool {
     if cull.hiz_valid == 0u {
         return false;
     }
-    let cull_clip = vp * vec4<f32>(center_ws, 1.0);
-    if cull_clip.w <= 0.0 {
+    let vp = cameras[0].view_proj;
+    let clip = vp * vec4<f32>(center, 1.0);
+    let reach = radius * vec4<f32>(
+        length(vec3<f32>(vp[0].x, vp[1].x, vp[2].x)),
+        length(vec3<f32>(vp[0].y, vp[1].y, vp[2].y)),
+        length(vec3<f32>(vp[0].z, vp[1].z, vp[2].z)),
+        length(vec3<f32>(vp[0].w, vp[1].w, vp[2].w)));
+    let w = vec2<f32>(clip.w - reach.w, clip.w + reach.w);
+    if w.x <= cameras[0].position_near.w {
         return false;
     }
-    let cull_ndc = cull_clip.xyz / cull_clip.w;
-    let cull_uv = vec2<f32>(cull_ndc.x * 0.5 + 0.5, cull_ndc.y * -0.5 + 0.5);
-    let nearest_view_depth = cull_clip.w - world_radius;
-    if nearest_view_depth <= cameras[0].position_near.w {
-        return false;
-    }
-
-    // Each axis by its own projection scale: a footprint widened to the larger one spaces the four samples
-    // farther apart than a texel of the chosen mip and skips the texels between them.
-    let ndc_radius = abs(vec2<f32>(cameras[0].proj[0][0], cameras[0].proj[1][1])) * (world_radius / nearest_view_depth);
-    let uv_radius = ndc_radius * 0.5;
-    let uv_min = cull_uv - uv_radius;
-    let uv_max = cull_uv + uv_radius;
-    if !(all(uv_min >= vec2<f32>(0.0)) && all(uv_max <= vec2<f32>(1.0))) {
-        return false;
-    }
-
-    let cam_to_center = center_ws - cameras[0].position_near.xyz;
-    let dist_sq = dot(cam_to_center, cam_to_center);
-    // Reversed depth: the near plane (1) unless the sphere is wholly in front of the eye.
-    var near_z = 1.0;
-    if dist_sq > world_radius * world_radius {
-        let direction = cam_to_center / sqrt(dist_sq);
-        let near_ws = center_ws - direction * world_radius;
-        let near_clip = vp * vec4<f32>(near_ws, 1.0);
-        if near_clip.w > 0.0 {
-            near_z = clamp(near_clip.z / near_clip.w, 0.0, 1.0);
-        }
-    }
-
-    // Pixels are square, so the vertical extent is the footprint's width in pixels on both axes.
-    let diameter_px = max(ndc_radius.y * f32(cull.screen_height), 1.0);
-    let mip = clamp(u32(ceil(log2(diameter_px))), 0u, max(cull.hiz_mip_count, 1u) - 1u);
-    let hiz_00 = textureSampleLevel(hiz_tex, hiz_samp, uv_min, f32(mip)).r;
-    let hiz_01 = textureSampleLevel(hiz_tex, hiz_samp, vec2<f32>(uv_max.x, uv_min.y), f32(mip)).r;
-    let hiz_10 = textureSampleLevel(hiz_tex, hiz_samp, vec2<f32>(uv_min.x, uv_max.y), f32(mip)).r;
-    let hiz_11 = textureSampleLevel(hiz_tex, hiz_samp, uv_max, f32(mip)).r;
-    let hiz_depth = helio_depth_farthest(helio_depth_farthest(hiz_00, hiz_01), helio_depth_farthest(hiz_10, hiz_11));
-    return helio_hiz_occludes(hiz_depth, near_z);
+    let lo = min((clip.xy - reach.xy) / w.x, (clip.xy - reach.xy) / w.y);
+    let hi = max((clip.xy + reach.xy) / w.x, (clip.xy + reach.xy) / w.y);
+    let nearest = helio_depth_nearest((clip.z + reach.z) / w.x, (clip.z + reach.z) / w.y);
+    return hiz_rect_hides(
+        vec2<f32>(lo.x * 0.5 + 0.5, hi.y * -0.5 + 0.5),
+        vec2<f32>(hi.x * 0.5 + 0.5, lo.y * -0.5 + 0.5),
+        clamp(nearest, 0.0, 1.0));
 }
 
 /// Whether the depth drawn with `vp` proves the box `lo`..`hi` (in the space `vp` maps from) hidden. Tighter
 /// than the sphere test for boxes that are flat or tall (a cell, a tree).
 ///
-/// The box's screen rectangle, a pixel wider each way (the depth was jittered), is read from the mip whose texel
-/// holds it: four texels then cover all of it. A texel `t` of mip `m` holds the pixels `[t << m, (t + 1) << m)`,
-/// so it is loaded, not sampled (the odd rows and columns a mip drops would shift a sampled one). Every early
-/// `return false` is "cannot prove occlusion": a corner before the near plane, a rectangle leaving the screen,
-/// one larger than the pyramid's last mip, or one reaching a dropped row or column.
+/// Every early `return false` is "cannot prove occlusion": here, a corner before the near plane.
 fn hiz_box_occluded(vp: mat4x4<f32>, lo: vec3<f32>, hi: vec3<f32>) -> bool {
     if cull.hiz_valid == 0u {
         return false;
@@ -124,6 +89,18 @@ fn hiz_box_occluded(vp: mat4x4<f32>, lo: vec3<f32>, hi: vec3<f32>) -> bool {
         uv_hi = max(uv_hi, uv);
         nearest = helio_depth_nearest(nearest, ndc.z);
     }
+    return hiz_rect_hides(uv_lo, uv_hi, nearest);
+}
+
+/// Whether everything the depth pyramid holds in the rectangle `uv_lo`..`uv_hi` of the screen is nearer than
+/// `nearest`.
+///
+/// The rectangle, a pixel wider each way (the depth was jittered), is read from the mip whose texel holds it:
+/// four texels then cover all of it. A pixel is looked up by its number, `pixel >> m` in mip `m`, not by its
+/// share of the screen: a mip's size is rounded down, and its last texel also holds the odd row or column below
+/// (`helio-pass-hiz`, `reduce`). A rectangle leaving the screen, or larger than the pyramid's last mip, proves
+/// nothing.
+fn hiz_rect_hides(uv_lo: vec2<f32>, uv_hi: vec2<f32>, nearest: f32) -> bool {
     if !(all(uv_lo >= vec2<f32>(0.0)) && all(uv_hi <= vec2<f32>(1.0))) {
         return false;
     }
@@ -138,11 +115,9 @@ fn hiz_box_occluded(vp: mat4x4<f32>, lo: vec3<f32>, hi: vec3<f32>) -> bool {
     if mip >= min(textureNumLevels(hiz_tex), 12u) {
         return false;
     }
-    let ta = a >> vec2<u32>(mip);
-    let tb = b >> vec2<u32>(mip);
-    if any(tb >= max(dims >> vec2<u32>(mip), vec2<u32>(1u))) {
-        return false;
-    }
+    let end = max(dims >> vec2<u32>(mip), vec2<u32>(1u)) - vec2<u32>(1u);
+    let ta = min(a >> vec2<u32>(mip), end);
+    let tb = min(b >> vec2<u32>(mip), end);
     let d00 = textureLoad(hiz_tex, ta, mip).r;
     let d10 = textureLoad(hiz_tex, vec2<u32>(tb.x, ta.y), mip).r;
     let d01 = textureLoad(hiz_tex, vec2<u32>(ta.x, tb.y), mip).r;
