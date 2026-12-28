@@ -32,6 +32,7 @@ rust-i18n = { workspace = true, optional = true }
 plugin_editor_api = { workspace = true, optional = true }
 # The plugin gate and the registrations' collection.
 pulsar_plugins = { workspace = true }
+pulsar_air = { workspace = true }
 # The registration that keeps a level backup before the first foliage volume is saved into it.
 pulsar_class = { workspace = true }
 # The plugin's crates.
