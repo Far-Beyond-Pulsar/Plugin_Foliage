@@ -53,6 +53,14 @@
 // impostor's (`stored_lean`), the previous transform by the previous frame's lean, and its instances
 // are marked `VG_INST_SWAYS` while the wind blows.
 //
+// The same stages expand the plants of a shadow face (`cull.near_list` is
+// `LIST_FACE`): the list is the face's (`stored_shadow.wgsl`), `cameras[0]` holds
+// the face's matrix as its view-projection and the view has no height. Only
+// composed types are written (an ordinary type casts its impostor), whatever a
+// plant's class: what casts into a face does not depend on where the main view
+// looks. With no height nothing draws as a proxy by its size and no placement is
+// dropped for its size, so a placement is kept exactly by the face's side planes.
+//
 // A composed plant there is no job for draws as its proxy, where that is
 // resident. Rows past the capacities are dropped and counted (`work[W_OVERFLOW]`); the
 // totals asked for are in `work[W_INSTANCES]`, `work[W_OBJECTS]` and
@@ -66,8 +74,9 @@ struct VgExpandUniforms {
     instance_capacity: u32,
     // Rows of `out_objects`.
     object_capacity: u32,
-    // 1: `near_list` is the cull's (`helio_foliage_api::STORED_NEAR_LIST`) and
-    // a lane reads one of its entries; 0: a lane reads the visible list.
+    // `LIST_NEAR`: `near_list` is the cull's (`helio_foliage_api::STORED_NEAR_LIST`)
+    // and a lane reads one of its entries. 0: a lane reads the visible list.
+    // `LIST_FACE`: the visible list too, and it is a shadow face's.
     near_list: u32,
     // What `helio_foliage_visibility` reads: whether `hiz_tex` is the last
     // frame's depth pyramid, the view's height and the pyramid's mips.
@@ -128,6 +137,9 @@ struct VgExpandUniforms {
 var<workgroup> wg_planes: array<vec4<f32>, 5>;
 
 const LANES: u32 = 64u;
+// `cull.near_list`'s values past 0.
+const LIST_NEAR: u32 = 1u;
+const LIST_FACE: u32 = 2u;
 // Workgroups a dispatch has along x (`maxComputeWorkgroupsPerDimension`'s floor).
 const GROUPS_X: u32 = 65535u;
 // Placements of one plant `cs_compose` walks at most (`MAX_PLACEMENTS_PER_PLANT` of the pass): the bound
@@ -172,7 +184,7 @@ fn near_listed() -> u32 {
 
 // Lanes `cs_list` runs: a near plant each with the near list, else a listed plant each.
 fn plants_to_read() -> u32 {
-    if cull.near_list != 0u {
+    if cull.near_list == LIST_NEAR {
         return near_listed();
     }
     return plants_listed();
@@ -250,7 +262,7 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
         return;
     }
     var entry = index;
-    if cull.near_list != 0u {
+    if cull.near_list == LIST_NEAR {
         entry = near_list[stored_near_list_word(index)];
     }
     if entry >= plants_listed() {
@@ -259,7 +271,8 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
     let v = visible[entry];
     // The geometry draws the near plants; the band's far bit is the impostor's.
     let class_bits = v.kind_class >> 16u;
-    if (class_bits & CLASS_NEAR) == 0u {
+    let of_face = cull.near_list == LIST_FACE;
+    if !of_face && (class_bits & CLASS_NEAR) == 0u {
         return;
     }
     // A layer that did not ask for virtual geometry draws its near plants with the classic drawer.
@@ -285,7 +298,12 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
     var section_count = geometry.section_count;
     // The sky its crown hides (`crown_sky_words`); an ordinary type has none.
     var sky = vec2<u32>(0u);
-    if found < arrayLength(&owned_composed) && owned_composed[found].placement_count > 0u {
+    let is_composed = found < arrayLength(&owned_composed) && owned_composed[found].placement_count > 0u;
+    // A face takes geometry from composed types only; the rest cast their impostors.
+    if of_face && !is_composed {
+        return;
+    }
+    if is_composed {
         let composed = owned_composed[found];
         if !clade_draws_proxy(composed, cameras[0], cull.limits.x, sphere, scale, cull.limits.y) {
             // Drawn as its placements: queued here, written by `cs_compose`.
@@ -355,7 +373,7 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
     // geometry keeps its share of each pixel (`VG_INST_IMPOSTOR`, tested
     // against the object row's bounds, the sphere the impostor dithers by).
     var flags = VG_INST_ENABLED | VG_INST_PUBLISHED | (sections << VG_INST_SECTION_SHIFT);
-    if (class_bits & CLASS_FAR) != 0u {
+    if !of_face && (class_bits & CLASS_FAR) != 0u {
         flags = flags | VG_INST_IMPOSTOR;
     }
     if cull.sway.z > 0.0 {
@@ -444,7 +462,7 @@ fn cs_compose(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invoca
     let up = stored_up(v.instance, cell, scale);
     let sphere = stored_sphere(position, up, scale, info.radius, info.height);
     var flags = VG_INST_ENABLED | VG_INST_PUBLISHED | VG_INST_COMPOSED;
-    if (class_bits & CLASS_FAR) != 0u {
+    if cull.near_list != LIST_FACE && (class_bits & CLASS_FAR) != 0u {
         flags = flags | VG_INST_IMPOSTOR;
     }
     if cull.sway.z > 0.0 {

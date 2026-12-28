@@ -117,13 +117,13 @@ pub use stored_near::{
     near_layout, near_pipelines, record_near, rows_for, segments_of, view_planes,
     StoredNearBuffers, StoredNearInputs, StoredNearPass, StoredNearSource, StoredNearStages,
     StoredNearUniforms, MAX_DRAWS, NEAR_WORK_WORDS, NEAR_W_OVERFLOW, NEAR_W_PLANTS,
-    NEAR_W_ROWS_ASKED, OPEN_PLANES, ROWS_PER_PLANT, STORED_NEAR_GROUND_SNIPPETS,
+    NEAR_W_ROWS_ASKED, NEAR_W_TRIANGLES, OPEN_PLANES, ROWS_PER_PLANT, STORED_NEAR_GROUND_SNIPPETS,
     STORED_NEAR_GROUND_SOURCE, STORED_NEAR_SNIPPETS, STORED_NEAR_SOURCE,
 };
 pub use stored_pass::{
     cull_layout, cull_pipelines, lists_layers, origin_of, StoredCullBuffers, StoredCullLatePass,
-    StoredCullPass, StoredCullStages, StoredCullUniforms, StoredListRevision, CELL_CAPACITY,
-    STORED_CULL_SNIPPETS,
+    StoredCullPass, StoredCullStages, StoredCullUniforms, StoredListRevision, StoredListing,
+    CELL_CAPACITY, STORED_CULL_SNIPPETS,
 };
 pub use stored_points::{
     points_layout, points_pipelines, record_points, StoredPointsBuffers, StoredPointsInputs,
@@ -140,10 +140,11 @@ pub use stored_traced::{
     STORED_TRACED_SNIPPETS, STORED_TRACED_SOURCE,
 };
 pub use stored_vg::{
-    grown_capacities, record_vg, row_limits, vg_layout, vg_pipelines, RowLimits, StoredVgBuffers,
-    StoredVgInputs, StoredVgPass, StoredVgStages, StoredVgUniforms, MIN_INSTANCES, MIN_JOBS,
-    MIN_OBJECTS, PROXY_MAX_ERROR_PIXELS, STORED_VG_SNIPPETS, STORED_VG_SOURCE, VG_W_INSTANCES,
-    VG_W_LISTED, VG_W_OBJECTS, VG_W_OVERFLOW, WORK_WORDS,
+    face_camera_buffer, grown_capacities, record_face_camera, record_vg, row_limits, vg_layout,
+    vg_pipelines, RowLimits, StoredVgBuffers, StoredVgInputs, StoredVgPass, StoredVgStages,
+    StoredVgUniforms, LIST_FACE, MIN_INSTANCES, MIN_JOBS, MIN_OBJECTS, PROXY_MAX_ERROR_PIXELS,
+    STORED_VG_SNIPPETS, STORED_VG_SOURCE, VG_W_INSTANCES, VG_W_LISTED, VG_W_OBJECTS, VG_W_OVERFLOW,
+    WORK_WORDS,
 };
 pub use stored_wind::{StoredSway, StoredWind, RESOLVED_WIND_BYTES};
 pub mod settings;

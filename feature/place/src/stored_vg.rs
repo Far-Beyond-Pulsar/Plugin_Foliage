@@ -38,6 +38,10 @@
 //! draws as its proxy. The buffers never grow past what the device can bind ([`row_limits`]); where
 //! the object rows would, the cull's Clade budget is lowered ([`crate::CladeRowBudget`]), so the
 //! nearest plants keep their Clade and the rest are listed far, and the pass reports it.
+//!
+//! The stages also expand a shadow face's composed plants against the face's own side planes, with
+//! no camera ([`StoredVgBuffers::face_uniforms`], [`record_face_camera`]), so casters outside the
+//! main view are kept. No shadow drawer draws those rows yet: the plants cast their impostors.
 
 use crate::stored_pass::PoolPorts;
 use helio_core::graph::ports::{Buffer, Io, Opt, Port, PortDecl, Ports, Texture};
@@ -135,6 +139,39 @@ const RUN_COUNT_WORDS: u64 = 4;
 const OBJECT_ROW_BYTES: u64 = std::mem::size_of::<StaticObjectRow>() as u64;
 const INSTANCE_BYTES: u64 = std::mem::size_of::<GpuVgInstance>() as u64;
 
+/// [`StoredVgUniforms::near_list`] of a shadow face's expansion (`LIST_FACE` of the shader).
+pub const LIST_FACE: u32 = 2;
+
+/// The cameras buffer of a shadow face's expansion: the stages read `cameras[0].view_proj` alone
+/// of it, which [`record_face_camera`] fills.
+pub fn face_camera_buffer(device: &wgpu::Device) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Stored Foliage VG Face Camera"),
+        size: 2 * std::mem::size_of::<helio_core::GpuCameraUniforms>() as u64,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+/// Copies the matrix of row `face` of `shadow_matrices` (`helio_light_api::GpuShadowMatrix`, which
+/// needs `COPY_SRC`) into `camera` ([`face_camera_buffer`]), ahead of [`record_vg`]. The matrix is
+/// written on the GPU, so it cannot be read here.
+pub fn record_face_camera(
+    encoder: &mut helio_core::CommandRecorder<'_>,
+    shadow_matrices: &wgpu::Buffer,
+    face: u32,
+    camera: &wgpu::Buffer,
+) {
+    encoder.copy_buffer_to_buffer(
+        shadow_matrices,
+        u64::from(face) * std::mem::size_of::<helio_light_api::GpuShadowMatrix>() as u64,
+        camera,
+        std::mem::offset_of!(helio_core::GpuCameraUniforms, view_proj) as u64,
+        // The row starts with its matrix.
+        std::mem::size_of::<[f32; 16]>() as u64,
+    );
+}
+
 /// Mirrors `VgExpandUniforms` (80 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
@@ -142,7 +179,8 @@ pub struct StoredVgUniforms {
     pub visible_capacity: u32,
     pub instance_capacity: u32,
     pub object_capacity: u32,
-    /// 1: the cull's near list is bound and a lane reads one of its entries; 0: the visible list.
+    /// 1: the cull's near list is bound and a lane reads one of its entries; 0: the visible list;
+    /// [`LIST_FACE`]: the visible list, which is a shadow face's.
     pub near_list: u32,
     /// 1: the bound depth pyramid is the last frame's; 0: no placement is tested against depth.
     pub hiz_valid: u32,
@@ -416,6 +454,18 @@ impl StoredVgBuffers {
     /// origin zero.
     pub fn uniforms_of(&self, visible_capacity: u32) -> StoredVgUniforms {
         self.uniforms_in(visible_capacity, [0.0; 4])
+    }
+
+    /// The uniforms of a shadow face's expansion: the face's list ([`crate::StoredShadowSource`]'s
+    /// stages write it) of `visible_capacity` entries, `cameras` bound to a
+    /// [`face_camera_buffer`]. Every composed plant listed is expanded and each of its placements
+    /// kept exactly where its sphere reaches inside the face's side planes, whatever the main view
+    /// sees; an ordinary type writes nothing. Plants stand still, as their cached shadows do.
+    pub fn face_uniforms(&self, visible_capacity: u32, origin: [f32; 4]) -> StoredVgUniforms {
+        StoredVgUniforms {
+            near_list: LIST_FACE,
+            ..self.uniforms_in(visible_capacity, origin)
+        }
     }
 
     /// [`Self::uniforms_of`] for a frame whose world origin is `origin` ([`crate::origin_of`]). The

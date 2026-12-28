@@ -368,3 +368,17 @@ disposition = "keep: the pool's handle table: where a row's block starts and how
 target_contract = ".agents/FOLIAGE_STORED_PLAN.md"
 test = "none: no named test covers this row yet"
 status = "unverified"
+
+[[schema]]
+type = "PlantTypeGpuMirror"
+path = "foliage_component::plant::PlantTypeGpuMirror"
+buffers = []
+clears_on_remove = true
+releases_var_len = false
+registered = false
+writer = "none: a plant type is an item of FoliageVolume's list, never a World row; FoliageVolume's derived FoliageSourceRow carries the types to the GPU, and the generated companion uploads nothing"
+owner = "foliage_component::plant"
+disposition = "keep: generated for the reflected list item; nothing registers its columns"
+target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
+test = "none: no test names this row"
+status = "unverified"

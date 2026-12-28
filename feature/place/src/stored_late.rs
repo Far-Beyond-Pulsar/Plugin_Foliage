@@ -232,6 +232,12 @@ impl RenderPass for StoredLatePass {
         &self.decls
     }
 
+    fn on_leave(&mut self, _device: &wgpu::Device) {
+        // Nothing to offer the drawer while the pass is out of the graph.
+        self.source.set(None);
+        self.out = None;
+    }
+
     fn publish(&self, ports: &mut PassIo<'_>) {
         if let Some(out) = self.out.as_ref() {
             ports.publish_buffer(self.io.late_args, &out.args);

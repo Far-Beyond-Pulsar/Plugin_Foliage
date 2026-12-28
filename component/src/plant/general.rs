@@ -5,7 +5,9 @@ use engine_class_derive::engine_class;
 pub struct GeneralFoliageProps {
     #[property(category = "General")]
     pub enabled: bool,
-    /// Instances per square metre at full density weight.
+    /// Instances per square metre at full density weight. The densest ground is
+    /// capped by the project's "Most Tufts per Square Metre" (16 by default):
+    /// above it, raising this changes only the type's share among the others.
     #[property(min = 0.0, max = 2048.0, step = 1.0, category = "General")]
     pub density: f32,
     /// Moves this type's patches. 0: they follow its colours, height, blades

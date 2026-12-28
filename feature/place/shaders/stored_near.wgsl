@@ -88,6 +88,8 @@ const W_NEXT_DISPATCH: u32 = 0u;
 const W_ROWS_ASKED: u32 = 4u;
 const W_OVERFLOW: u32 = 5u;
 const W_PLANTS: u32 = 6u;
+// Triangles the rows written draw.
+const W_TRIANGLES: u32 = 7u;
 
 // Entries of the visible list a near entry may name.
 fn plants_listed() -> u32 {
@@ -315,6 +317,7 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
         );
         out_visible[at] = at;
         atomicMax(&draws[row * 5u + 1u], rank + 1u);
+        atomicAdd(&work[W_TRIANGLES], part.index_count / 3u);
         written += 1u;
     }
     if written != 0u {

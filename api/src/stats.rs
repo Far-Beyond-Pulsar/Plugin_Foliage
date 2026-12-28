@@ -18,6 +18,9 @@ pub const STORED_CELLS_TESTED: &str = "foliage.stored.cells_tested";
 /// Listed plants with the far class, and with the near class.
 pub const STORED_FAR: &str = "foliage.stored.far";
 pub const STORED_NEAR: &str = "foliage.stored.near";
+/// Triangles the near drawer's rows draw (the near plants without virtual geometry: the camera view's,
+/// shadow casters not counted).
+pub const STORED_NEAR_TRIANGLES: &str = "foliage.stored.near_triangles";
 /// Plants dropped past the cull's list or the expansion's rows.
 pub const STORED_OVERFLOW: &str = "foliage.stored.overflow";
 /// Instance rows the expansion wrote for the impostor drawer: the plants drawn as impostors.
