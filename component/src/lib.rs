@@ -31,6 +31,8 @@ pub use rows::*;
 pub mod canopy;
 pub mod plant;
 #[cfg(feature = "gpu")]
+pub mod ray_plants;
+#[cfg(feature = "gpu")]
 mod settings_findings;
 #[cfg(feature = "gpu")]
 mod small_vg_findings;
