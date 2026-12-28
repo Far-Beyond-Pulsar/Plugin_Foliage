@@ -54,6 +54,14 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         edits_checked: false,
     });
 
+    // Whatever else the wind moves asks for it there.
+    p.add(pulsar_air::WindRegistration {
+        origin: p.origin(),
+        name: "foliage.wind",
+        wind: foliage_component::blowing,
+        watch: |world| world.open_change_cursor::<WindComponent>(),
+    });
+
     #[cfg(feature = "gpu")]
     crate::rendering::build(p);
 }

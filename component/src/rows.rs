@@ -191,12 +191,8 @@ pub fn foliage_in_wind(world: &World) -> bool {
     if !opted_out.is_empty() {
         return opted_out.iter().any(|speed| *speed > 0.0);
     }
-    let global = world
-        .query::<&WindComponent>()
-        .find(|(instance, wind)| wind.enabled && attachments::is_enabled(world, *instance))
-        .map(|(_, wind)| wind.speed);
-    match global {
-        Some(speed) => speed > 0.0,
+    match crate::blowing_wind(world) {
+        Some(wind) => wind.speed > 0.0,
         None => plants.iter().any(|plant| own_speed(plant) > 0.0),
     }
 }
