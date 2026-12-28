@@ -73,7 +73,6 @@ pub struct PlacePorts {
     wind: Port<Buffer>,
     sources: Port<Buffer>,
     hiz: Opt<Texture>,
-    hiz_sampler: Opt<Value<wgpu::Sampler>>,
     portal_chains: Opt<Buffer>,
     portal_stages: Opt<Buffer>,
     live_chains: Opt<Value<Vec<helio_portal_api::LiveChain>>>,
@@ -94,7 +93,6 @@ impl Ports for PlacePorts {
             sources: io.scene(helio_foliage_api::FOLIAGE_SOURCES),
             // The pyramid of the last frame's depth, built before placement runs.
             hiz: io.maybe("hiz", depth::HIZ),
-            hiz_sampler: io.maybe("hiz_sampler", depth::HIZ_SAMPLER),
             portal_chains: io.maybe("portal_chains", helio_portal_api::PORTAL_CHAINS),
             portal_stages: io.maybe("portal_stages", helio_portal_api::PORTAL_STAGES),
             live_chains: io.maybe("portal_live_chains", helio_portal_api::PORTAL_LIVE_CHAINS),
@@ -308,10 +306,9 @@ pub struct FoliagePlacePass {
     place_bind_group: Option<wgpu::BindGroup>,
     place_bind_group_key: Option<(wgpu::Buffer, wgpu::Buffer, wgpu::TextureView)>,
     cull_bind_group: Option<wgpu::BindGroup>,
-    cull_bind_group_key: Option<(wgpu::Buffer, wgpu::TextureView, wgpu::Sampler, wgpu::Buffer)>,
+    cull_bind_group_key: Option<(wgpu::Buffer, wgpu::TextureView, wgpu::Buffer)>,
 
     placeholder_hiz: wgpu::TextureView,
-    placeholder_hiz_sampler: wgpu::Sampler,
     placeholder_terrain: wgpu::TextureView,
     terrain_sampler: wgpu::Sampler,
 
@@ -641,13 +638,6 @@ impl FoliagePlacePass {
             "Foliage Placeholder Terrain",
             wgpu::TextureFormat::Rg16Float,
         );
-        let placeholder_hiz_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Foliage Placeholder HiZ Sampler"),
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
         // Clamp-to-edge, not repeat: the capture is a camera-relative ring, and a
         // repeating address mode would sample terrain from the opposite side of it.
         let terrain_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -741,7 +731,6 @@ impl FoliagePlacePass {
                 storage_entry(7, false),
                 storage_entry(8, false),
                 texture_entry(9, wgpu::TextureSampleType::Float { filterable: false }),
-                sampler_entry(10, wgpu::SamplerBindingType::NonFiltering),
                 storage_entry(11, true),
                 uniform_entry(12),
                 // The frame's named stats (`FrameStats::buffer`): the
@@ -998,7 +987,6 @@ impl FoliagePlacePass {
             cull_bind_group: None,
             cull_bind_group_key: None,
             placeholder_hiz,
-            placeholder_hiz_sampler,
             placeholder_terrain,
             terrain_sampler,
             bands,
@@ -1893,10 +1881,6 @@ impl RenderPass for FoliagePlacePass {
         let hiz_view = ctx
             .try_view(self.io.hiz)
             .unwrap_or_else(|| self.placeholder_hiz.clone());
-        let hiz_sampler = ctx.try_value(self.io.hiz_sampler).map_or_else(
-            || self.placeholder_hiz_sampler.clone(),
-            |sampler| (*sampler).clone(),
-        );
         let type_buffer = ctx
             .rows(self.io.types)
             .map(|h| h.buffer)
@@ -1940,12 +1924,7 @@ impl RenderPass for FoliagePlacePass {
                 }));
             self.place_bind_group_key = Some(place_key);
         }
-        let key = (
-            ctx.camera.clone(),
-            hiz_view.clone(),
-            hiz_sampler.clone(),
-            type_buffer.clone(),
-        );
+        let key = (ctx.camera.clone(), hiz_view.clone(), type_buffer.clone());
         if self.cull_bind_group_key.as_ref() != Some(&key) {
             self.cull_bind_group = Some(ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Foliage Cull BG"),
@@ -1961,7 +1940,6 @@ impl RenderPass for FoliagePlacePass {
                     entry(7, self.foliage_indirect.as_entire_binding()),
                     entry(8, self.tile_visibility.as_entire_binding()),
                     entry(9, wgpu::BindingResource::TextureView(&hiz_view)),
-                    entry(10, wgpu::BindingResource::Sampler(&hiz_sampler)),
                     entry(11, self.tile_frames.as_entire_binding()),
                     entry(12, self.bands_buffer.as_entire_binding()),
                     entry(13, self.stats_buf.as_entire_binding()),

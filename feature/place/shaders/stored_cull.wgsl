@@ -101,10 +101,8 @@ const STORED_OCCLUSION_MARGIN: f32 = 1.25;
 @group(0) @binding(6)  var<storage, read> types: array<StoredType>;
 @group(0) @binding(7)  var<storage, read> type_handles: array<vec2<u32>>;
 // The depth pyramid the stage culls by (farthest depth a texel): the frame's, of the last frame's depth,
-// in the first half; one of this frame's depth in the second. Loaded, never sampled, so the sampler the
-// visibility snippet names is not bound.
+// in the first half; one of this frame's depth in the second.
 @group(0) @binding(8)  var hiz_tex: texture_2d<f32>;
-@group(0) @binding(9)  var hiz_samp: sampler;
 // Surviving cells: (layer, cell index in the pool) each.
 @group(0) @binding(10) var<storage, read_write> cell_list: array<vec2<u32>>;
 // The next stage's dispatch: x = surviving cells, y = z = 1; then the count of surviving cells.

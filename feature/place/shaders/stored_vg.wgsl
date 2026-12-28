@@ -129,8 +129,6 @@ struct VgExpandUniforms {
 @group(0) @binding(20) var<storage, read> near_list: array<u32>;
 // The run's instance count (`helio_vg_format::VgRun::instance_count`, the RUN_* words below).
 @group(0) @binding(21) var<storage, read_write> run_count: array<u32>;
-// Named by the visibility snippet; the depth test here loads texels, so it is not bound.
-@group(0) @binding(22) var hiz_samp: sampler;
 // The level's wind (the foliage placement's resolved row).
 @group(0) @binding(23) var<storage, read> level_wind: Wind;
 
