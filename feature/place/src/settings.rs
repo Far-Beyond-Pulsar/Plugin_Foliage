@@ -368,7 +368,7 @@ pub static FOLIAGE: Group = Group {
             "range",
             "Grass Range",
             GRASS,
-            (0.0, 4000.0, 10.0),
+            (0.0, 1280.0, 10.0),
             0.0,
             "How far grass reaches. Farther costs more video memory and drawing. 0: what Grass and Flowers chooses",
         ))),

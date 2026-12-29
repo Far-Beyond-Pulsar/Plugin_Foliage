@@ -2387,7 +2387,7 @@ mod tests {
         assert_eq!(BLADE_BYTES, 16);
         assert_eq!(TYPE_BYTES, 128);
         assert_eq!(LAYER_BYTES, 32);
-        assert_eq!(std::mem::size_of::<GpuFoliageBands>(), 416);
+        assert_eq!(std::mem::size_of::<GpuFoliageBands>(), 480);
         assert_eq!(MAX_FOLIAGE_TYPES, 256, "the 8-bit type id caps this");
     }
 

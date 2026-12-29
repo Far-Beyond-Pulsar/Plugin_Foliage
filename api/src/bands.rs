@@ -6,7 +6,7 @@
 //! `k` tiles the ground in tiles of `8 · 2^k` m, keeps a ring of
 //! [`FOLIAGE_BAND_TILES`]² of them around the eye, and draws the distances between the
 //! previous band's reach and its own ([`FOLIAGE_BAND_REACH`] of its tiles): 20, 40, 80,
-//! 160, 320 m. Each band's ring costs the same, so the reach doubles per band at a
+//! 160, 320, 640, 1280 m. Each band's ring costs the same, so the reach doubles per band at a
 //! constant price.
 //!
 //! What thins it out is the tufts' **rank**. A tuft (a placement candidate) carries a
@@ -32,7 +32,7 @@ use bytemuck::{Pod, Zeroable};
 use crate::FOLIAGE_TILE_SIZE_METERS;
 
 /// Most bands a table holds.
-pub const FOLIAGE_MAX_BANDS: usize = 6;
+pub const FOLIAGE_MAX_BANDS: usize = 7;
 
 /// Tiles across each band's resident ring. Seven around the eye's tile reach three tiles
 /// in every direction wherever the eye is in its own: past [`FOLIAGE_BAND_REACH`].
@@ -87,7 +87,7 @@ pub struct GpuFoliageBand {
     pub _pad: u32,
 }
 
-/// The band table (`foliage_common.wgsl`'s `FoliageBands`). 416 bytes.
+/// The band table (`foliage_common.wgsl`'s `FoliageBands`). 480 bytes.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Pod, Zeroable)]
 pub struct GpuFoliageBands {
@@ -135,7 +135,7 @@ pub struct FoliageRange {
 impl Default for FoliageRange {
     fn default() -> Self {
         Self {
-            range: 200.0,
+            range: 320.0,
             // The engine meadow's (`helio_pass_voxel_planet::meadow`): a host that sizes
             // nothing (an editor's project settings) still grows it at its density.
             tufts_per_m2: 16.0,

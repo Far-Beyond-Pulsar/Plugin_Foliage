@@ -33,62 +33,51 @@
 //
 // Consequently the noise below is arithmetic, not a texture fetch.
 
+// ── What makes it look like wind ────────────────────────────────────────────
+//
+// The gusts are the waves. Every plant leans as far as the air at its root pushes
+// it, so a gust is seen crossing a meadow, at the wind's speed and over its own
+// width. Whatever else a plant does it does by itself: it swings about its lean at
+// the rate its own length gives it, out of step with its neighbours, and its tip
+// flutters. A phase that runs along the ground (a sine of the place) makes rows
+// that march through a field at one speed, in a calm and in a storm alike.
+
 // ── Tuning ──────────────────────────────────────────────────────────────────
-// All amplitudes are in metres per (m/s) of wind speed, so doubling `speed`
-// doubles the displacement. All frequencies are in Hz and converted to angular
-// frequency at the call site. Nothing here is per-foliage-type — per-type
-// authoring goes through `response`, which is `GpuFoliageType::wind_response`.
+// All amplitudes are in metres per (m/s) of the wind at the plant, so doubling it
+// doubles the displacement. Nothing here is per-foliage-type: per-type authoring
+// goes through `response`, which is `GpuFoliageType::wind_response`.
 
 const HELIO_WIND_TAU: f32 = 6.28318530718;
 
-/// Speed at which the frequency ramp is fully applied, in m/s.
-///
-/// Real vegetation does not just swing further in stronger wind, it swings
-/// *faster*. Without this the model reads as a slow-motion replay at high speeds.
-const HELIO_WIND_REFERENCE_SPEED: f32 = 5.0;
+// Harder wind moves everything further and never faster: a rate that hung on the wind
+// would throw every phase about whenever the weather changed it, the more the longer
+// the game runs.
 
-/// Frequency multiplier for a given wind speed, applied to **all three bands**.
-///
-/// Real vegetation swings both further and faster in stronger wind. Applying the ramp to
-/// sway alone — which is what this model used to do — means the leaf and branch bands run
-/// at a fixed tempo no matter the weather, so `speed` reads purely as an amplitude
-/// control and dead-calm grass shimmers at exactly the rate gale-force grass does. It also
-/// makes the wind speed knob feel broken: turning it down makes the motion smaller but no
-/// calmer.
-///
-/// Floors at 0.35 rather than 0 so grass in near-still air drifts instead of freezing
-/// solid, which reads as a paused animation rather than a calm day.
-fn helio_wind_tempo(speed: f32) -> f32 {
-    return 0.35 + 0.65 * clamp(speed / HELIO_WIND_REFERENCE_SPEED, 0.0, 2.0);
-}
+/// How far a stem's top leans.
+const HELIO_WIND_LEAN_METRES_PER_MPS: f32 = 0.024;
+/// The swing about the lean, as a share of it: in even air, and what a gust adds,
+/// whose air is rough.
+const HELIO_WIND_SWING_CALM: f32 = 0.16;
+const HELIO_WIND_SWING_GUST: f32 = 0.24;
+/// Swinging sideways, as a share of downwind. A stem that only moves in the wind
+/// plane reads as a hinge, not a plant.
+const HELIO_WIND_SWING_LATERAL: f32 = 0.6;
+/// How often a stem of a metre swings, in Hz. A longer one swings slower, by the
+/// square root of its length: short grass 1.7 times a second, a tree of 10 m once
+/// in four seconds.
+const HELIO_WIND_SWING_HZ: f32 = 0.85;
+/// How much plants of one length differ in it, so that those that start together
+/// do not stay together.
+const HELIO_WIND_SWING_SPREAD: f32 = 0.3;
 
-/// Spatial frequency of the sway phase field, in 1/m — ~16 m coherence patches.
-///
-/// This number is the single most important one in the file. Raise it far and
-/// neighbouring plants decorrelate into per-instance phase, which is precisely
-/// the "boiling" look; drop it to zero and an entire meadow becomes one rigid
-/// object hinging in unison.
-const HELIO_WIND_SWAY_COHERENCE: f32 = 0.06;
-
-const HELIO_WIND_SWAY_HZ: f32 = 0.26;
-const HELIO_WIND_SWAY_METRES_PER_MPS: f32 = 0.030;
-/// Lateral sway as a fraction of downwind sway. A stem that only moves in the
-/// wind plane reads as a hinge, not a plant.
-const HELIO_WIND_SWAY_LATERAL: f32 = 0.35;
-
-/// How much of the sway is a lean that stays as long as the wind does; the rest
-/// swings about it. A gust that arrives bends a stem down, and it comes back up
-/// once the gust is gone.
-const HELIO_WIND_LEAN: f32 = 0.5;
-
-const HELIO_WIND_FLUTTER_HZ: f32 = 1.05;
+const HELIO_WIND_FLUTTER_HZ: f32 = 1.2;
 const HELIO_WIND_FLUTTER_METRES_PER_MPS: f32 = 0.008;
-/// Flutter phase accumulated per metre travelled downwind (rad/m).
-const HELIO_WIND_FLUTTER_DOWNWIND: f32 = 0.9;
 /// Flutter phase accumulated per metre along the stem (rad/m).
 const HELIO_WIND_FLUTTER_ALONG_STEM: f32 = 5.5;
+/// The flutter there is without a gust, as a share of it in the strongest.
+const HELIO_WIND_FLUTTER_CALM: f32 = 0.4;
 
-const HELIO_WIND_JITTER_HZ: f32 = 3.2;
+const HELIO_WIND_JITTER_HZ: f32 = 3.0;
 const HELIO_WIND_JITTER_METRES_PER_MPS: f32 = 0.0025;
 
 // ── Deterministic hashing ───────────────────────────────────────────────────
@@ -159,6 +148,14 @@ fn helio_wind_noise(p: vec2<f32>) -> f32 {
 
 // ── Frames ──────────────────────────────────────────────────────────────────
 
+/// `velocity` along the ground of a plant with `axes`, in them, as fast as it is: on
+/// the side of a planet the level's wind would else blow into the ground.
+fn helio_wind_over(axes: mat3x3<f32>, velocity: vec3<f32>) -> vec3<f32> {
+    let v = velocity * axes;
+    let across = length(v.xz);
+    return vec3<f32>(v.x, 0.0, v.z) * (length(v) / max(across, 1e-4)) * step(1e-4, across);
+}
+
 /// A unit axis perpendicular to the wind, in the horizontal plane.
 ///
 /// Falls back to +X when the wind points straight up: `cross` degenerates there
@@ -177,21 +174,35 @@ fn helio_wind_side_axis(dir: vec3<f32>) -> vec3<f32> {
 
 // ── The bands (sway, flutter, jitter), composed ────────────────────────────
 
-/// The wind's offset of a point (`world_pos`, `height_frac` up its plant rooted at
-/// `instance_origin`, of `seed`) now (`time_now`) and a frame ago (`time_prev`), the pair
-/// a vertex needs for its motion vector: what does not depend on time (the sway's phase,
-/// the flutter's along the stem, the jitter's per plant) is worked out once for both.
-/// Three bands, scaled by `response` (sway, flutter, jitter): the whole plant swaying
-/// with gusts, tips more; a ripple along the stem; a per-plant shiver.
 struct HelioWindPair {
     now: vec3<f32>,
     prev: vec3<f32>,
 }
 
+/// A plant as the wind finds it.
+struct HelioWindPlant {
+    /// Its root, metres from the frame's origin: where its gust is read.
+    root: vec3<f32>,
+    /// Its height as it grew (metres), whatever a drawer scales it by: its swing's
+    /// rate hangs on it.
+    height: f32,
+    /// Its axes in the space `root` is in (y up it). What it is moved by is in them.
+    axes: mat3x3<f32>,
+    /// Where in its swing it is, and how fast it swings among its like (0 to 1 each):
+    /// one for all of it, and for all ways it is drawn.
+    phase: f32,
+    pace: f32,
+}
+
+/// The wind's offset, in the plant's axes, of a point of it (`along` metres from its
+/// root, `height_frac` of the way up, on a blade or leaf of `seed`) now (`time_now`) and
+/// a frame ago (`time_prev`): the pair a vertex needs for its motion vector. Three bands,
+/// scaled by `response` (sway, flutter, jitter): the whole plant leaning with the gusts
+/// and swinging, tips more; a ripple up the stem; a shiver.
 fn helio_wind_offset_pair(
     wind: FrameWind,
-    world_pos: vec3<f32>,
-    instance_origin: vec3<f32>,
+    plant: HelioWindPlant,
+    along: f32,
     height_frac: f32,
     seed: u32,
     response: vec3<f32>,
@@ -199,45 +210,45 @@ fn helio_wind_offset_pair(
     time_prev: f32,
 ) -> HelioWindPair {
     var out = HelioWindPair(vec3<f32>(0.0), vec3<f32>(0.0));
-    let speed = length(wind.velocity);
-    if !(speed > 0.0) {
+    if !(length(wind.velocity) > 0.0) {
         return out;
     }
-    let dir = wind.velocity / speed;
     // Clamped rather than trusted: `height_frac` usually arrives from a packed u8 or a
     // divide by a per-type height, and an out-of-range value would be squared into a
     // large sway amplitude and throw the vertex across the scene.
     let h = clamp(height_frac, 0.0, 1.0);
-    let side = helio_wind_side_axis(dir);
-    let tempo = helio_wind_tempo(speed);
+    let air = wind_air(wind, plant.root);
+    let gusts = vec2<f32>(air.gust, air.gust_before);
+    // The air along the ground the plant stands on, at its whole speed.
+    var blows = array<vec3<f32>, 2>(
+        helio_wind_over(plant.axes, air.velocity), helio_wind_over(plant.axes, air.velocity_before));
+    var sides = array<vec3<f32>, 2>(helio_wind_side_axis(blows[0]), helio_wind_side_axis(blows[1]));
     let times = vec2<f32>(time_now, time_prev);
+    let own = plant.phase * HELIO_WIND_TAU;
 
-    // Sway: a phase from the plant's place (~16 m coherence patches, so neighbours move
-    // together and a meadow neither boils nor hinges as one), a fundamental plus an
-    // incommensurate second mode (2.17, not 2: no one-second loop) about the lean, some
-    // sideways, the gust that is there at each time.
+    // Sway: the lean the air there gives it, and a swing about that at the plant's own
+    // rate, a fundamental and an incommensurate second mode (2.17, not 2: no loop).
     if response.x > 0.0 {
-        let phase = helio_wind_noise(instance_origin.xz * HELIO_WIND_SWAY_COHERENCE) * HELIO_WIND_TAU;
-        let amplitude = response.x * h * h * speed * HELIO_WIND_SWAY_METRES_PER_MPS;
-        let air = wind_air(wind, instance_origin);
-        let blows = 1.0 + wind.gusts * vec2<f32>(air.gust, air.gust_before);
+        let hz = HELIO_WIND_SWING_HZ * (1.0 + HELIO_WIND_SWING_SPREAD * (plant.pace - 0.5))
+            / sqrt(max(plant.height, 0.05));
+        let reach = response.x * h * h * HELIO_WIND_LEAN_METRES_PER_MPS;
         for (var i = 0u; i < 2u; i++) {
-            let t = HELIO_WIND_TAU * HELIO_WIND_SWAY_HZ * tempo * times[i] + phase;
-            let swing = sin(t) * 0.75 + sin(t * 2.17 + 1.3) * 0.25;
-            let bend = mix(swing, 1.0, HELIO_WIND_LEAN);
-            let sideways = sin(t * 0.63 + phase * 1.7) * HELIO_WIND_SWAY_LATERAL;
-            let sway = (dir * bend + side * sideways) * (amplitude * blows[i]);
+            let t = HELIO_WIND_TAU * hz * times[i] + own;
+            let swing = HELIO_WIND_SWING_CALM + HELIO_WIND_SWING_GUST * gusts[i];
+            let ahead = (sin(t) * 0.75 + sin(t * 2.17 + 1.3) * 0.25) * swing;
+            let sideways = sin(t * 0.83 + own * 1.7) * HELIO_WIND_SWING_LATERAL * swing;
+            let sway = (blows[i] * (1.0 + ahead) + sides[i] * (sideways * length(blows[i]))) * reach;
             if i == 0u { out.now += sway; } else { out.prev += sway; }
         }
     }
-    // Flutter: a ripple travelling downwind and up the stem.
-    let stem_len = length(world_pos - instance_origin);
+    // Flutter: a ripple up the stem, each blade's its own.
     if response.y > 0.0 {
-        let phase = dot(instance_origin, dir) * HELIO_WIND_FLUTTER_DOWNWIND + stem_len * HELIO_WIND_FLUTTER_ALONG_STEM;
-        let amplitude = response.y * h * speed * HELIO_WIND_FLUTTER_METRES_PER_MPS;
+        let phase = own + helio_wind_hash_unorm(seed ^ 0x2545f491u) * HELIO_WIND_TAU - along * HELIO_WIND_FLUTTER_ALONG_STEM;
+        let amplitude = response.y * h * HELIO_WIND_FLUTTER_METRES_PER_MPS;
         for (var i = 0u; i < 2u; i++) {
-            let t = HELIO_WIND_TAU * HELIO_WIND_FLUTTER_HZ * tempo * times[i] + phase;
-            let flutter = (side * sin(t) + vec3<f32>(0.0, 1.0, 0.0) * (cos(t * 1.37) * 0.35)) * amplitude;
+            let t = HELIO_WIND_TAU * HELIO_WIND_FLUTTER_HZ * times[i] + phase;
+            let rough = length(blows[i]) * mix(HELIO_WIND_FLUTTER_CALM, 1.0, gusts[i]);
+            let flutter = (sides[i] * sin(t) + vec3<f32>(0.0, 1.0, 0.0) * (cos(t * 1.37) * 0.35)) * (amplitude * rough);
             if i == 0u { out.now += flutter; } else { out.prev += flutter; }
         }
     }
@@ -247,9 +258,9 @@ fn helio_wind_offset_pair(
         let px = helio_wind_hash_unorm(seed) * HELIO_WIND_TAU;
         let py = helio_wind_hash_unorm(seed ^ 0x9e3779b9u) * HELIO_WIND_TAU;
         let pz = helio_wind_hash_unorm(seed ^ 0x85ebca6bu) * HELIO_WIND_TAU;
-        let amplitude = response.z * h * speed * HELIO_WIND_JITTER_METRES_PER_MPS;
+        let amplitude = response.z * h * length(wind.velocity) * HELIO_WIND_JITTER_METRES_PER_MPS;
         for (var i = 0u; i < 2u; i++) {
-            let w = HELIO_WIND_TAU * HELIO_WIND_JITTER_HZ * tempo * times[i];
+            let w = HELIO_WIND_TAU * HELIO_WIND_JITTER_HZ * times[i];
             let jitter = vec3<f32>(sin(w + px), sin(w * 0.83 + py) * 0.5, sin(w * 1.19 + pz)) * amplitude;
             if i == 0u { out.now += jitter; } else { out.prev += jitter; }
         }
@@ -259,11 +270,25 @@ fn helio_wind_offset_pair(
     // stem, so a strongly bent blade would be longer than it is and its tip would climb
     // as it leans; dropping the tip by the arc's sagitta keeps its distance from the root
     // (clamped: a displacement past the stem's length is fully flattened).
-    if stem_len > 1e-4 {
-        let reach_now = min(length(out.now.xz), stem_len);
-        let reach_prev = min(length(out.prev.xz), stem_len);
-        out.now.y -= stem_len - sqrt(max(stem_len * stem_len - reach_now * reach_now, 0.0));
-        out.prev.y -= stem_len - sqrt(max(stem_len * stem_len - reach_prev * reach_prev, 0.0));
+    if along > 1e-4 {
+        let reach_now = min(length(out.now.xz), along);
+        let reach_prev = min(length(out.prev.xz), along);
+        out.now.y -= along - sqrt(max(along * along - reach_now * reach_now, 0.0));
+        out.prev.y -= along - sqrt(max(along * along - reach_prev * reach_prev, 0.0));
     }
     return out;
+}
+
+/// A `normal` at a point `along` metres up a stem that grew along `up`, once the wind has
+/// moved that point by `offset` (all in one space): turned as the stem there is. A bend that
+/// grows with the square of the height leans its stem twice as steeply as its point moved.
+/// It is what makes a gust shine as it crosses a meadow: its blades lie over together, and
+/// throw the sky and the sun another way.
+fn helio_wind_leant(normal: vec3<f32>, up: vec3<f32>, offset: vec3<f32>, along: f32) -> vec3<f32> {
+    let across = offset - up * dot(offset, up);
+    let stem = normalize(up + across * (2.0 / max(along, 1e-3)));
+    let axis = cross(up, stem);
+    let turned = cross(axis, normal);
+    // `stem` is less than a right angle from `up`, so the divisor is over one.
+    return normal + turned + cross(axis, turned) / (1.0 + dot(up, stem));
 }

@@ -94,7 +94,7 @@ struct FoliageBand {
     _pad:           u32,
 }
 
-/// Mirrors `GpuFoliageBands` (Rust, 416 bytes).
+/// Mirrors `GpuFoliageBands` (Rust, 480 bytes).
 struct FoliageBands {
     count:         u32,
     keep_distance: f32,
@@ -104,7 +104,7 @@ struct FoliageBands {
     range:         f32,
     keep_knee:     f32,
     keep_far_power: f32,
-    bands:         array<FoliageBand, 6>,
+    bands:         array<FoliageBand, 7>,
 }
 
 // `FoliageKind` and the `FOLIAGE_FLAG_*` bits.

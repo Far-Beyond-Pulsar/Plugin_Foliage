@@ -635,6 +635,16 @@ fn foliage_instance(lod: u32, region_base: u32, index: u32, eye: vec3<f32>) -> I
     return out;
 }
 
+/// The tuft of `it` as the wind finds it: every blade of it, and every way it is drawn,
+/// swings as one.
+fn foliage_in_wind(it: Instance) -> HelioWindPlant {
+    let seed = it.record.packed_colour_seed >> 16u;
+    let height = mix(it.ty.height_min, it.ty.height_max, f32(it.record.packed_scale_type & 0xffu) / 255.0);
+    return HelioWindPlant(
+        it.root, height, mat3x3<f32>(it.basis.tangent, it.basis.up, it.basis.bitangent),
+        helio_wind_hash_unorm(seed ^ 0x3c6ef372u), helio_wind_hash_unorm(seed ^ 0xdaa66d2bu));
+}
+
 const FOLIAGE_IDENTITY: mat4x4<f32> = mat4x4<f32>(
     vec4<f32>(1.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 1.0, 0.0, 0.0),
     vec4<f32>(0.0, 0.0, 1.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0));
@@ -753,7 +763,7 @@ fn foliage_vertex(vertex_index: u32, instance_index: u32, eye: vec3<f32>, map: m
     // The wind at the vertex, never lowering it under the ground (its arc-length drop
     // assumes an upright stem; a blade lying over would sink through in a gust).
     let response = vec3<f32>(ty.wind_trunk, ty.wind_branch, ty.wind_leaf);
-    let sway = helio_wind_offset_pair(wind, world_base, root, height_frac, blade_seed, response, globals.clock.x, globals.clock.y);
+    let sway = helio_wind_offset_pair(wind, foliage_in_wind(it), length(local), height_frac, blade_seed, response, globals.clock.x, globals.clock.y);
     var sway_now = sway.now;
     var sway_prev = sway.prev;
     sway_now.y = max(sway_now.y, -local.y);
@@ -769,12 +779,15 @@ fn foliage_vertex(vertex_index: u32, instance_index: u32, eye: vec3<f32>, map: m
     }
 
     var out: VertexOutput;
-    out.world_position = world_base + foliage_to_world(basis, sway_now) + bend;
+    let moved_now = foliage_to_world(basis, sway_now) + bend;
+    out.world_position = world_base + moved_now;
     out.clip_position = cameras[0].view_proj * (map * vec4<f32>(out.world_position, 1.0));
     out.prev_clip_position = cameras[0].prev_view_proj * (prev_map * vec4<f32>(world_base + foliage_to_world(basis, sway_prev) + bend_prev, 1.0));
     out.moved = length(foliage_to_world(basis, sway_now - sway_prev) + bend - bend_prev);
-    // The G-buffer holds normals in the space drawn into.
-    out.world_normal = mat3x3<f32>(map[0].xyz, map[1].xyz, map[2].xyz) * foliage_to_world(basis, normal);
+    // A blade that lies over faces another way. The G-buffer holds normals in the space
+    // drawn into.
+    let faces = helio_wind_leant(foliage_to_world(basis, normal), basis.up, moved_now, length(local));
+    out.world_normal = mat3x3<f32>(map[0].xyz, map[1].xyz, map[2].xyz) * faces;
     out.face_normal = out.world_normal;
     out.blocky = 0u;
     out.height_frac = clamp(height_frac, 0.0, 1.0);
@@ -817,7 +830,7 @@ fn foliage_box_write(at: u32, it: Instance, bx: Box, total: f32, tip_from: f32, 
     let ty = it.ty;
     let anchor = vec3<f32>(bx.centre.x, 0.5 * (bx.y0 + bx.y1), bx.centre.y);
     let response = vec3<f32>(ty.wind_trunk, ty.wind_branch, ty.wind_leaf);
-    let sway = helio_wind_offset_pair(wind, it.root + foliage_to_world(it.basis, anchor), it.root, anchor.y / max(total, 1.0e-3), seed, response, globals.clock.x, globals.clock.y);
+    let sway = helio_wind_offset_pair(wind, foliage_in_wind(it), length(anchor), anchor.y / max(total, 1.0e-3), seed, response, globals.clock.x, globals.clock.y);
     var now = sway.now;
     var prev = sway.prev;
     now.y = max(now.y, -bx.y0);

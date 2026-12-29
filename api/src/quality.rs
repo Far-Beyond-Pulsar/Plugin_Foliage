@@ -27,13 +27,16 @@ pub enum FoliageQuality {
 }
 
 impl FoliageQuality {
-    /// Metres the foliage reaches by default (the last band ends here).
+    /// Metres the foliage reaches by default: where a band of tiles ends
+    /// ([`crate::FOLIAGE_BAND_REACH`]), as a part of one costs what all of it does. Seen by
+    /// someone who stands in it, thin far tufts still close to a meadow (a flat look passes
+    /// over many of them), and they give a far hill its edge.
     pub fn range(self) -> f32 {
         match self {
-            FoliageQuality::Low => 100.0,
-            FoliageQuality::Medium => 200.0,
-            FoliageQuality::High => 300.0,
-            FoliageQuality::Ultra => 400.0,
+            FoliageQuality::Low => 160.0,
+            FoliageQuality::Medium => 320.0,
+            FoliageQuality::High => 640.0,
+            FoliageQuality::Ultra => 1280.0,
         }
     }
 
@@ -98,6 +101,19 @@ mod tests {
             assert!(higher.density_multiplier() > lower.density_multiplier());
             assert!(higher.lod_distance_scale() > lower.lod_distance_scale());
             assert!(higher.cluster_granularity() <= lower.cluster_granularity());
+        }
+    }
+
+    #[test]
+    fn every_reach_is_where_a_band_ends() {
+        for quality in ALL {
+            let table = crate::plan_bands(&crate::FoliageRange {
+                range: quality.range(),
+                ..Default::default()
+            });
+            let last = table.bands().last().expect("a band");
+            assert_eq!(last.outer, quality.range(), "{quality:?} reaches its range");
+            assert_eq!(last.outer, crate::FOLIAGE_BAND_REACH * last.tile_size);
         }
     }
 
