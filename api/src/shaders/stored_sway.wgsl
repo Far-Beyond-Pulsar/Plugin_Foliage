@@ -21,24 +21,32 @@ struct StoredLean {
     up: vec3<f32>,
 }
 
-// The lean for the wind model's offset `offset` (world x and z): what of it is square to `up`.
-fn stored_lean_limit(offset: vec2<f32>, up: vec3<f32>) -> vec3<f32> {
+// How long the plants are taken to be, for how often they swing (metres).
+const STORED_SWAY_HEIGHT: f32 = 8.0;
+// How many metres lie between plants that swing by themselves (1/m). A phase from the place and not
+// from the record: every representation works it out alike, whatever it rounds.
+const STORED_SWAY_APART: f32 = 0.3;
+
+// The lean for the wind model's offset `offset` along the ground: what of it is square to `up`.
+fn stored_lean_limit(offset: vec3<f32>, up: vec3<f32>) -> vec3<f32> {
     let lean = offset * (STORED_SWAY_MAX_LEAN / max(length(offset), STORED_SWAY_MAX_LEAN));
-    return vec3<f32>(lean.x, 0.0, lean.y) - up * (lean.x * up.x + lean.y * up.z);
+    return lean - up * dot(lean, up);
 }
 
-// The lean of the plant rooted at `root` (world metres, so the pattern does not step with the frame's
-// origin). `clock`: x the wind clock t, y the previous frame's, z `foliage.stored_sway` (0: no wind
+// The lean of the plant rooted at `root` (world metres, so its phase does not step with the frame's
+// origin, `origin`). `clock`: x the wind clock t, y the previous frame's, z `foliage.stored_sway` (0: no wind
 // blows or the setting is off; the clock is then not read). `up`: `stored_up`, of any length.
-fn stored_lean(wind: FrameWind, root: vec3<f32>, up: vec3<f32>, clock: vec4<f32>) -> StoredLean {
+fn stored_lean(wind: FrameWind, root: vec3<f32>, origin: vec3<f32>, up: vec3<f32>, clock: vec4<f32>) -> StoredLean {
     if !(clock.z > 0.0) || all(wind.velocity == vec3<f32>(0.0)) {
         return StoredLean(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0));
     }
     let axis = up / max(length(up), 1e-12);
-    let pair = helio_wind_offset_pair(
-        wind, root + vec3<f32>(0.0, 1.0, 0.0), root, 1.0, 0u, vec3<f32>(1.0, 0.0, 0.0), clock.x, clock.y);
+    let phase = 0.5 + 0.5 * helio_wind_noise(root.xz * STORED_SWAY_APART);
+    let plant = HelioWindPlant(root - origin, STORED_SWAY_HEIGHT, mat3x3<f32>(
+        vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0)), phase, 0.5);
+    let pair = helio_wind_offset_pair(wind, plant, 0.0, 1.0, 0u, vec3<f32>(1.0, 0.0, 0.0), clock.x, clock.y);
     let k = clock.z * STORED_SWAY_PER_OFFSET;
-    return StoredLean(stored_lean_limit(pair.now.xz * k, axis), stored_lean_limit(pair.prev.xz * k, axis), axis);
+    return StoredLean(stored_lean_limit(pair.now * k, axis), stored_lean_limit(pair.prev * k, axis), axis);
 }
 
 // `model` (rotation and scale, then the root as its translation) leaned by `lean` along `up` about the root.

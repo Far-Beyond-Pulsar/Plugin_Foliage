@@ -252,7 +252,7 @@ fn instance_of(v: StoredVisible, row: u32, boost: f32) -> GpuInstanceData {
     still[2] = vec4<f32>(still[2].xyz * boost, 0.0);
     let up = stored_up(v.instance, cell, stored_scale(record)) * boost;
     // The same lean as the plant's near geometry (`stored_near.wgsl`, `stored_vg.wgsl`).
-    let lean = stored_lean(level_wind, rooted, up, expand.sway);
+    let lean = stored_lean(level_wind, rooted, expand.origin.xyz, up, expand.sway);
     let model = stored_lean_model(still, lean.now, lean.up);
     let normals = stored_lean_normals(stored_normals(cell, still, scale), lean.now, lean.up);
     return GpuInstanceData(

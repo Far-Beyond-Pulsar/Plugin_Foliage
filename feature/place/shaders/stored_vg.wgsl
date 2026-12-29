@@ -345,7 +345,7 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
 
     let still = stored_model(v.instance, cell, position);
     // The plant tier of the wind: the same lean as its impostor's (`stored_expand.wgsl`).
-    let lean = stored_lean(level_wind, stored_position(record, cell, cell.edge), up, cull.sway);
+    let lean = stored_lean(level_wind, stored_position(record, cell, cell.edge), cull.origin.xyz, up, cull.sway);
     let model = stored_lean_model(still, lean.now, lean.up);
     let previous_model = stored_lean_model(still, lean.prev, lean.up);
     let normals = stored_lean_normals(stored_normals(cell, still, scale), lean.now, lean.up);
@@ -432,7 +432,7 @@ fn cs_compose(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invoca
             let record = instances[listed.instance];
             let cell = cells[listed.cell];
             let up = stored_up(listed.instance, cell, stored_scale(record));
-            lean = stored_lean(level_wind, stored_position(record, cell, cell.edge), up, cull.sway);
+            lean = stored_lean(level_wind, stored_position(record, cell, cell.edge), cull.origin.xyz, up, cull.sway);
         }
         wg_lean = lean;
         atomicStore(&wg_culled, 0u);
