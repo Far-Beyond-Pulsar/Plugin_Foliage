@@ -9,7 +9,7 @@
 //!   type, layer and wind rows SceneDB derives from the authored values; the
 //!   plugin's row join places them (`helio_pass_foliage_place::scene_rows`).
 //!   The wind rows are the foliage api's (`helio_foliage_api::
-//!   WIND_SOURCES_BUFFER`), which water reads too.
+//!   WIND_SOURCES_BUFFER`), which the sky reads too.
 //! - What the engine runs for them, each through a generic registration
 //!   (the engine names no foliage type): the plugin's Helio features
 //!   ([`render_features`]: placement and the G-buffer drawer,

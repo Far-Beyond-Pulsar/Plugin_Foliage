@@ -70,7 +70,8 @@ pub use components::{
 };
 
 /// The buffer the level's wind source rows live in
-/// ([`WIND_SOURCE_ROW_BYTES`]): read by foliage and by water.
+/// ([`WIND_SOURCE_ROW_BYTES`]): read by foliage, and by the sky for its clouds. The wind that blows things
+/// about is the frame's (`helio_frame_api::wind`).
 pub const WIND_SOURCES_BUFFER: &str = "wind_sources";
 
 /// Placement ran: what orders the foliage draws after it (their buffers are

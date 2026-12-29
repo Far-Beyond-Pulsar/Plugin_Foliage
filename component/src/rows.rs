@@ -167,7 +167,7 @@ pub const LEVEL_WIND_SOURCES_BUFFER: &str = "level_wind_sources";
 #[gpu(layout = packed, buffer = "level_wind_sources")]
 pub struct LevelWindSource {
     #[gpu]
-    pub words: [f32; 12],
+    pub words: [f32; 16],
 }
 
 impl LevelWindSource {
@@ -179,6 +179,8 @@ impl LevelWindSource {
             size: word.wind.gust_size,
             carried: word.carried.as_vec3().to_array(),
             epoch: word.epoch,
+            blown: word.blown.as_vec3().to_array(),
+            _pad: 0.0,
         });
         Self {
             words: bytemuck::cast(row),

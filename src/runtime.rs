@@ -33,6 +33,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     p.components()
         .class::<WindComponent>(ClassSpec {
             systems: &[WIND],
+            actor: Some(foliage_component::wind_actor()),
             ..ClassSpec::default()
         })
         .class::<FoliageVolume>(ClassSpec {
