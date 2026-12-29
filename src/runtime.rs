@@ -14,6 +14,11 @@ use pulsar_world_registry::{System, systems::COMPONENTS};
 const WIND: System =
     System::new("pulsar.foliage.wind", foliage_component::step).after(&[COMPONENTS]);
 
+/// Tells the renderer who treads on grass, after everybody moved.
+#[cfg(feature = "gpu")]
+const TRODDEN: System =
+    System::new("pulsar.foliage.trodden", foliage_component::trodden::step).after(&[COMPONENTS]);
+
 /// Everything the plugin registers for a game (and the editor).
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     // Older editors do not know the foliage volume: the first save that adds one to a level
@@ -30,7 +35,11 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
             systems: &[WIND],
             ..ClassSpec::default()
         })
-        .class::<FoliageVolume>(ClassSpec::default());
+        .class::<FoliageVolume>(ClassSpec {
+            #[cfg(feature = "gpu")]
+            systems: &[TRODDEN],
+            ..ClassSpec::default()
+        });
 
     // ── Plant kinds ─────────────────────────────────────────────────────────
 

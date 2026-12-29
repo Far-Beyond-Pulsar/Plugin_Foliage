@@ -163,6 +163,8 @@ const WORKGROUP_SIZE: u32 = 64;
 const PLACE_PART: u32 = 1024;
 /// Parts in a frame at most: every queued tile at the largest candidate grid.
 const MAX_PARTS: u32 = 2 * MAX_QUEUED_TILES * crate::MAX_CANDIDATES_PER_TILE.div_ceil(PLACE_PART);
+/// How far from the eye (m) something is that anybody sees it press grass down.
+const PRESSED_SEEN: f32 = 60.0;
 /// Bytes of a `FoliageInteractorRow` row, and of a gathered one.
 const SOURCE_INTERACTOR_BYTES: u64 =
     std::mem::size_of::<crate::components::FoliageInteractorRow>() as u64;
@@ -576,7 +578,7 @@ impl FoliagePlacePass {
         );
         let gather_uniforms = plain(
             "Foliage Gather Uniforms",
-            48,
+            64,
             wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         );
         // Last frame's answered tiles, then this frame's queried ones: (slot, first query).
@@ -1609,10 +1611,12 @@ impl RenderPass for FoliagePlacePass {
             self.gather_rows = ctx
                 .rows(self.io.interactors)
                 .map_or(0, |h| (h.buffer.size() / SOURCE_INTERACTOR_BYTES) as u32);
-            let mut words = [0u32; 12];
+            let mut words = [0u32; 16];
             words[..4].copy_from_slice(&hi.map(f32::to_bits));
             words[4..8].copy_from_slice(&lo.map(f32::to_bits));
             words[8] = self.gather_rows;
+            let [x, y, z, _] = ctx.camera_data.position_near;
+            words[12..].copy_from_slice(&[x, y, z, PRESSED_SEEN].map(f32::to_bits));
             ctx.write_buffer(&self.gather_uniforms, 0, bytemuck::cast_slice(&words));
         }
         let position_near = ctx.camera_data.position_near;
