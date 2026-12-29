@@ -48,7 +48,9 @@ impl StoredRayPlants {
         parts.sort_unstable();
         parts.dedup();
         let wide = types.iter().filter(|kind| kind.height > 0.0);
-        let spread = wide.map(|kind| kind.radius / kind.height).fold(0.5, f32::max);
+        let spread = wide
+            .map(|kind| kind.radius / kind.height)
+            .fold(0.5, f32::max);
         Self {
             cells,
             plants,
@@ -109,10 +111,19 @@ impl RayPlantSource for StoredRayPlants {
 
     fn groups_near(&self, eye: [f64; 3], radius: f32, out: &mut Vec<RayPlantGroup>) {
         let reach = f64::from(radius) * f64::from(radius);
-        let offered = self.counts().iter().enumerate().filter(|(_, count)| **count > 0);
+        let offered = self
+            .counts()
+            .iter()
+            .enumerate()
+            .filter(|(_, count)| **count > 0);
         out.extend(
             offered
-                .map(|(id, count)| (self.parts[id / self.cells.len()], self.group(id as u32, *count)))
+                .map(|(id, count)| {
+                    (
+                        self.parts[id / self.cells.len()],
+                        self.group(id as u32, *count),
+                    )
+                })
                 .filter(|(ends, group)| {
                     let away = group.distance_squared(eye);
                     away <= reach && share_drawn(*ends, away.sqrt() as f32) > 0.5
@@ -155,11 +166,22 @@ mod tests {
 
     /// A layer of trees (kind 0), bushes (1) and grass (2), its bushes ending at `ends`.
     fn layer(plants: Vec<PlacedInstance>, ends: u32) -> StoredRayPlants {
-        let kind = |radius, height| StoredType { radius, height, ..Default::default() };
+        let kind = |radius, height| StoredType {
+            radius,
+            height,
+            ..Default::default()
+        };
         let types = vec![kind(5.0, 20.0), kind(2.0, 3.0), kind(0.3, 0.4)];
         let file = StoredFoliage::build(128.0, types.clone(), plants);
-        let kinds = ["tree.mesh", "bush.mesh", "grass.mesh"].map(|mesh| ImpostorWant::new(mesh, ""));
-        StoredRayPlants::new(file.cells.into(), file.instances.into(), &types, &[0, ends, ends], kinds.into())
+        let kinds =
+            ["tree.mesh", "bush.mesh", "grass.mesh"].map(|mesh| ImpostorWant::new(mesh, ""));
+        StoredRayPlants::new(
+            file.cells.into(),
+            file.instances.into(),
+            &types,
+            &[0, ends, ends],
+            kinds.into(),
+        )
     }
 
     fn near(layer: &StoredRayPlants, eye: [f64; 3], radius: f32) -> Vec<RayPlantGroup> {
@@ -177,16 +199,41 @@ mod tests {
     #[test]
     fn the_cells_in_range_are_groups_without_their_ground_cover() {
         let at = |x: f64, kind| PlacedInstance::upright(kind, [x, 100.0, 64.0], 0.0, 1.0);
-        let layer = layer(vec![at(10.0, 0), at(20.0, 2), at(30.0, 1), at(1300.0, 0), at(700.0, 2)], 0);
+        let layer = layer(
+            vec![
+                at(10.0, 0),
+                at(20.0, 2),
+                at(30.0, 1),
+                at(1300.0, 0),
+                at(700.0, 2),
+            ],
+            0,
+        );
         let eye = [64.0, 110.0, 64.0];
-        assert_eq!(near(&layer, eye, 1.0).iter().map(|g| g.count).collect::<Vec<_>>(), [2], "the eye is in the first");
+        assert_eq!(
+            near(&layer, eye, 1.0)
+                .iter()
+                .map(|g| g.count)
+                .collect::<Vec<_>>(),
+            [2],
+            "the eye is in the first"
+        );
         let all = near(&layer, eye, 5000.0);
         assert_eq!(all.len(), 2, "a cell of grass alone is none");
         let far = all.iter().find(|g| g.count == 1).unwrap();
         let away = far.distance_squared(eye).sqrt() as f32;
         assert!(away < 1280.0 - 64.0, "its crowns reach over its edge");
-        assert_eq!((near(&layer, eye, away - 0.5).len(), near(&layer, eye, away + 0.5).len()), (1, 2));
-        let kinds: Vec<_> = plants_of(&layer, &near(&layer, eye, 1.0)[0]).iter().map(|p| p.kind).collect();
+        assert_eq!(
+            (
+                near(&layer, eye, away - 0.5).len(),
+                near(&layer, eye, away + 0.5).len()
+            ),
+            (1, 2)
+        );
+        let kinds: Vec<_> = plants_of(&layer, &near(&layer, eye, 1.0)[0])
+            .iter()
+            .map(|p| p.kind)
+            .collect();
         assert_eq!(kinds, [0, 1]);
         let mut none = Vec::new();
         layer.plants_of(99, &mut none);
@@ -198,23 +245,42 @@ mod tests {
     fn a_plant_stands_where_and_as_its_record_says() {
         let placed = [
             PlacedInstance::upright(0, [3.0, 100.0, 5.0], 90.0, 1.5),
-            PlacedInstance::new(1, [40.0, 104.0, 9.0], Quat::from_rotation_x(0.3), Vec3::splat(2.0)),
-            PlacedInstance::new(0, [90.0, 130.0, 77.0], Quat::from_rotation_x(3.0), Vec3::new(1.0, 2.0, 0.5)),
+            PlacedInstance::new(
+                1,
+                [40.0, 104.0, 9.0],
+                Quat::from_rotation_x(0.3),
+                Vec3::splat(2.0),
+            ),
+            PlacedInstance::new(
+                0,
+                [90.0, 130.0, 77.0],
+                Quat::from_rotation_x(3.0),
+                Vec3::new(1.0, 2.0, 0.5),
+            ),
         ];
         let layer = layer(placed.to_vec(), 0);
         let mut found = Vec::new();
         for group in near(&layer, [64.0, 110.0, 64.0], 500.0) {
             for plant in plants_of(&layer, &group) {
-                found.push((DVec3::from_array(group.origin) + Vec3::from_array(plant.position).as_dvec3(), plant));
+                found.push((
+                    DVec3::from_array(group.origin) + Vec3::from_array(plant.position).as_dvec3(),
+                    plant,
+                ));
             }
         }
         assert_eq!(found.len(), 3);
         for plant in &placed {
-            let nearest = |(at, _): &&(DVec3, RayPlant)| at.distance(DVec3::from_array(plant.position)) < 0.02;
+            let nearest = |(at, _): &&(DVec3, RayPlant)| {
+                at.distance(DVec3::from_array(plant.position)) < 0.02
+            };
             let (_, ray) = found.iter().find(nearest).expect("it is offered");
             assert_eq!(ray.kind, u32::from(plant.kind));
             let turned = Mat3::from_cols_array_2d(&ray.axes);
-            assert!(turned.abs_diff_eq(plant.matrix(), 0.02), "{turned} is not {}", plant.matrix());
+            assert!(
+                turned.abs_diff_eq(plant.matrix(), 0.02),
+                "{turned} is not {}",
+                plant.matrix()
+            );
         }
     }
 
@@ -222,10 +288,21 @@ mod tests {
     #[test]
     fn a_kind_leaves_where_it_leaves_the_picture() {
         let at = |x: f64, kind| PlacedInstance::upright(kind, [x, 0.0, 64.0], 0.0, 1.0);
-        let layer = layer(vec![at(10.0, 0), at(30.0, 1), at(50.0, 1)], pack_draw_ends(100.0, 300.0));
+        let layer = layer(
+            vec![at(10.0, 0), at(30.0, 1), at(50.0, 1)],
+            pack_draw_ends(100.0, 300.0),
+        );
         let kinds_at = |up: f64| {
             let groups = near(&layer, [64.0, up, 64.0], 5000.0);
-            groups.iter().map(|g| plants_of(&layer, g).iter().map(|p| p.kind).collect::<Vec<_>>()).collect::<Vec<_>>()
+            groups
+                .iter()
+                .map(|g| {
+                    plants_of(&layer, g)
+                        .iter()
+                        .map(|p| p.kind)
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
         };
         assert_eq!(kinds_at(10.0), [vec![0], vec![1, 1]]);
         assert_eq!(kinds_at(400.0), [vec![0]]);

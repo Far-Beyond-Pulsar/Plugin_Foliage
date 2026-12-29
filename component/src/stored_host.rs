@@ -360,7 +360,12 @@ fn offers_of(
 }
 
 /// Offers the layer's plants and canopy to the ray scene while it is shown, and takes them back while hidden.
-fn offer(world: &mut World, entity: Entity, (plants, canopy): &(RayPlants, CanopyVolumes), shown: bool) {
+fn offer(
+    world: &mut World,
+    entity: Entity,
+    (plants, canopy): &(RayPlants, CanopyVolumes),
+    shown: bool,
+) {
     if shown {
         world.insert(entity, plants.clone());
         world.insert(entity, canopy.clone());
@@ -815,8 +820,14 @@ mod tests {
         assert!(wants.differs(&world));
         let layers = wants.apply(&mut world);
         assert_eq!(layers.len(), 2);
-        assert!(world.get::<CanopyVolumes>(a).is_some() && world.get::<RayPlants>(a).is_some(), "offered to the ray scene");
-        let on_a = &world.get::<ImpostorWants>(a).expect("wants on the layer's entity").0;
+        assert!(
+            world.get::<CanopyVolumes>(a).is_some() && world.get::<RayPlants>(a).is_some(),
+            "offered to the ray scene"
+        );
+        let on_a = &world
+            .get::<ImpostorWants>(a)
+            .expect("wants on the layer's entity")
+            .0;
         assert_eq!(on_a.len(), 2, "one a type, not one a plant");
         assert_eq!(on_a[0].mesh_asset(), "assets/tree.mesh");
         assert_eq!(on_a[1].mesh_asset(), "assets/rock.mesh");
@@ -840,7 +851,10 @@ mod tests {
         assert!(wants.differs(&world));
         wants.apply(&mut world);
         assert!(world.get::<ImpostorWants>(b).is_none());
-        assert!(world.get::<CanopyVolumes>(b).is_none() && world.get::<RayPlants>(b).is_none(), "taken back with the layer");
+        assert!(
+            world.get::<CanopyVolumes>(b).is_none() && world.get::<RayPlants>(b).is_none(),
+            "taken back with the layer"
+        );
         assert!(world.get::<ImpostorWants>(a).is_some());
     }
 
@@ -913,15 +927,28 @@ mod tests {
             let layers = wants.apply(&mut world);
             assert_eq!(layers.len(), 1, "still held");
             assert!(shown_rows(&layers).is_empty(), "nothing is visited");
-            assert!(world.get::<CanopyVolumes>(layer_entity).is_none() && world.get::<RayPlants>(layer_entity).is_none(), "nothing is traced");
-            assert!(world.get::<ImpostorWants>(layer_entity).unwrap().0[0].is(&first), "the atlas stays wanted");
+            assert!(
+                world.get::<CanopyVolumes>(layer_entity).is_none()
+                    && world.get::<RayPlants>(layer_entity).is_none(),
+                "nothing is traced"
+            );
+            assert!(
+                world.get::<ImpostorWants>(layer_entity).unwrap().0[0].is(&first),
+                "the atlas stays wanted"
+            );
             assert!(!wants.differs(&world));
 
             world.insert(hidden, Visibility::default());
             assert!(wants.differs(&world), "showing is a change");
             assert_eq!(shown_rows(&wants.apply(&mut world)), [layer_entity.index()]);
-            assert!(world.get::<CanopyVolumes>(layer_entity).is_some() && world.get::<RayPlants>(layer_entity).is_some());
-            assert!(world.get::<ImpostorWants>(layer_entity).unwrap().0[0].is(&first), "not asked for again");
+            assert!(
+                world.get::<CanopyVolumes>(layer_entity).is_some()
+                    && world.get::<RayPlants>(layer_entity).is_some()
+            );
+            assert!(
+                world.get::<ImpostorWants>(layer_entity).unwrap().0[0].is(&first),
+                "not asked for again"
+            );
         }
     }
 
