@@ -42,8 +42,10 @@ pub const PLACE_SNIPPETS: [helio_core::shader::ShaderSnippet; 3] = [
     crate::GROUND_SNIPPET,
 ];
 /// The snippets `foliage_interactors.wgsl` is compiled with.
-pub const INTERACTOR_SNIPPETS: [helio_core::shader::ShaderSnippet; 1] =
-    [helio_scene_join::SCENE_JOIN_COMMON_SNIPPET];
+pub const INTERACTOR_SNIPPETS: [helio_core::shader::ShaderSnippet; 2] = [
+    helio_scene_join::SCENE_JOIN_COMMON_SNIPPET,
+    helio_foliage_api::PRESS_SNIPPET,
+];
 /// The snippets `foliage_cull.wgsl` is compiled with.
 pub const CULL_SNIPPETS: [helio_core::shader::ShaderSnippet; 5] = [
     crate::COMMON_SNIPPET,
@@ -165,11 +167,22 @@ const PLACE_PART: u32 = 1024;
 const MAX_PARTS: u32 = 2 * MAX_QUEUED_TILES * crate::MAX_CANDIDATES_PER_TILE.div_ceil(PLACE_PART);
 /// How far from the eye (m) something is that anybody sees it press grass down.
 const PRESSED_SEEN: f32 = 60.0;
+/// How far from it (m) trails are laid: whoever walks up finds them, and whoever looks
+/// down from a height sees them.
+const TRAILS_LAID: f32 = 250.0;
 /// Bytes of a `FoliageInteractorRow` row, and of a gathered one.
 const SOURCE_INTERACTOR_BYTES: u64 =
     std::mem::size_of::<crate::components::FoliageInteractorRow>() as u64;
 /// Bytes of a gathered interactor (`Interactor` in foliage_interactors.wgsl).
 pub const INTERACTOR_BYTES: u64 = 48;
+/// Bytes before the gathered interactors: their count, and the cell of the trail the
+/// frame's origin is in.
+pub const INTERACTORS_HEADER_BYTES: u64 = 48;
+/// The cells of the trail (`FOLIAGE_TRAIL_CELLS` in foliage_press.wgsl), about 1.5 km of
+/// somebody's steps, how large one is (m, `FOLIAGE_TRAIL_CELL`) and its bytes.
+pub const TRAIL_CELLS: u64 = 131_072;
+pub const TRAIL_CELL: f64 = 0.2;
+pub const TRAIL_CELL_BYTES: u64 = 12;
 
 /// Foliage residency in bands, GPU placement on a ground, tile/cluster culling and
 /// per-LOD compaction.
@@ -213,8 +226,9 @@ pub struct FoliagePlacePass {
     pub bands_buffer: Arc<wgpu::Buffer>,
 
     /// This frame's interactors (`FoliageInteractorRow` rows with a radius) in
-    /// render space, for the draw: a count, then at most [`FOLIAGE_MAX_INTERACTORS`]
-    /// rows of [`INTERACTOR_BYTES`] (`Interactors` in foliage_interactors.wgsl).
+    /// render space, for the draw: a header, then at most [`FOLIAGE_MAX_INTERACTORS`]
+    /// rows of [`INTERACTOR_BYTES`], then the trail, which stays from frame to frame
+    /// (`Interactors` in foliage_interactors.wgsl).
     pub interactors: Arc<wgpu::Buffer>,
 
     /// The wind this frame's foliage sways in (a `FrameWind`), resolved once per frame
@@ -374,6 +388,17 @@ pub struct FoliagePlacePass {
     queue_scratch: Vec<[u32; 2]>,
 }
 
+/// The cell of the trail `origin` is in, and where in it, as the shaders read them. Cells
+/// further than an i32 counts are counted round: nobody sees two that far apart.
+pub fn trail_origin(origin: DVec3) -> [u32; 8] {
+    let cells = origin / TRAIL_CELL;
+    let cell = cells.floor();
+    let within = (cells - cell).as_vec3();
+    let [x, y, z] = cell.to_array().map(|c| c as i64 as u32);
+    let [u, v, w] = within.to_array().map(f32::to_bits);
+    [x, y, z, 0, u, v, w, 0]
+}
+
 impl FoliagePlacePass {
     /// Create the pass for `quality`'s range and the default density.
     pub fn new(
@@ -513,7 +538,9 @@ impl FoliagePlacePass {
         let counters = storage("Foliage Counters", FOLIAGE_COUNTER_COUNT as u64 * 4, copy);
         let interactors = storage(
             "Foliage Interactors",
-            16 + u64::from(FOLIAGE_MAX_INTERACTORS) * INTERACTOR_BYTES,
+            INTERACTORS_HEADER_BYTES
+                + u64::from(FOLIAGE_MAX_INTERACTORS) * INTERACTOR_BYTES
+                + TRAIL_CELLS * TRAIL_CELL_BYTES,
             wgpu::BufferUsages::COPY_DST,
         );
         let wind = storage(
@@ -1615,9 +1642,16 @@ impl RenderPass for FoliagePlacePass {
             words[..4].copy_from_slice(&hi.map(f32::to_bits));
             words[4..8].copy_from_slice(&lo.map(f32::to_bits));
             words[8] = self.gather_rows;
+            // The draw's clock (`FoliageGlobals::clock`).
+            let before = ctx.time - ctx.time_delta;
+            words[9..12].copy_from_slice(&[ctx.time, before, TRAILS_LAID].map(f32::to_bits));
             let [x, y, z, _] = ctx.camera_data.position_near;
             words[12..].copy_from_slice(&[x, y, z, PRESSED_SEEN].map(f32::to_bits));
             ctx.write_buffer(&self.gather_uniforms, 0, bytemuck::cast_slice(&words));
+            if self.gather_rows > 0 {
+                let words = trail_origin(world_origin);
+                ctx.write_buffer(&self.interactors, 16, bytemuck::cast_slice(&words));
+            }
         }
         let position_near = ctx.camera_data.position_near;
         let camera = glam::Vec3::new(position_near[0], position_near[1], position_near[2]);
@@ -2027,7 +2061,7 @@ impl RenderPass for FoliagePlacePass {
         encoder.clear_buffer(&self.counters, 0, None);
 
         // This frame's interactors, gathered from wherever their rows are.
-        encoder.clear_buffer(&self.interactors, 0, Some(16));
+        encoder.clear_buffer(&self.interactors, 0, Some(4));
         if self.gather_rows > 0 {
             let source = ctx
                 .rows(self.io.interactors)

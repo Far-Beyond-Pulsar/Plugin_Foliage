@@ -651,8 +651,9 @@ pub struct GpuFoliageType {
     /// every field after this one. See the struct's WGSL mirroring section.
     pub wind_response: [f32; 3],
 
-    /// Interaction recovery constant. Larger is stiffer, i.e. it snaps back faster;
-    /// the interaction field's decay uses `tau` derived from this.
+    /// How little feet and wheels press it down, and how soon it stands again: at 1 it
+    /// lies flat and takes five minutes (`FOLIAGE_TRAIL_RISES` in foliage_press.wgsl), at
+    /// 6 a sixth of both.
     pub interaction_stiffness: f32,
 
     /// Index into the scene material table.

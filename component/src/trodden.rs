@@ -18,15 +18,16 @@ use pulsar_world_registry::systems::SystemContext;
 
 use crate::PressesGrassRow;
 
-/// Grass further than its foot that a leg pushes aside, and that a tire or a body does (m).
+/// Grass further than its foot that a leg pushes aside, and that a tire or a body does (m): a
+/// tuft lies over that has its root beside them.
 const LEG: f32 = 0.35;
-const SIDE: f32 = 0.15;
+const SIDE: f32 = 0.25;
 /// What presses with this many newtons lays grass flat.
 const FLAT: f32 = 300.0;
-/// Seconds of its track that stay down, and at most how many metres: it is drawn as if it had
-/// been straight.
-const WAKE: f32 = 2.5;
-const LONGEST: f32 = 8.0;
+/// Seconds in which grass behind it springs back to what the trail keeps, and at most how many
+/// metres of its track that are: it is drawn as if it had been straight.
+const WAKE: f32 = 1.0;
+const LONGEST: f32 = 4.0;
 /// Seconds in which grass behind who stopped gets up.
 const RISES: f32 = 1.0;
 /// Seconds between two steps, at most, of somebody who is still walking.
@@ -277,7 +278,7 @@ mod tests {
         };
         assert!((at - meadow.at).length() < 0.05, "{at}, not {}", meadow.at);
         assert!((speed - 1.4).abs() < 0.05, "{speed} m/s");
-        assert!((track - 3.5).abs() < 0.2, "{track} m");
+        assert!((track - 1.4).abs() < 0.1, "{track} m");
         // In the air it is not on the grass.
         meadow.at.y += 1.0;
         meadow.frame();
