@@ -3,18 +3,19 @@
 use super::*;
 
 impl WindComponent {
-    /// The foliage passes' wind row: direction (normalised), speed and
-    /// gusts, marked as the level's (`GpuWind::_pad`). The whole row is zero
+    /// The foliage passes' wind row, of the wind that it is now: direction
+    /// (normalised), speed and gusts, marked as the level's (`GpuWind::_pad`). The whole row is zero
     /// while disabled.
     pub fn to_row(&self) -> helio_pass_foliage_place::GpuWind {
         if !self.enabled {
             return bytemuck::Zeroable::zeroed();
         }
+        let now = self.now();
         let mut row = helio_pass_foliage_place::Wind {
-            direction: glam::Vec3::from_array(self.direction),
-            speed: self.speed.max(0.0),
-            gust_amplitude: self.gust_amplitude.max(0.0),
-            gust_frequency: self.gust_frequency.max(0.0),
+            direction: now.velocity.normalize_or(glam::Vec3::X),
+            speed: now.velocity.length(),
+            gust_amplitude: now.gust_amplitude,
+            gust_frequency: now.gust_frequency,
             turbulence_scale: self.turbulence_scale.max(0.0),
         }
         .to_gpu();
@@ -46,6 +47,18 @@ mod tests {
             1.0,
             "a calm wind is still the level's wind"
         );
+        let stormy = WindComponent {
+            weathers: Some(glam::Vec3::new(0.0, 0.0, -10.0)),
+            ..wind.clone()
+        };
+        let row = stormy.to_row();
+        assert_eq!(row.direction_speed, [0.0, 0.0, -1.0, 10.0]);
+        assert_eq!(stormy.now().gust_frequency, 0.5, "twice as fast");
+        let own = WindComponent {
+            follows_weather: false,
+            ..stormy
+        };
+        assert_eq!(own.to_row().direction_speed, wind.to_row().direction_speed);
         let off = WindComponent {
             enabled: false,
             ..Default::default()

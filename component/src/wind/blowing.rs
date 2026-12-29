@@ -5,13 +5,21 @@
 //! wind changes and from time to time ([`TOLD_EVERY`]); in between the frame's
 //! clock carries them on.
 
+use engine_backend::scene::level_streaming::sources::streaming_sources;
 use glam::DVec3;
 use pulsar_air::Wind;
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::SystemContext;
 
+use crate::WindComponent;
+
 /// Seconds between two words on where the gusts are.
 const TOLD_EVERY: f64 = 10.0;
+/// Seconds between two looks at the weather. In that time its wind changes by
+/// less than a gust, also where days pass in minutes.
+const ASKED_EVERY: f64 = 1.0;
+/// A wind that changed by less (m/s) is the same.
+const SHOWS: f32 = 0.05;
 
 /// The level's wind as it blows, on its component's instance. Never saved.
 #[derive(Clone, Debug, Default)]
@@ -22,6 +30,8 @@ pub struct WindBlows {
     epoch: u32,
     told: Option<Wind>,
     since_word: f64,
+    /// Since the weather was asked for its wind. None before it was.
+    since_asked: Option<f64>,
 }
 
 /// What the renderer is told.
@@ -53,6 +63,40 @@ impl WindBlows {
     }
 }
 
+/// Gives the wind `instance` that of the weather where the game is seen from, if
+/// it follows it, when it is time.
+fn follow(world: &mut World, instance: Entity, seconds: f64) {
+    let Some((follows, was)) = world
+        .get::<WindComponent>(instance)
+        .map(|wind| (wind.follows_weather, wind.weathers))
+    else {
+        return;
+    };
+    if let Some(mut blows) = world.get_mut::<WindBlows>(instance) {
+        let since = blows.since_asked.map(|since| since + seconds);
+        let is_time = since.is_none_or(|since| since >= ASKED_EVERY);
+        blows.since_asked = Some(since.filter(|_| !is_time).unwrap_or(0.0));
+        if !is_time && follows == was.is_some() {
+            return;
+        }
+    }
+    let weather = follows.then(|| {
+        let seen_from = *streaming_sources(world).first()?;
+        pulsar_air::weather::at(world, DVec3::from_array(seen_from.position))
+    });
+    let now = weather
+        .flatten()
+        .map(|weather| weather.wind)
+        .filter(|wind| wind.is_finite());
+    let is_same = match (was, now) {
+        (Some(was), Some(now)) => was.distance(now) < SHOWS,
+        (was, now) => was == now,
+    };
+    if !is_same && let Some(mut wind) = world.get_mut::<WindComponent>(instance) {
+        wind.weathers = now;
+    }
+}
+
 /// How far the gusts of the level's wind have gone (`pulsar_air`), m.
 pub fn carried(world: &World) -> DVec3 {
     crate::blowing_instance(world)
@@ -74,12 +118,16 @@ pub fn step(ctx: &mut SystemContext<'_>) {
         world.remove::<WindBlows>(instance);
         tell(world, instance, None);
     }
-    let (Some(instance), Some(wind)) = (blowing, crate::blowing(world)) else {
+    let Some(instance) = blowing else {
         return;
     };
     if world.get::<WindBlows>(instance).is_none() {
         world.insert(instance, WindBlows::default());
     }
+    follow(world, instance, f64::from(ctx.delta_seconds));
+    let Some(wind) = crate::blowing(world) else {
+        return;
+    };
     let word = world
         .get_mut::<WindBlows>(instance)
         .and_then(|mut blows| blows.go_on(wind, f64::from(ctx.delta_seconds)));

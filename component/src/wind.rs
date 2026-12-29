@@ -34,6 +34,11 @@ pub const WIND_CLASS_NAME: &str = "WindComponent";
 pub struct WindComponent {
     #[property(category = "Wind")]
     pub enabled: bool,
+    /// Where the sky's weather is simulated, the wind is the weather's: its
+    /// direction and speed where the player is. The gusts then go as much
+    /// faster as it blows harder than the speed below.
+    #[property(category = "Wind")]
+    pub follows_weather: bool,
     /// World-space direction the wind blows toward (need not be
     /// normalised).
     #[property(category = "Wind")]
@@ -52,17 +57,42 @@ pub struct WindComponent {
     /// them smaller, 0 makes every plant gust together.
     #[property(min = 0.0, max = 2.0, step = 0.01, category = "Wind")]
     pub turbulence_scale: f32,
+    /// The weather's wind, m/s, while this follows it ([`step`]). No level has
+    /// it.
+    #[serde(skip)]
+    pub weathers: Option<glam::Vec3>,
 }
 
 impl Default for WindComponent {
     fn default() -> Self {
         Self {
             enabled: true,
+            follows_weather: true,
             direction: [1.0, 0.0, 0.35],
             speed: 2.0,
             gust_amplitude: 0.6,
             gust_frequency: 0.25,
             turbulence_scale: 0.05,
+            weathers: None,
+        }
+    }
+}
+
+impl WindComponent {
+    /// The wind that it is now: the weather's while it follows that, or its own.
+    pub fn now(&self) -> pulsar_air::Wind {
+        let direction = glam::Vec3::from_array(self.direction).normalize_or(glam::Vec3::X);
+        let speed = self.speed.max(0.0);
+        let weathers = self.weathers.filter(|_| self.follows_weather);
+        // Gusts go with the air: half as fast in half the wind.
+        let faster = weathers
+            .filter(|_| speed > 0.0)
+            .map_or(1.0, |wind| wind.length() / speed);
+        pulsar_air::Wind {
+            velocity: weathers.unwrap_or(direction * speed),
+            gust_amplitude: self.gust_amplitude.max(0.0),
+            gust_frequency: self.gust_frequency.max(0.0) * faster,
+            gust_size: helio_foliage_api::gust_size(self.turbulence_scale),
         }
     }
 }
