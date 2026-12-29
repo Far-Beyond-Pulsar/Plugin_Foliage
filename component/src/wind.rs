@@ -11,11 +11,17 @@
 //!
 //! SceneDB derives a `GlobalWindSourceRow` (`environment_rows`) from the
 //! authored value; the environment join places it as the foliage passes'
-//! wind row (`"foliage_wind"`). How the wind moves over time is the
-//! renderer's frame clock, not part of the row.
+//! wind row (`"foliage_wind"`).
+//!
+//! Its gusts travel, for all that it blows about ([`step`]): the renderer's
+//! frame has them from here (`helio_frame_api::wind`), and a game asks
+//! `pulsar_air`.
 
+mod blowing;
 #[cfg(feature = "gpu")]
 mod row;
+pub(crate) use blowing::Word;
+pub use blowing::{WindBlows, carried, step};
 
 use engine_class_derive::{engine_class, world_component};
 
@@ -35,14 +41,15 @@ pub struct WindComponent {
     /// Base wind speed in m/s; 0 is calm.
     #[property(min = 0.0, max = 60.0, step = 0.1, category = "Wind")]
     pub speed: f32,
-    /// Peak additional sway during a gust, as a multiple of the base sway.
+    /// What the strongest gust adds to the wind, as a multiple of it.
     #[property(min = 0.0, max = 10.0, step = 0.01, category = "Wind")]
     pub gust_amplitude: f32,
-    /// Gusts per second.
+    /// Gusts per second, at one place. With their size it says how fast they
+    /// travel.
     #[property(min = 0.0, max = 5.0, step = 0.01, category = "Wind")]
     pub gust_frequency: f32,
-    /// Spatial frequency of the gust fronts in 1/m: larger makes them
-    /// smaller and more chaotic, 0 makes every plant gust together.
+    /// How close the gusts are, in 1/m: 0.05 is one every 20 m, larger makes
+    /// them smaller, 0 makes every plant gust together.
     #[property(min = 0.0, max = 2.0, step = 0.01, category = "Wind")]
     pub turbulence_scale: f32,
 }

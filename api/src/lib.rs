@@ -30,7 +30,7 @@
 //!
 //! Anything holding a GPU resource, and anything with per-frame state. Buffers, bind
 //! groups and residency bookkeeping belong to `helio-pass-foliage-place`. The SceneDB rows
-//! ([`components`]) and the shared WGSL ([`COMMON_SNIPPET`], [`WIND_SNIPPET`], [`GROUND_SNIPPET`]) live here
+//! ([`components`]) and the shared WGSL ([`COMMON_SNIPPET`], [`SWAY_SNIPPET`], [`GROUND_SNIPPET`]) live here
 //! too: what a feature that grows foliage on its ground (a voxel terrain) or draws it
 //! reads, without depending on the foliage passes.
 
@@ -82,19 +82,32 @@ pub const FOLIAGE_DRAWS: helio_core::graph::ports::Contract<helio_core::graph::p
         "helio.foliage.draws",
     );
 
-/// Marker opting a shader into [`WIND`]. Must appear in the source.
+/// Metres between two gusts of a wind whose gusts are this close (1/m), whole
+/// (`foliage_wind_resolve.wgsl` has the same for a plant type's own wind). At 0
+/// they are so wide that all that is in sight gusts together.
+pub fn gust_size(turbulence_scale: f32) -> f32 {
+    (1.0 / turbulence_scale.max(0.001))
+        .round_ties_even()
+        .max(1.0)
+}
+
+/// Marker opting a shader into [`WIND_SNIPPET`].
 pub const WIND_MARKER: &str = "//!use helio_foliage_wind";
 
-/// The three-band foliage wind model and the `Wind` uniform layout, as a
-/// `helio-core` shader snippet (see `helio_core::shader::ShaderSnippet`).
-pub const WIND: &str = include_str!("shaders/foliage_wind.wgsl");
-
-/// [`helio_core::shader::ShaderSnippet`] for [`WIND`]. Passed explicitly to
-/// `helio_core::shader::resolve_with`/`module_with` by any shader opting in
-/// via [`WIND_MARKER`] — `helio-core` itself never names this snippet.
+/// `Wind`, the WGSL of a wind's source row ([`FoliageWindRow`]).
 #[cfg(feature = "gpu")]
 pub const WIND_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!(WIND_MARKER, "shaders/foliage_wind.wgsl");
+
+/// Marker opting a shader into [`SWAY_SNIPPET`].
+pub const SWAY_MARKER: &str = "//!use helio_foliage_sway";
+
+/// How a plant moves in the frame's wind, in three bands
+/// (`helio_wind_offset_pair`). Needs the frame's wind
+/// (`helio_frame_api::wind::SNIPPET`).
+#[cfg(feature = "gpu")]
+pub const SWAY_SNIPPET: helio_core::shader::ShaderSnippet =
+    helio_core::wgsl_snippet!(SWAY_MARKER, "shaders/foliage_sway.wgsl");
 
 /// Marker opting a shader into [`COMMON`]. Must appear in the source.
 pub const COMMON_MARKER: &str = "//!use helio_foliage_common";

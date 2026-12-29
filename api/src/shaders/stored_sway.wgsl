@@ -1,7 +1,7 @@
 // How a stored plant leans in the level's wind: the plant tier of the wind (the whole plant), one
 // rule for every representation of it, so its geometry and its impostor move alike and the
 // hand-over between them does not jump. The motion is the sway band of the foliage wind model
-// (`//!use helio_foliage_wind`, which this needs), read at the plant's root: a shear about the base,
+// (`//!use helio_foliage_sway`, which this needs), read at the plant's root: a shear about the base,
 // each point moving by `lean` a metre of its height along the plant's own upright axis, square to that
 // axis: a standing plant's top goes with the wind, and so does the tip of one that hangs. A shear is a linear map, so a
 // drawer gets it from the plant's model and normal matrices alone, and last frame's lean gives the
@@ -30,8 +30,8 @@ fn stored_lean_limit(offset: vec2<f32>, up: vec3<f32>) -> vec3<f32> {
 // The lean of the plant rooted at `root` (world metres, so the pattern does not step with the frame's
 // origin). `clock`: x the wind clock t, y the previous frame's, z `foliage.stored_sway` (0: no wind
 // blows or the setting is off; the clock is then not read). `up`: `stored_up`, of any length.
-fn stored_lean(wind: Wind, root: vec3<f32>, up: vec3<f32>, clock: vec4<f32>) -> StoredLean {
-    if !(clock.z > 0.0) || wind.direction_speed.w <= 0.0 {
+fn stored_lean(wind: FrameWind, root: vec3<f32>, up: vec3<f32>, clock: vec4<f32>) -> StoredLean {
+    if !(clock.z > 0.0) || all(wind.velocity == vec3<f32>(0.0)) {
         return StoredLean(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0));
     }
     let axis = up / max(length(up), 1e-12);

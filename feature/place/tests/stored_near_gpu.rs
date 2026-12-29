@@ -268,7 +268,7 @@ fn run_listed(
     let type_atlas = upload(device, "type atlas", &type_atlas);
     let ready = upload(device, "ready", &ready);
     // Still air.
-    let wind = upload(device, "wind", &[0.0f32; 12]);
+    let wind = upload(device, "wind", &[0.0f32; 28]);
 
     let buffers = StoredNearBuffers::new(device, rows);
     queue.write_buffer(

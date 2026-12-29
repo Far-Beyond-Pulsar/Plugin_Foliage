@@ -3,7 +3,8 @@
 //!use helio_foliage_stored_visible
 //!use helio_foliage_stored_geometry
 //!use helio_foliage_stored_layers
-//!use helio_foliage_wind
+//!use frame_wind
+//!use helio_foliage_sway
 //!use helio_foliage_stored_sway
 //!use mesh_owned_geometry
 //!use mesh_impostor_ready
@@ -78,7 +79,7 @@ struct NearUniforms {
 // The cull's near list: a header, then the index in `visible` of each plant listed with CLASS_NEAR.
 @group(0) @binding(19) var<storage, read> near_list: array<u32>;
 // The level's wind (the foliage placement's resolved row).
-@group(0) @binding(20) var<storage, read> level_wind: Wind;
+@group(0) @binding(20) var<storage, read> level_wind: FrameWind;
 
 const LANES: u32 = 64u;
 const GROUPS_X: u32 = 65535u;

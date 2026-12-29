@@ -1,7 +1,8 @@
 //!use gbuffer_output
 //!use frame_surface
 //!use helio_prelude
-//!use helio_foliage_wind
+//!use frame_wind
+//!use helio_foliage_sway
 //!use helio_foliage_common
 //!use frame_hash
 //!use portal_chain
@@ -148,7 +149,7 @@ struct FoliageLod {
 
 @group(0) @binding(0) var<storage, read> cameras: array<Camera, 2>;
 @group(0) @binding(1) var<uniform> globals: FoliageGlobals;
-@group(0) @binding(2) var<storage, read> wind: Wind;
+@group(0) @binding(2) var<storage, read> wind: FrameWind;
 @group(0) @binding(3) var<storage, read> foliage_types: array<FoliageType>;
 @group(0) @binding(4) var<storage, read> blade_arena: array<BladeInstance>;
 @group(0) @binding(5) var<storage, read> tile_table: array<FoliageTile>;

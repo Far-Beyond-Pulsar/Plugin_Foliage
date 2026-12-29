@@ -355,6 +355,7 @@ impl Feature for FoliageFeature {
                             .place
                             .set_stored_wind(build.env.shared(StoredWind::default).clone());
                     }
+                    helio_frame_api::wind::request(build)?;
                     build
                         .graph
                         .add_pass(Box::new(FoliagePlaceNode::new(passes.place)));

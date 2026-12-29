@@ -1264,8 +1264,9 @@ fn layout_0(device: &wgpu::Device, label: &str, boxes: bool) -> wgpu::BindGroupL
 
 /// The snippets the foliage G-buffer module (draw and boxes) includes (the
 /// pass and the shader validation test share this list, so they cannot drift).
-pub const SHADER_SNIPPETS: [helio_core::shader::ShaderSnippet; 6] = [
-    helio_pass_foliage_place::WIND_SNIPPET,
+pub const SHADER_SNIPPETS: [helio_core::shader::ShaderSnippet; 7] = [
+    helio_frame_api::wind::SNIPPET,
+    helio_foliage_api::SWAY_SNIPPET,
     helio_pass_foliage_place::COMMON_SNIPPET,
     helio_frame_api::sampling::HASH_SNIPPET,
     helio_frame_api::gbuffer::OUTPUT_SNIPPET,

@@ -59,6 +59,9 @@ serde_json = { workspace = true }
 # The row join suite (`tests/scene_rows.rs`): the engine's join harness.
 helio = { workspace = true }
 helio-core = { workspace = true }
+# The level's wind in the frame, against the game's (`tests/scene_rows.rs`).
+helio-frame-api = { workspace = true }
+pulsar_events = { workspace = true }
 helio-scene-join = { workspace = true }
 wgpu = { workspace = true }
 bytemuck = { workspace = true }

@@ -83,9 +83,7 @@ pub(crate) fn gpu_type(
 
 /// The component's own wind. Its `_pad[0]` is 1 when the component opts
 /// out of the level's global wind (`use_global_wind` off): the environment
-/// join gives such a component's wind precedence over the global one. The
-/// wind clock (`time_prev_time`) is unused: the foliage passes read the
-/// renderer's frame clock.
+/// join gives such a component's wind precedence over the global one.
 pub(crate) fn wind(component: &PlantType) -> helio_pass_foliage_place::GpuWind {
     let mut wind = helio_pass_foliage_place::Wind {
         direction: glam::Vec3::from_array(component.wind.wind_direction),
@@ -97,7 +95,6 @@ pub(crate) fn wind(component: &PlantType) -> helio_pass_foliage_place::GpuWind {
         gust_amplitude: component.wind.gust_amplitude,
         gust_frequency: component.wind.gust_frequency,
         turbulence_scale: component.wind.turbulence_scale,
-        ..Default::default()
     }
     .to_gpu();
     wind._pad[0] = if component.wind.use_global_wind {

@@ -473,7 +473,7 @@ pub const STORED_ATLAS_SNIPPET: helio_core::shader::ShaderSnippet =
 /// Marker opting a shader into [`STORED_SWAY_SNIPPET`].
 pub const STORED_SWAY_MARKER: &str = "//!use helio_foliage_stored_sway";
 /// How a stored plant leans in the level's wind (`stored_lean`, `stored_lean_model`,
-/// `stored_lean_normal`). Needs [`crate::WIND_SNIPPET`].
+/// `stored_lean_normal`). Needs [`crate::SWAY_SNIPPET`].
 #[cfg(feature = "gpu")]
 pub const STORED_SWAY_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!(STORED_SWAY_MARKER, "shaders/stored_sway.wgsl");

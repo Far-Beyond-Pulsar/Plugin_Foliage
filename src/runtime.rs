@@ -8,6 +8,11 @@ use foliage_component::{
     WIND_CLASS_NAME, WindComponent,
 };
 use helio_foliage_api::FoliageKind;
+use pulsar_world_registry::{System, systems::COMPONENTS};
+
+/// Carries the wind's gusts on, after the scripts changed it.
+const WIND: System =
+    System::new("pulsar.foliage.wind", foliage_component::step).after(&[COMPONENTS]);
 
 /// Everything the plugin registers for a game (and the editor).
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
@@ -21,7 +26,10 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     // ── Component classes ───────────────────────────────────────────────────
 
     p.components()
-        .class::<WindComponent>(ClassSpec::default())
+        .class::<WindComponent>(ClassSpec {
+            systems: &[WIND],
+            ..ClassSpec::default()
+        })
         .class::<FoliageVolume>(ClassSpec::default());
 
     // ── Plant kinds ─────────────────────────────────────────────────────────
@@ -59,6 +67,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         name: "foliage.wind",
         wind: foliage_component::blowing,
+        carried: foliage_component::carried,
         watch: |world| world.open_change_cursor::<WindComponent>(),
     });
 

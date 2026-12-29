@@ -13,7 +13,7 @@ use helio_core::graph::ports::{Buffer, Contract, Io, Opt, Port, PortDecl, Ports,
 use helio_core::{
     PassContext, PassIo, PortReads, PrepareContext, RenderPass, Result as HelioResult,
 };
-use helio_frame_api::depth;
+use helio_frame_api::{depth, wind as frame_wind};
 use wgpu::util::DeviceExt;
 
 use crate::lazy_buffer::{foliage_present, LazyBuffer};
@@ -52,6 +52,12 @@ pub const CULL_SNIPPETS: [helio_core::shader::ShaderSnippet; 5] = [
     crate::GROUND_SNIPPET,
     helio_portal_api::PORTAL_CHAIN_SNIPPET,
 ];
+/// The snippets `foliage_wind_resolve.wgsl` is compiled with.
+const WIND_RESOLVE_SNIPPETS: [helio_core::shader::ShaderSnippet; 3] = [
+    frame_wind::SNIPPET,
+    frame_wind::RESOLVE_SNIPPET,
+    helio_foliage_api::WIND_SNIPPET,
+];
 const SEARCH_ABOVE_METRES: f32 = 256.0;
 const SEARCH_BELOW_METRES: f32 = 512.0;
 
@@ -71,6 +77,7 @@ pub struct PlacePorts {
     layers: Port<Buffer>,
     interactors: Port<Buffer>,
     wind: Port<Buffer>,
+    level_wind: Port<Buffer>,
     sources: Port<Buffer>,
     hiz: Opt<Texture>,
     portal_chains: Opt<Buffer>,
@@ -90,6 +97,7 @@ impl Ports for PlacePorts {
             layers: io.scene(helio_foliage_api::FOLIAGE_LAYERS),
             interactors: io.scene(helio_foliage_api::FOLIAGE_INTERACTORS),
             wind: io.scene(helio_foliage_api::FOLIAGE_WIND),
+            level_wind: io.optional(frame_wind::FRAME.name, frame_wind::FRAME),
             sources: io.scene(helio_foliage_api::FOLIAGE_SOURCES),
             // The pyramid of the last frame's depth, built before placement runs.
             hiz: io.maybe("hiz", depth::HIZ),
@@ -207,7 +215,7 @@ pub struct FoliagePlacePass {
     /// rows of [`INTERACTOR_BYTES`] (`Interactors` in foliage_interactors.wgsl).
     pub interactors: Arc<wgpu::Buffer>,
 
-    /// This frame's active wind (`GpuWind`, 48 bytes), resolved once per frame
+    /// The wind this frame's foliage sways in (a `FrameWind`), resolved once per frame
     /// from the sparse `FOLIAGE_WIND` column (`foliage_wind_resolve.wgsl`) so
     /// standalone hosts (non-zero entity index) and the editor (`RowJoin` slot 0)
     /// share one wind path.
@@ -245,7 +253,10 @@ pub struct FoliagePlacePass {
     gather_bind_group: Option<(wgpu::Buffer, wgpu::BindGroup)>,
     placeholder_interactor: wgpu::Buffer,
     wind_pipeline: helio_core::shader::DeferredCompute,
-    wind_bind_group: Option<(wgpu::Buffer, wgpu::BindGroup)>,
+    /// The frame, for the gusts of a plant type's own wind.
+    wind_frame: wgpu::Buffer,
+    /// The bind group, and the source rows and the level's wind it was made of.
+    wind_bind_group: Option<([wgpu::Buffer; 2], wgpu::BindGroup)>,
     /// Whether `wind` holds a row resolved from the column (so it is cleared once the column goes).
     wind_resolved: bool,
     /// The stored plants' view of the resolved wind, where they lean in it.
@@ -505,9 +516,15 @@ impl FoliagePlacePass {
         );
         let wind = storage(
             "Foliage Resolved Wind",
-            std::mem::size_of::<helio_foliage_api::FoliageWindRow>() as u64,
+            frame_wind::FRAME_BYTES,
             wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
         );
+        let wind_frame = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Foliage Wind Frame"),
+            size: size_of::<frame_wind::WindFrame>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let max_chains = u64::from(helio_portal_api::MAX_CHAINS);
         let chain_views = storage(
             "Foliage Chain Views",
@@ -671,7 +688,7 @@ impl FoliagePlacePass {
             device,
             "Foliage Wind Resolve Shader",
             helio_core::include_wgsl!("../shaders/foliage_wind_resolve.wgsl"),
-            &[helio_foliage_api::WIND_SNIPPET],
+            &WIND_RESOLVE_SNIPPETS,
         );
 
         let texture_entry =
@@ -756,7 +773,7 @@ impl FoliagePlacePass {
         let gather_layout = layout("Foliage Interactors PL", &gather_bgl);
         let wind_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Foliage Wind Resolve BGL"),
-            entries: &[storage_entry(0, true), storage_entry(1, false)],
+            entries: &wind_resolve_entries(),
         });
         let wind_layout = layout("Foliage Wind Resolve PL", &wind_bgl);
         let place_layout = layout("Foliage Place PL", &place_bgl);
@@ -946,6 +963,7 @@ impl FoliagePlacePass {
             gather_bind_group: None,
             placeholder_interactor,
             wind_pipeline,
+            wind_frame,
             wind_bind_group: None,
             wind_resolved: false,
             stored_wind: None,
@@ -1119,21 +1137,23 @@ impl FoliagePlacePass {
             }
             return;
         };
-        let source = &wind_handle.buffer;
+        let bound = [wind_handle.buffer.clone(), ctx.buffer(self.io.level_wind)];
         if self
             .wind_bind_group
             .as_ref()
-            .is_none_or(|(key, _)| key != source)
+            .is_none_or(|(key, _)| *key != bound)
         {
             let group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Foliage Wind Resolve BG"),
                 layout: &self.wind_pipeline.get_bind_group_layout(0),
                 entries: &[
-                    entry(0, source.as_entire_binding()),
+                    entry(0, bound[0].as_entire_binding()),
                     entry(1, self.wind.as_entire_binding()),
+                    entry(2, bound[1].as_entire_binding()),
+                    entry(3, self.wind_frame.as_entire_binding()),
                 ],
             });
-            self.wind_bind_group = Some((source.clone(), group));
+            self.wind_bind_group = Some((bound, group));
         }
         let mut encoder = ctx.graphics_cmds();
         {
@@ -1526,6 +1546,13 @@ impl RenderPass for FoliagePlacePass {
         if let Some(stored) = self.stored_wind.as_mut() {
             stored.follow();
         }
+        let frame = frame_wind::WindFrame::new(ctx.world_origin, ctx.time, ctx.time_delta);
+        helio_core::upload::write_buffer(
+            ctx.queue,
+            &self.wind_frame,
+            0,
+            bytemuck::bytes_of(&frame),
+        );
         // SceneDB is the only foliage authoring input. Zero type rows: no work.
         self.active = false;
         let Some(type_handle) = ctx.rows(self.io.types) else {
@@ -2175,6 +2202,23 @@ fn storage_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
+/// The bindings of `foliage_wind_resolve.wgsl`.
+fn wind_resolve_entries() -> [wgpu::BindGroupLayoutEntry; 4] {
+    [
+        storage_entry(0, true),
+        storage_entry(1, false),
+        storage_entry(2, true),
+        wgpu::BindGroupLayoutEntry {
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            ..storage_entry(3, true)
+        },
+    ]
+}
+
 /// State of the non-blocking counter readback. Never blocks the GPU; values may trail the
 /// rendered frame by a frame or two, which is fine for telemetry.
 enum ReadbackState {
@@ -2351,30 +2395,9 @@ mod tests {
     fn wind_resolve_layout_matches_wgsl() {
         let source = helio_core::shader::resolve_with(
             include_str!("../shaders/foliage_wind_resolve.wgsl"),
-            &[helio_foliage_api::WIND_SNIPPET],
+            &WIND_RESOLVE_SNIPPETS,
         );
-        let entries = [
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: false },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-        ];
+        let entries = wind_resolve_entries();
         helio_core::shader::verify_entry_layout(&source, "cs_resolve_wind", &[(0, &entries)])
             .unwrap_or_else(|e| panic!("foliage_wind_resolve: {e}"));
     }

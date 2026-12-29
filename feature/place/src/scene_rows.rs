@@ -36,12 +36,18 @@ pub const FOLIAGE_TYPES_KEY: BufferKey = helio_foliage_api::FOLIAGE_TYPES.key();
 pub const FOLIAGE_LAYERS_KEY: BufferKey = helio_foliage_api::FOLIAGE_LAYERS.key();
 pub const FOLIAGE_WIND_KEY: BufferKey = helio_foliage_api::FOLIAGE_WIND.key();
 
+/// The epoch of a `helio_frame_api::wind::WindRow`: 0 where there is no wind.
+const LEVEL_WIND_EPOCH_WORD: u32 = 11;
+
 /// Where foliage's source rows live.
 #[derive(Clone, Copy, Debug)]
 pub struct FoliageRowSources {
     pub foliage: BufferKey,
     /// The level's wind rows (`helio_foliage_api::WIND_SOURCE_ROW_BYTES`).
     pub wind: BufferKey,
+    /// What is said of the level's wind and its gusts
+    /// (`helio_frame_api::wind::WindRow`).
+    pub level_wind: BufferKey,
 }
 
 /// Foliage's row join.
@@ -112,6 +118,16 @@ pub fn scene_rows(device: &wgpu::Device, keys: RowJoinKeys, sources: FoliageRowS
                 .slice(FOLIAGE_TYPE_WORDS + 4, WIND_WORDS)
                 .gated_on(FOLIAGE_OWN_WIND_WORD),
             ),
+            RowTable::new(
+                "Level Wind",
+                helio_frame_api::wind::LEVEL.key(),
+                sources.level_wind,
+                size_of::<helio_frame_api::wind::WindRow>() as u64,
+                WIND_WORDS,
+                0,
+            )
+            .packed(1)
+            .gated_on(LEVEL_WIND_EPOCH_WORD),
         ],
     )
 }
