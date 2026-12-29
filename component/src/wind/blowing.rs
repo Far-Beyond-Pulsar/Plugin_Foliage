@@ -3,8 +3,8 @@
 //! The game reckons how far they have gone, so what it blows about moves with
 //! the gust in the grass ([`pulsar_air::air`]). It tells the renderer when the
 //! wind changes and from time to time ([`TOLD_EVERY`]); in between the frame's
-//! clock carries them on. A level that is edited runs no [`step`]: there the
-//! renderer is told of each edit.
+//! clock carries them on. In a level that is edited the renderer is told of each
+//! edit, and of the weather's wind as of one.
 
 use std::time::Instant;
 
@@ -155,10 +155,19 @@ pub fn actor() -> ActorTable {
     }
 }
 
-/// Carries the gusts on in a game.
+/// Carries the gusts on in a game. In a level that is edited it takes the
+/// weather's wind, and the rest is `construct`'s.
 pub fn step(ctx: &mut SystemContext<'_>) {
+    let plays = ctx.runtime.kind().is_playing();
     let world = &mut *ctx.world;
     let blowing = crate::blowing_instance(world);
+    if !plays {
+        if let Some(instance) = blowing {
+            // It is stepped only when something changed: always time to look.
+            follow(world, instance, f64::INFINITY);
+        }
+        return;
+    }
     let stilled: Vec<Entity> = world
         .query::<&WindBlows>()
         .map(|(instance, _)| instance)

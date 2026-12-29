@@ -10,9 +10,11 @@ use foliage_component::{
 use helio_foliage_api::FoliageKind;
 use pulsar_world_registry::{System, systems::COMPONENTS};
 
-/// Carries the wind's gusts on, after the scripts changed it.
-const WIND: System =
-    System::new("pulsar.foliage.wind", foliage_component::step).after(&[COMPONENTS]);
+/// Carries the wind's gusts on, after the scripts changed it. In the editor it
+/// only takes the weather's wind.
+const WIND: System = System::new("pulsar.foliage.wind", foliage_component::step)
+    .after(&[COMPONENTS, "pulsar.sky.weather"])
+    .while_editing(|_| false);
 
 /// Everything the plugin registers for a game (and the editor).
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
