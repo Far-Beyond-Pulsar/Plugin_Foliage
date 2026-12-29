@@ -10,10 +10,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Bytes of the resolved wind row (`Wind` of the foliage wind snippet).
-pub const RESOLVED_WIND_BYTES: u64 = 48;
-/// Where the row holds its base speed (`direction_speed.w`).
-const SPEED_AT: usize = 12;
+/// Bytes of the resolved wind (a `FrameWind`).
+pub const RESOLVED_WIND_BYTES: u64 = helio_frame_api::wind::FRAME_BYTES;
 
 #[derive(Default)]
 struct Held {
@@ -133,21 +131,18 @@ impl WindReadback {
             buffer.map_read(Arc::clone(ready));
             *mapping = true;
         } else if ready.load(Ordering::Acquire) {
-            let speed = buffer
+            // It begins with the velocity.
+            let blowing = buffer
                 .slice(..RESOLVED_WIND_BYTES)
                 .get_mapped_range()
-                .map(|view| {
-                    f32::from_le_bytes([
-                        view[SPEED_AT],
-                        view[SPEED_AT + 1],
-                        view[SPEED_AT + 2],
-                        view[SPEED_AT + 3],
-                    ])
-                })
-                .unwrap_or(0.0);
+                .is_ok_and(|view| {
+                    bytemuck::pod_collect_to_vec::<u8, f32>(&view[..12])
+                        .iter()
+                        .any(|v| *v != 0.0)
+                });
             buffer.unmap();
             self.pending = None;
-            self.wind.set_blowing(speed > 0.0);
+            self.wind.set_blowing(blowing);
         }
     }
 

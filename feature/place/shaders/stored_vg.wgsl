@@ -13,7 +13,8 @@
 //!use mesh_crown_sky
 //!use mesh_clade_form
 //!use helio_foliage_clade
-//!use helio_foliage_wind
+//!use frame_wind
+//!use helio_foliage_sway
 //!use helio_foliage_stored_sway
 
 // Stored foliage near the camera as virtual-geometry instances
@@ -130,7 +131,7 @@ struct VgExpandUniforms {
 // The run's instance count (`helio_vg_format::VgRun::instance_count`, the RUN_* words below).
 @group(0) @binding(21) var<storage, read_write> run_count: array<u32>;
 // The level's wind (the foliage placement's resolved row).
-@group(0) @binding(23) var<storage, read> level_wind: Wind;
+@group(0) @binding(23) var<storage, read> level_wind: FrameWind;
 
 var<workgroup> wg_planes: array<vec4<f32>, 5>;
 

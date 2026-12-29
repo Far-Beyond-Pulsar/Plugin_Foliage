@@ -42,6 +42,13 @@ struct Stages {
     vg: (wgpu::BindGroupLayout, StoredVgStages),
 }
 
+/// The frame's wind (`FrameWind`): `speed` m/s along +x, no gusts.
+fn blowing(speed: f32) -> [f32; 28] {
+    let mut wind = [0.0; 28];
+    wind[0] = speed;
+    wind
+}
+
 /// The pipelines under test, compiled once.
 fn stages(device: &wgpu::Device) -> &'static Stages {
     static STAGES: OnceLock<Stages> = OnceLock::new();
@@ -258,13 +265,7 @@ fn impostors(
     let n = listed.len() as u32;
     let visible = upload(device, "visible", &listed);
     let counters = upload(device, "counters", &[n, 0, 1, 1, n, 0, n, 0]);
-    let wind = upload(
-        device,
-        "wind",
-        &[
-            1.0f32, 0.0, 0.0, 8.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-        ],
-    );
+    let wind = upload(device, "wind", &blowing(8.0));
     let buffers = StoredExpandBuffers::new(device, 16);
     let uniforms = StoredExpandUniforms {
         sway,

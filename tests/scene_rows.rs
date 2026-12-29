@@ -372,3 +372,173 @@ fn foliage_sways_in_the_global_wind_unless_it_opts_out() {
     let out = join.run(&mut scene);
     assert_eq!(speed(&join, &out)[3], 2.0, "a disabled global wind");
 }
+
+/// The game's wind (`pulsar_air`) and the frame's (`helio_frame_api::wind`) are
+/// one: what the plugin says of the level's reaches the renderer, and the two
+/// reckon the same air at every place, on a planet too, until the next word.
+#[test]
+fn the_frames_wind_is_the_games() {
+    use foliage_plugin::foliage_component::WindComponent;
+    use helio_frame_api::wind::{LEVEL, WindFrame, WindRow};
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    let mut scene = SceneDb::new();
+    let breeze = place(&mut scene, "wind", at([0.0; 3]));
+    let wind = WindComponent {
+        direction: [3.0, 0.5, -1.0],
+        speed: 6.0,
+        gust_amplitude: 1.4,
+        gust_frequency: 0.4,
+        turbulence_scale: 0.03,
+        ..Default::default()
+    };
+    let wind = pulsar_world_registry::attach_value(&mut scene.world, breeze, wind).unwrap();
+    engine_backend::scene::ensure_gpu_mirror(&mut scene, Arc::clone(&device), Arc::clone(&queue));
+    let mut join = Join {
+        join: engine_backend::scene::environment_join(&device),
+        device,
+        queue,
+    };
+    let events = pulsar_events::EventHub::default();
+    let mut state = pulsar_world_registry::ComponentRuntimeState::default();
+    let mut go_on = |scene: &mut SceneDb, seconds: f32| {
+        pulsar_world_registry::tick_live_components(
+            &mut scene.world,
+            &events,
+            seconds,
+            0,
+            &mut state,
+        );
+    };
+    let told = |join: &mut Join, scene: &mut SceneDb| -> WindRow {
+        let out = join.run(scene);
+        join.read(&out, LEVEL.name())[0]
+    };
+    // Told after the first second and ten later: two seconds past the second word.
+    for _ in 0..13 {
+        go_on(&mut scene, 1.0);
+    }
+    let row = told(&mut join, &mut scene);
+    assert_eq!((row.epoch, row.size), (2, 33.0));
+    let air = pulsar_air::air(&scene.world).expect("the level has a wind");
+    let travel = f64::from(0.4 * 33.0);
+    assert!((air.carried.length() - 13.0 * travel).abs() < 1e-2);
+    let since = 2.0;
+
+    for origin in [
+        glam::DVec3::new(-812.6, 3.0, 77.0),
+        glam::DVec3::new(3.1e6, -4.9e6, 2.6e6 + 0.4),
+    ] {
+        let places: Vec<[f32; 4]> = (0..1024)
+            .map(|i| {
+                let (x, z) = ((i % 32) as f32 * 4.3 - 60.0, (i / 32) as f32 * 7.1);
+                [x, 0.3 * z, z, 0.0]
+            })
+            .collect();
+        let blown = blown(&join, row, WindFrame::new(origin, since, 0.0), &places);
+        let mut most = 0.0f32;
+        for (place, blown) in places.iter().zip(&blown) {
+            let place = origin + glam::Vec3::from_slice(place).as_dvec3();
+            let games = air.at(place);
+            let frames = glam::Vec3::from_slice(blown);
+            assert!(
+                games.abs_diff_eq(frames, 0.02),
+                "{place}: {games} in the game, {frames} in the frame"
+            );
+            most = most.max(games.length());
+        }
+        assert!(most > 9.0, "there is a gust among them: {most} m/s");
+    }
+
+    scene.world.get_mut::<WindComponent>(wind).unwrap().speed = 2.0;
+    go_on(&mut scene, 0.0);
+    assert_eq!(told(&mut join, &mut scene).epoch, 3, "it changed");
+    attachments::set_enabled(&mut scene.world, wind, false);
+    go_on(&mut scene, 1.0);
+    assert_eq!(told(&mut join, &mut scene), WindRow::default());
+    assert_eq!(pulsar_air::air(&scene.world), None);
+}
+
+/// The wind at `places` of a frame, as a shader reads it.
+fn blown(
+    join: &Join,
+    row: helio_frame_api::wind::WindRow,
+    frame: helio_frame_api::wind::WindFrame,
+    places: &[[f32; 4]],
+) -> Vec<[f32; 4]> {
+    use helio_frame_api::wind::{RESOLVE_SNIPPET, SNIPPET};
+    const BLOWN: &str = "
+//!use frame_wind
+//!use frame_wind_resolve
+@group(0) @binding(0) var<uniform> row: WindRow;
+@group(0) @binding(1) var<uniform> frame: WindFrame;
+@group(0) @binding(2) var<storage, read_write> places: array<vec4<f32>>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let wind = wind_frame(row, frame, frame.time);
+    places[id.x] = vec4<f32>(wind_at(wind, places[id.x].xyz), 0.0);
+}
+";
+    let device = &join.device;
+    let shader =
+        helio_core::shader::module_with(device, "blown", BLOWN, &[SNIPPET, RESOLVE_SNIPPET]);
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &shader,
+        entry_point: Some("main"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let buffer = |bytes: &[u8]| {
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: bytes.len() as u64,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::UNIFORM
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        join.queue.write_buffer(&buffer, 0, bytes);
+        buffer
+    };
+    let bound = [
+        buffer(bytemuck::bytes_of(&row)),
+        buffer(bytemuck::bytes_of(&frame)),
+        buffer(bytemuck::cast_slice(places)),
+    ];
+    let entries: Vec<_> = (0..)
+        .zip(&bound)
+        .map(|(binding, buffer)| wgpu::BindGroupEntry {
+            binding,
+            resource: buffer.as_entire_binding(),
+        })
+        .collect();
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &entries,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups((places.len() as u32).div_ceil(64), 1, 1);
+    }
+    join.queue.submit([encoder.finish()]);
+    let mut out = SceneBufferProjection::default();
+    out.insert(
+        BufferKey::of("blown"),
+        BufferHandle {
+            buffer: bound[2].clone(),
+            epoch: 0,
+            row_bytes: 16,
+            content_generation: 0,
+        },
+    );
+    join.read(&out, "blown")
+}

@@ -136,12 +136,44 @@ derived_row!(
     wind_clear
 );
 
+/// Where [`LevelWindSource`] lives.
+pub const LEVEL_WIND_SOURCES_BUFFER: &str = "level_wind_sources";
+
+/// What the game says of the level's wind and its gusts
+/// (`helio_frame_api::wind::WindRow`, bit for bit), on the wind's component's
+/// instance ([`crate::step`]). Never saved. Its epoch is 0, which the join
+/// skips, once the wind is gone.
+#[derive(SceneStore, bytemuck::Pod, bytemuck::Zeroable, Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
+#[gpu(layout = packed, buffer = "level_wind_sources")]
+pub struct LevelWindSource {
+    #[gpu]
+    pub words: [f32; 12],
+}
+
+impl LevelWindSource {
+    pub(crate) fn of(word: Option<crate::wind::Word>) -> Self {
+        let row = word.map_or_else(Default::default, |word| helio_frame_api::wind::WindRow {
+            velocity: word.wind.velocity.to_array(),
+            gusts: word.wind.gust_amplitude,
+            travel: word.wind.travel().to_array(),
+            size: word.wind.gust_size,
+            carried: word.carried.as_vec3().to_array(),
+            epoch: word.epoch,
+        });
+        Self {
+            words: bytemuck::cast(row),
+        }
+    }
+}
+
 /// Registers the foliage and wind source rows (the scene rows' columns).
 pub fn register_columns(store: &mut SceneGpuStore, device: &std::sync::Arc<wgpu::Device>) {
     FoliageSourceRow::register_gpu_columns_growable(store, 8, device);
     // A stored layer's packed plants and cells, uploaded once per file (content-interned).
     crate::stored::FoliageVolume::register_gpu_columns_growable(store, 8, device);
     GlobalWindSourceRow::register_gpu_columns_growable(store, 2, device);
+    LevelWindSource::register_gpu_columns_growable(store, 1, device);
 }
 
 /// The plugin's row join: places the foliage types, their layers and the
@@ -157,6 +189,7 @@ pub fn derivation(
         helio_pass_foliage_place::FoliageRowSources {
             foliage: key(FOLIAGE_SOURCES_BUFFER),
             wind: key(helio_foliage_api::WIND_SOURCES_BUFFER),
+            level_wind: key(LEVEL_WIND_SOURCES_BUFFER),
         },
     ))
 }

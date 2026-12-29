@@ -43,9 +43,10 @@ use helio_mesh_api::{
 };
 
 /// The snippets `stored_near.wgsl` is compiled with.
-pub const STORED_NEAR_SNIPPETS: [helio_core::shader::ShaderSnippet; 11] = [
+pub const STORED_NEAR_SNIPPETS: [helio_core::shader::ShaderSnippet; 12] = [
     helio_foliage_api::STORED_LAYERS_SNIPPET,
-    helio_foliage_api::WIND_SNIPPET,
+    helio_frame_api::wind::SNIPPET,
+    helio_foliage_api::SWAY_SNIPPET,
     helio_foliage_api::STORED_SWAY_SNIPPET,
     helio_mesh_api::MESH_INSTANCE_RECORD_SNIPPET,
     helio_foliage_api::STORED_SNIPPET,

@@ -3,7 +3,8 @@
 //!use helio_foliage_stored_visible
 //!use mesh_draw_rows
 //!use mesh_impostor_ready
-//!use helio_foliage_wind
+//!use frame_wind
+//!use helio_foliage_sway
 //!use helio_foliage_stored_sway
 
 // Stored foliage as impostor instances. Reads the plants the cull listed
@@ -81,7 +82,7 @@ struct ExpandUniforms {
 @group(0) @binding(11) var<storage, read_write> out_instances: array<GpuInstanceData>;
 @group(0) @binding(12) var<storage, read_write> out_visible: array<u32>;
 // The level's wind (the foliage placement's resolved row).
-@group(0) @binding(13) var<storage, read> level_wind: Wind;
+@group(0) @binding(13) var<storage, read> level_wind: FrameWind;
 
 const WG_SIZE: u32 = 64u;
 // Workgroups a dispatch has along x (`maxComputeWorkgroupsPerDimension`'s floor).

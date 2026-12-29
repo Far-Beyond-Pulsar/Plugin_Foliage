@@ -17,7 +17,7 @@ fn an_unwritten_foliage_slot_costs_nothing_at_all() {
     let decision = decide_frame(None, None);
     assert!(!decision.enabled);
     assert!(!decision.upload_types, "no table upload");
-    assert!(!decision.upload_wind, "not even the 48-byte wind uniform");
+    assert!(!decision.upload_wind, "not even the wind");
     assert_eq!(decision.draw_count, 0, "not even four empty draws");
 }
 
@@ -77,7 +77,7 @@ fn registered_types_always_produce_exactly_four_draws() {
 #[test]
 fn the_type_table_uploads_only_when_the_generation_moves() {
     // Wind deliberately does not advance the foliage type-table generation, so a
-    // steady-state frame must re-upload nothing but the 48-byte wind uniform. If this
+    // steady-state frame must re-upload nothing but the wind. If this
     // ever inverts, the residency cache's whole point — that steady-state foliage costs
     // nothing on the CPU — is lost to a 24 KiB per-frame copy.
     let tables = FoliageTables {
@@ -96,10 +96,7 @@ fn the_type_table_uploads_only_when_the_generation_moves() {
         !steady.upload_types,
         "an unchanged generation must not re-upload"
     );
-    assert!(
-        steady.upload_wind,
-        "but wind moves every frame — both timestamps do"
-    );
+    assert!(steady.upload_wind, "but wind moves every frame");
 
     let edited = decide_frame(
         Some(FoliageTables {

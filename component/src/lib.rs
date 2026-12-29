@@ -86,17 +86,22 @@ pub fn blowing(world: &World) -> Option<pulsar_air::Wind> {
         velocity: direction * wind.speed.max(0.0),
         gust_amplitude: wind.gust_amplitude.max(0.0),
         gust_frequency: wind.gust_frequency.max(0.0),
+        gust_size: helio_foliage_api::gust_size(wind.turbulence_scale),
     })
 }
 
 /// The enabled [`WindComponent`] of the level.
 pub(crate) fn blowing_wind(world: &World) -> Option<&WindComponent> {
-    let mut winds = world.query::<&WindComponent>();
-    winds
+    world.get::<WindComponent>(blowing_instance(world)?)
+}
+
+pub(crate) fn blowing_instance(world: &World) -> Option<Entity> {
+    world
+        .query::<&WindComponent>()
         .find(|(instance, wind)| {
             wind.enabled && pulsar_scene_model::attachments::is_enabled(world, *instance)
         })
-        .map(|(_, wind)| wind)
+        .map(|(instance, _)| instance)
 }
 
 /// The level's global wind: its first [`WindComponent`] instance and that

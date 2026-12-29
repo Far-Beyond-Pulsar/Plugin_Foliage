@@ -4,9 +4,8 @@ use super::*;
 
 impl WindComponent {
     /// The foliage passes' wind row: direction (normalised), speed and
-    /// gusts. Its wind clock is zero (the passes read the frame clock); its
-    /// `_pad[0]` is 1, the join's mark of a global wind row, and the whole
-    /// row is zero while disabled.
+    /// gusts, marked as the level's (`GpuWind::_pad`). The whole row is zero
+    /// while disabled.
     pub fn to_row(&self) -> helio_pass_foliage_place::GpuWind {
         if !self.enabled {
             return bytemuck::Zeroable::zeroed();
@@ -17,10 +16,9 @@ impl WindComponent {
             gust_amplitude: self.gust_amplitude.max(0.0),
             gust_frequency: self.gust_frequency.max(0.0),
             turbulence_scale: self.turbulence_scale.max(0.0),
-            ..Default::default()
         }
         .to_gpu();
-        row._pad[0] = 1.0;
+        row._pad = [1.0; 2];
         row
     }
 }
@@ -38,8 +36,7 @@ mod tests {
         };
         let row = wind.to_row();
         assert_eq!(row.direction_speed, [0.0, 0.0, 1.0, 5.0]);
-        assert_eq!(row.time_prev_time, [0.0; 2]);
-        assert_eq!(row._pad[0], 1.0);
+        assert_eq!(row._pad, [1.0; 2]);
         let calm = WindComponent {
             speed: 0.0,
             ..Default::default()

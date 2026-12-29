@@ -25,6 +25,13 @@ use helio_pass_foliage_place::{
 use std::sync::OnceLock;
 use wgpu::util::DeviceExt;
 
+/// The frame's wind (`FrameWind`): `speed` m/s along +x, no gusts.
+fn blowing(speed: f32) -> [f32; 28] {
+    let mut wind = [0.0; 28];
+    wind[0] = speed;
+    wind
+}
+
 /// The tint seed an object row carries (`object_row_tinted`), 0: none.
 fn seed_of(row: &helio_mesh_api::StaticObjectRow) -> u32 {
     if row.flags & helio_mesh_api::INSTANCE_FLAG_TINT_SEED == 0 {
@@ -437,16 +444,9 @@ impl<'a> Rig<'a> {
             upload(device, "near list", &words)
         });
 
-        // Direction and speed, no gusts.
-        let wind = setup.wind.map(|(speed, _)| {
-            upload(
-                device,
-                "wind",
-                &[
-                    1.0f32, 0.0, 0.0, speed, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-                ],
-            )
-        });
+        let wind = setup
+            .wind
+            .map(|(speed, _)| upload(device, "wind", &blowing(speed)));
         let buffers = StoredVgBuffers::with_jobs(
             device,
             setup.instance_capacity,

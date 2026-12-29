@@ -51,6 +51,13 @@ impl Stages {
     }
 }
 
+/// The frame's wind (`FrameWind`): `speed` m/s along +x, no gusts.
+fn blowing(speed: f32) -> [f32; 28] {
+    let mut wind = [0.0; 28];
+    wind[0] = speed;
+    wind
+}
+
 /// The near row and the impostor row of the plant under a wind of `speed` m/s, the lean's `sway`
 /// uniform (clock, previous clock, strength), in a layer of `layer_flags`. The near row is `None`
 /// where the layer's plants are not drawn as geometry.
@@ -111,14 +118,8 @@ fn rows(
     );
     let flags = upload(device, "layer flags", &[layer_flags]);
     let flag_handles = upload(device, "layer flag handles", &[[0u32, 1]]);
-    // Wind along +x: direction and speed, no gusts.
-    let wind = upload(
-        device,
-        "wind",
-        &[
-            1.0f32, 0.0, 0.0, speed, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-        ],
-    );
+    // Wind along +x.
+    let wind = upload(device, "wind", &blowing(speed));
     let row_bytes = std::mem::size_of::<GpuInstanceData>() as u64;
     let first_row = |buffer: &wgpu::Buffer| {
         bytemuck::pod_read_unaligned::<GpuInstanceData>(&read(device, queue, buffer, row_bytes))
