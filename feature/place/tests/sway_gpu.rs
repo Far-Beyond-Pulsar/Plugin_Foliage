@@ -25,7 +25,7 @@ struct Ask {
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let speed = vec3<f32>(4.0, 0.0, 0.0);
-    let row = WindRow(speed, ask.said.x, speed, 20.0, vec3<f32>(0.0), 0u);
+    let row = WindRow(speed, ask.said.x, speed, 20.0, vec3<f32>(0.0), 0u, vec3<f32>(0.0), 0.0);
     let frame = WindFrame(vec3<i32>(0), ask.said.y, vec3<f32>(0.0), ask.said.y - ask.said.z);
     let wind = wind_frame(row, frame, ask.said.y);
     let up = ask.up.xyz;
