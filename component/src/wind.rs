@@ -20,6 +20,7 @@
 mod blowing;
 #[cfg(feature = "gpu")]
 mod row;
+#[cfg(feature = "gpu")]
 pub(crate) use blowing::Word;
 pub use blowing::{WindBlows, carried, step};
 
