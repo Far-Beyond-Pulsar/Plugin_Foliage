@@ -3,11 +3,15 @@
 //! The game reckons how far they have gone, so what it blows about moves with
 //! the gust in the grass ([`pulsar_air::air`]). It tells the renderer when the
 //! wind changes and from time to time ([`TOLD_EVERY`]); in between the frame's
-//! clock carries them on.
+//! clock carries them on. A level that is edited runs no [`step`]: there the
+//! renderer is told of each edit.
+
+use std::time::Instant;
 
 use engine_backend::scene::level_streaming::sources::streaming_sources;
 use glam::DVec3;
 use pulsar_air::Wind;
+use pulsar_component_lifecycle::{ActorCx, ActorTable, WorldActor};
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::SystemContext;
 
@@ -26,12 +30,16 @@ const SHOWS: f32 = 0.05;
 pub struct WindBlows {
     /// How far the gusts have gone, m.
     carried: DVec3,
+    /// How far the wind has taken the air, m: what drifts is so far on.
+    blown: DVec3,
     /// The last word: which it was and of what wind.
     epoch: u32,
     told: Option<Wind>,
     since_word: f64,
     /// Since the weather was asked for its wind. None before it was.
     since_asked: Option<f64>,
+    /// When it was last edited, outside a game.
+    edited: Option<Instant>,
 }
 
 /// What the renderer is told.
@@ -39,6 +47,7 @@ pub struct WindBlows {
 pub(crate) struct Word {
     pub wind: Wind,
     pub carried: DVec3,
+    pub blown: DVec3,
     pub epoch: u32,
 }
 
@@ -46,8 +55,9 @@ impl WindBlows {
     /// `seconds` later. The word on it, when there is one.
     fn go_on(&mut self, wind: Wind, seconds: f64) -> Option<Word> {
         // They went as fast as the wind there was.
-        let went = self.told.unwrap_or(wind).travel();
-        self.carried += went.as_dvec3() * seconds;
+        let was = self.told.unwrap_or(wind);
+        self.carried += was.travel().as_dvec3() * seconds;
+        self.blown += was.velocity.as_dvec3() * seconds;
         self.since_word += seconds;
         if self.told == Some(wind) && self.since_word < TOLD_EVERY {
             return None;
@@ -58,6 +68,7 @@ impl WindBlows {
         Some(Word {
             wind,
             carried: self.carried,
+            blown: self.blown,
             epoch: self.epoch,
         })
     }
@@ -104,8 +115,47 @@ pub fn carried(world: &World) -> DVec3 {
         .map_or(DVec3::ZERO, |blows| blows.carried)
 }
 
-/// Carries the gusts on, in the editor too: there grass shows the wind that is
-/// being set.
+/// What the wind does beside [`step`]: it is said to the renderer as it is
+/// edited. Whether its object is on, the row's join asks.
+impl WorldActor for WindComponent {
+    fn construct(world: &mut World, cx: &mut ActorCx<'_>, instance: Entity) {
+        if cx.kind().is_playing() {
+            return;
+        }
+        let wind = world
+            .get::<WindComponent>(instance)
+            .filter(|wind| wind.enabled)
+            .map(|wind| wind.now());
+        let Some(wind) = wind else {
+            world.remove::<WindBlows>(instance);
+            tell(world, instance, None);
+            return;
+        };
+        if world.get::<WindBlows>(instance).is_none() {
+            world.insert(instance, WindBlows::default());
+        }
+        let word = world.get_mut::<WindBlows>(instance).and_then(|mut blows| {
+            // The frame's clock carried the gusts on since the last edit.
+            let last = blows.edited.replace(Instant::now());
+            blows.go_on(wind, last.map_or(0.0, |last| last.elapsed().as_secs_f64()))
+        });
+        if word.is_some() {
+            tell(world, instance, word);
+        }
+    }
+}
+
+/// The wind's lifecycle: only `construct`, so it costs a frame nothing.
+pub fn actor() -> ActorTable {
+    ActorTable {
+        begin_play: None,
+        tick: None,
+        end_play_world: None,
+        ..ActorTable::of_world::<WindComponent>()
+    }
+}
+
+/// Carries the gusts on in a game.
 pub fn step(ctx: &mut SystemContext<'_>) {
     let world = &mut *ctx.world;
     let blowing = crate::blowing_instance(world);
@@ -173,15 +223,18 @@ mod tests {
     }
 
     #[test]
-    fn a_wind_that_changes_takes_its_gusts_on_from_where_they_are() {
+    fn a_wind_that_changes_takes_gusts_and_air_on_from_where_they_are() {
         let mut blows = WindBlows::default();
         blows.go_on(wind(2.0), 0.0);
         blows.go_on(wind(2.0), 4.0);
         let mut other = wind(2.0);
         other.gust_frequency = 1.0;
+        other.velocity = Vec3::Z * 3.0;
         let word = blows.go_on(other, 1.0).expect("it changed");
         assert_eq!(word.carried, DVec3::X * 25.0);
+        assert_eq!(word.blown, DVec3::X * 10.0);
         assert_eq!(blows.go_on(other, 1.0), None);
-        assert_eq!(blows.carried, DVec3::X * 45.0);
+        assert_eq!(blows.carried, DVec3::new(25.0, 0.0, 20.0));
+        assert_eq!(blows.blown, DVec3::new(10.0, 0.0, 3.0));
     }
 }
