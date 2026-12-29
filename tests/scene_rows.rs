@@ -425,6 +425,9 @@ fn the_frames_wind_is_the_games() {
     let air = pulsar_air::air(&scene.world).expect("the level has a wind");
     let travel = f64::from(0.4 * 33.0);
     assert!((air.carried.length() - 13.0 * travel).abs() < 1e-2);
+    // The word is of the eleventh second.
+    let gone = glam::Vec3::from_array(row.blown);
+    assert!((gone - glam::Vec3::from_array(row.velocity) * 11.0).length() < 1e-3);
     let since = 2.0;
 
     for origin in [

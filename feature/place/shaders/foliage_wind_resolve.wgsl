@@ -35,7 +35,7 @@ fn blown(w: Wind) -> FrameWind {
     let row = WindRow(
         w.direction_speed.xyz * w.direction_speed.w, w.gust.x,
         w.direction_speed.xyz * (size * w.gust.y), size,
-        vec3<f32>(0.0), 0u);
+        vec3<f32>(0.0), 0u, vec3<f32>(0.0), 0.0);
     return wind_frame(row, frame, frame.time);
 }
 

@@ -26,6 +26,8 @@ const SHOWS: f32 = 0.05;
 pub struct WindBlows {
     /// How far the gusts have gone, m.
     carried: DVec3,
+    /// How far the wind has taken the air, m: what drifts is so far on.
+    blown: DVec3,
     /// The last word: which it was and of what wind.
     epoch: u32,
     told: Option<Wind>,
@@ -39,6 +41,7 @@ pub struct WindBlows {
 pub(crate) struct Word {
     pub wind: Wind,
     pub carried: DVec3,
+    pub blown: DVec3,
     pub epoch: u32,
 }
 
@@ -46,8 +49,9 @@ impl WindBlows {
     /// `seconds` later. The word on it, when there is one.
     fn go_on(&mut self, wind: Wind, seconds: f64) -> Option<Word> {
         // They went as fast as the wind there was.
-        let went = self.told.unwrap_or(wind).travel();
-        self.carried += went.as_dvec3() * seconds;
+        let was = self.told.unwrap_or(wind);
+        self.carried += was.travel().as_dvec3() * seconds;
+        self.blown += was.velocity.as_dvec3() * seconds;
         self.since_word += seconds;
         if self.told == Some(wind) && self.since_word < TOLD_EVERY {
             return None;
@@ -58,6 +62,7 @@ impl WindBlows {
         Some(Word {
             wind,
             carried: self.carried,
+            blown: self.blown,
             epoch: self.epoch,
         })
     }
@@ -173,15 +178,18 @@ mod tests {
     }
 
     #[test]
-    fn a_wind_that_changes_takes_its_gusts_on_from_where_they_are() {
+    fn a_wind_that_changes_takes_gusts_and_air_on_from_where_they_are() {
         let mut blows = WindBlows::default();
         blows.go_on(wind(2.0), 0.0);
         blows.go_on(wind(2.0), 4.0);
         let mut other = wind(2.0);
         other.gust_frequency = 1.0;
+        other.velocity = Vec3::Z * 3.0;
         let word = blows.go_on(other, 1.0).expect("it changed");
         assert_eq!(word.carried, DVec3::X * 25.0);
+        assert_eq!(word.blown, DVec3::X * 10.0);
         assert_eq!(blows.go_on(other, 1.0), None);
-        assert_eq!(blows.carried, DVec3::X * 45.0);
+        assert_eq!(blows.carried, DVec3::new(25.0, 0.0, 20.0));
+        assert_eq!(blows.blown, DVec3::new(10.0, 0.0, 3.0));
     }
 }
