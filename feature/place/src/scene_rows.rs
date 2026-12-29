@@ -123,7 +123,7 @@ pub fn scene_rows(device: &wgpu::Device, keys: RowJoinKeys, sources: FoliageRowS
                 helio_frame_api::wind::LEVEL.key(),
                 sources.level_wind,
                 size_of::<helio_frame_api::wind::WindRow>() as u64,
-                WIND_WORDS,
+                (size_of::<helio_frame_api::wind::WindRow>() / 4) as u32,
                 0,
             )
             .packed(1)

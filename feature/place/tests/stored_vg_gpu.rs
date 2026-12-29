@@ -25,9 +25,12 @@ use helio_pass_foliage_place::{
 use std::sync::OnceLock;
 use wgpu::util::DeviceExt;
 
+/// Words of a `FrameWind`.
+const WIND_WORDS: usize = helio_frame_api::wind::FRAME_BYTES as usize / 4;
+
 /// The frame's wind (`FrameWind`): `speed` m/s along +x, no gusts.
-fn blowing(speed: f32) -> [f32; 28] {
-    let mut wind = [0.0; 28];
+fn blowing(speed: f32) -> [f32; WIND_WORDS] {
+    let mut wind = [0.0; WIND_WORDS];
     wind[0] = speed;
     wind
 }
