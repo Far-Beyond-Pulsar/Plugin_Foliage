@@ -78,23 +78,13 @@ pub fn winds(world: &World) -> Vec<Entity> {
 }
 
 /// The wind that blows in the level (`pulsar_air`): its enabled
-/// [`WindComponent`]'s.
+/// [`WindComponent`]'s, or the weather's where that follows it.
 pub fn blowing(world: &World) -> Option<pulsar_air::Wind> {
-    let wind = blowing_wind(world)?;
-    let direction = glam::Vec3::from_array(wind.direction).normalize_or(glam::Vec3::X);
-    Some(pulsar_air::Wind {
-        velocity: direction * wind.speed.max(0.0),
-        gust_amplitude: wind.gust_amplitude.max(0.0),
-        gust_frequency: wind.gust_frequency.max(0.0),
-        gust_size: helio_foliage_api::gust_size(wind.turbulence_scale),
-    })
+    let instance = blowing_instance(world)?;
+    Some(world.get::<WindComponent>(instance)?.now())
 }
 
-/// The enabled [`WindComponent`] of the level.
-pub(crate) fn blowing_wind(world: &World) -> Option<&WindComponent> {
-    world.get::<WindComponent>(blowing_instance(world)?)
-}
-
+/// The instance of the enabled [`WindComponent`] of the level.
 pub(crate) fn blowing_instance(world: &World) -> Option<Entity> {
     world
         .query::<&WindComponent>()

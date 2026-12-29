@@ -224,8 +224,8 @@ pub fn foliage_in_wind(world: &World) -> bool {
     if !opted_out.is_empty() {
         return opted_out.iter().any(|speed| *speed > 0.0);
     }
-    match crate::blowing_wind(world) {
-        Some(wind) => wind.speed > 0.0,
+    match crate::blowing(world) {
+        Some(wind) => wind.velocity != glam::Vec3::ZERO,
         None => plants.iter().any(|plant| own_speed(plant) > 0.0),
     }
 }
