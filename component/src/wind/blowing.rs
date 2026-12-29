@@ -3,11 +3,15 @@
 //! The game reckons how far they have gone, so what it blows about moves with
 //! the gust in the grass ([`pulsar_air::air`]). It tells the renderer when the
 //! wind changes and from time to time ([`TOLD_EVERY`]); in between the frame's
-//! clock carries them on.
+//! clock carries them on. A level that is edited runs no [`step`]: there the
+//! renderer is told of each edit.
+
+use std::time::Instant;
 
 use engine_backend::scene::level_streaming::sources::streaming_sources;
 use glam::DVec3;
 use pulsar_air::Wind;
+use pulsar_component_lifecycle::{ActorCx, ActorTable, WorldActor};
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::SystemContext;
 
@@ -34,6 +38,8 @@ pub struct WindBlows {
     since_word: f64,
     /// Since the weather was asked for its wind. None before it was.
     since_asked: Option<f64>,
+    /// When it was last edited, outside a game.
+    edited: Option<Instant>,
 }
 
 /// What the renderer is told.
@@ -109,8 +115,47 @@ pub fn carried(world: &World) -> DVec3 {
         .map_or(DVec3::ZERO, |blows| blows.carried)
 }
 
-/// Carries the gusts on, in the editor too: there grass shows the wind that is
-/// being set.
+/// What the wind does beside [`step`]: it is said to the renderer as it is
+/// edited. Whether its object is on, the row's join asks.
+impl WorldActor for WindComponent {
+    fn construct(world: &mut World, cx: &mut ActorCx<'_>, instance: Entity) {
+        if cx.kind().is_playing() {
+            return;
+        }
+        let wind = world
+            .get::<WindComponent>(instance)
+            .filter(|wind| wind.enabled)
+            .map(|wind| wind.now());
+        let Some(wind) = wind else {
+            world.remove::<WindBlows>(instance);
+            tell(world, instance, None);
+            return;
+        };
+        if world.get::<WindBlows>(instance).is_none() {
+            world.insert(instance, WindBlows::default());
+        }
+        let word = world.get_mut::<WindBlows>(instance).and_then(|mut blows| {
+            // The frame's clock carried the gusts on since the last edit.
+            let last = blows.edited.replace(Instant::now());
+            blows.go_on(wind, last.map_or(0.0, |last| last.elapsed().as_secs_f64()))
+        });
+        if word.is_some() {
+            tell(world, instance, word);
+        }
+    }
+}
+
+/// The wind's lifecycle: only `construct`, so it costs a frame nothing.
+pub fn actor() -> ActorTable {
+    ActorTable {
+        begin_play: None,
+        tick: None,
+        end_play_world: None,
+        ..ActorTable::of_world::<WindComponent>()
+    }
+}
+
+/// Carries the gusts on in a game.
 pub fn step(ctx: &mut SystemContext<'_>) {
     let world = &mut *ctx.world;
     let blowing = crate::blowing_instance(world);

@@ -464,6 +464,60 @@ fn the_frames_wind_is_the_games() {
     assert_eq!(pulsar_air::air(&scene.world), None);
 }
 
+/// Nothing ticks a level that is being edited, and its wind blows.
+#[test]
+fn the_wind_blows_as_it_is_edited() {
+    use foliage_plugin::foliage_component::WindComponent;
+    use helio_frame_api::wind::{LEVEL, WindRow};
+    let Some((device, queue)) = device() else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    let mut scene = SceneDb::new();
+    let breeze = place(&mut scene, "wind", at([0.0; 3]));
+    let wind = WindComponent {
+        direction: [1.0, 0.0, 0.0],
+        speed: 6.0,
+        ..Default::default()
+    };
+    let wind = pulsar_world_registry::attach_value(&mut scene.world, breeze, wind).unwrap();
+    engine_backend::scene::ensure_gpu_mirror(&mut scene, Arc::clone(&device), Arc::clone(&queue));
+    let mut join = Join {
+        join: engine_backend::scene::environment_join(&device),
+        device,
+        queue,
+    };
+    let events = pulsar_events::EventHub::default();
+    let mut session = pulsar_world_registry::ComponentRuntimeState::new(
+        pulsar_world_registry::SessionKind::Editor,
+    );
+    let mut told = |scene: &mut SceneDb| -> WindRow {
+        pulsar_world_registry::pump_construct(&mut scene.world, &events, &mut session);
+        let out = join.run(scene);
+        join.read(&out, LEVEL.name())[0]
+    };
+    let first = told(&mut scene);
+    assert_eq!((first.epoch, first.velocity), (1, [6.0, 0.0, 0.0]));
+    assert_eq!(told(&mut scene), first, "nothing was edited");
+
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    scene.world.get_mut::<WindComponent>(wind).unwrap().speed = 2.0;
+    let second = told(&mut scene);
+    assert_eq!((second.epoch, second.velocity), (2, [2.0, 0.0, 0.0]));
+    // What drifts goes on from where the frame's clock had brought it.
+    assert!(second.blown[0] >= 6.0 * 0.05, "{second:?}");
+
+    // Edited while its object is off, it blows once that is on again.
+    attachments::set_enabled(&mut scene.world, wind, false);
+    scene.world.get_mut::<WindComponent>(wind).unwrap().speed = 4.0;
+    assert_eq!(told(&mut scene), WindRow::default());
+    attachments::set_enabled(&mut scene.world, wind, true);
+    assert_eq!(told(&mut scene).velocity, [4.0, 0.0, 0.0]);
+
+    scene.world.get_mut::<WindComponent>(wind).unwrap().enabled = false;
+    assert_eq!(told(&mut scene), WindRow::default());
+}
+
 /// The wind at `places` of a frame, as a shader reads it.
 fn blown(
     join: &Join,

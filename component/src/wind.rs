@@ -22,7 +22,7 @@ mod blowing;
 mod row;
 #[cfg(feature = "gpu")]
 pub(crate) use blowing::Word;
-pub use blowing::{WindBlows, carried, step};
+pub use blowing::{WindBlows, actor as wind_actor, carried, step};
 
 use engine_class_derive::{engine_class, world_component};
 
