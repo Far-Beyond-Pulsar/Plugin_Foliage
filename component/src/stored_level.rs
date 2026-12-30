@@ -265,6 +265,8 @@ pub trait LevelDoc {
     fn highest_object_number(&self) -> u64;
     /// Appends an object and its components.
     fn push_object(&mut self, id: &str, object: Value, components: Value);
+    /// Calls `f` on every component record that may name an old foliage class.
+    fn for_each_foliage_record(&mut self, f: &mut dyn FnMut(&mut Value));
 }
 
 fn object_number(id: &str) -> Option<u64> {
@@ -320,6 +322,13 @@ impl LevelDoc for Value {
         }
         if let Some(map) = self.get_mut("components").and_then(Value::as_object_mut) {
             map.insert(id.to_string(), components);
+        }
+    }
+
+    fn for_each_foliage_record(&mut self, f: &mut dyn FnMut(&mut Value)) {
+        let map = self.get_mut("components").and_then(Value::as_object_mut);
+        for (_, records) in map.into_iter().flatten() {
+            records.as_array_mut().into_iter().flatten().for_each(&mut *f);
         }
     }
 }
@@ -414,6 +423,20 @@ impl LevelDoc for RawLevel {
         let raw = |value: Value| RawValue::from_string(value.to_string()).expect("a value is JSON");
         self.objects.push(raw(object));
         self.components.insert(id.to_string(), raw(components));
+    }
+
+    fn for_each_foliage_record(&mut self, f: &mut dyn FnMut(&mut Value)) {
+        for raw in self.components.values_mut() {
+            // Both old class names hold this; the others stay unparsed text.
+            if !raw.get().contains("FoliageComponent") {
+                continue;
+            }
+            let Ok(mut records) = serde_json::from_str::<Value>(raw.get()) else {
+                continue;
+            };
+            records.as_array_mut().into_iter().flatten().for_each(&mut *f);
+            *raw = RawValue::from_string(records.to_string()).expect("a value is JSON");
+        }
     }
 }
 
@@ -576,6 +599,62 @@ pub fn add_layer(level: &mut impl LevelDoc, category: &str, file: &str) -> Strin
     }]);
     level.push_object(&id, object, component);
     id
+}
+
+/// The classes `FoliageVolume` replaced. A level keeps their records, and nothing draws them.
+const OLD_STORED_CLASS: &str = "StoredFoliageComponent";
+const OLD_PROCEDURAL_CLASS: &str = "FoliageComponent";
+
+/// Rewrites the records of the replaced classes as `FoliageVolume` records and returns how many.
+/// A stored layer keeps its data. A procedural component becomes a volume without a file and with
+/// one plant type holding its settings.
+pub fn upgrade_old_records(level: &mut impl LevelDoc) -> usize {
+    let mut upgraded = 0;
+    level.for_each_foliage_record(&mut |record| {
+        match record.get("class_name").and_then(Value::as_str) {
+            Some(OLD_STORED_CLASS) => {}
+            Some(OLD_PROCEDURAL_CLASS) => {
+                let data = procedural_volume(&record["data"]);
+                record["data"] = data;
+            }
+            _ => return,
+        }
+        record["class_name"] = crate::stored::FOLIAGE_VOLUME_CLASS_NAME.into();
+        upgraded += 1;
+    });
+    upgraded
+}
+
+/// The volume data that draws what a `FoliageComponent`'s data drew.
+fn procedural_volume(old: &Value) -> Value {
+    let block = old["general"]["kind"].as_str() == Some("Block");
+    let kind = if block {
+        crate::BLOCKS_PLANT_KIND
+    } else {
+        crate::BLADES_PLANT_KIND
+    };
+    // The old record's values over a default type, so that a field it left out keeps a value.
+    let mut plant = serde_json::to_value(crate::PlantType::default()).expect("a plant type is JSON");
+    plant["kind"] = kind.into();
+    for group in [
+        "general",
+        "placement",
+        "tufts",
+        "wind",
+        "interaction",
+        "rendering",
+    ] {
+        if let (Some(into), Some(values)) =
+            (plant[group].as_object_mut(), old[group].as_object())
+        {
+            for (name, value) in values {
+                if into.contains_key(name) || name == "grows_on" {
+                    into.insert(name.clone(), value.clone());
+                }
+            }
+        }
+    }
+    serde_json::json!({"file": "", "enabled": true, "virtual_geometry": false, "plants": [plant]})
 }
 
 #[cfg(test)]
@@ -807,6 +886,39 @@ mod tests {
         // Written and read back as a value: the same level.
         let written: Value = serde_json::from_slice(&serde_json::to_vec(&raw).unwrap()).unwrap();
         assert_eq!(written, value);
+    }
+
+    #[test]
+    fn records_of_the_replaced_classes_become_volumes() {
+        let mut value = json!({
+            "objects": [{"id": "object_1"}, {"id": "object_2"}],
+            "components": {
+                "object_1": [{"class_name": "StoredFoliageComponent", "enabled": true,
+                              "data": {"file": "a.foliage", "enabled": true}}],
+                "object_2": [
+                    {"class_name": "FoliageComponent", "enabled": true, "data": {
+                        "general": {"enabled": true, "density": 6, "kind": "Block"},
+                        "placement": {"layer_extent": 120}}},
+                    {"class_name": "LightComponent", "data": {"intensity": 2}}
+                ]
+            }
+        });
+        let mut raw: RawLevel = serde_json::from_str(&value.to_string()).unwrap();
+        assert_eq!(upgrade_old_records(&mut value), 2);
+        assert_eq!(upgrade_old_records(&mut raw), 2);
+        assert_eq!(serde_json::to_value(&raw).unwrap(), value);
+        assert_eq!(upgrade_old_records(&mut value), 0);
+
+        let records = &value["components"];
+        assert_eq!(records["object_1"][0]["class_name"], "FoliageVolume");
+        assert_eq!(records["object_1"][0]["data"]["file"], "a.foliage");
+        assert_eq!(records["object_2"][1]["class_name"], "LightComponent");
+        let volume: crate::stored::FoliageVolume =
+            serde_json::from_value(records["object_2"][0]["data"].clone()).unwrap();
+        assert_eq!(volume.plants.len(), 1);
+        assert_eq!(volume.plants[0].kind, "blocks");
+        assert_eq!(volume.plants[0].general.density, 6.0);
+        assert_eq!(volume.plants[0].placement.layer_extent, 120.0);
     }
 
     #[test]
