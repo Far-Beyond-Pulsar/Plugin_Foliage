@@ -25,6 +25,8 @@ const PLANES: (f32, f32) = (8.0, 20.0);
 /// How far into the mesh's height the first and the last plane are. No round
 /// number: a plane through a row of vertices cuts nothing cleanly.
 const INSET: f32 = 0.030_103;
+/// Metres that corners of one place may be apart.
+const SEAM: f32 = 0.000_2;
 /// Sides of a tube, and of one wider than [`WIDE`] metres.
 const SIDES: usize = 8;
 const MORE_SIDES: usize = 12;
@@ -165,19 +167,38 @@ impl PlantShape {
     }
 }
 
-/// The mesh with one vertex for each place: seams of its textures do not part it.
+/// The mesh with one vertex for each place: seams of its textures do not part
+/// it, nor does a corner that was worked out twice and rounded apart.
 fn weld(vertices: &[[f32; 3]], triangles: &[[u32; 3]]) -> (Vec<Vec3>, Vec<[u32; 3]>) {
     let mut known: HashMap<[u32; 3], u32> = HashMap::with_capacity(vertices.len());
-    let mut points = Vec::new();
+    // By the cube of twice the width of a seam that each is in.
+    let mut cubes: HashMap<[i32; 3], Vec<u32>> = HashMap::new();
+    let mut points: Vec<Vec3> = Vec::new();
+    let mut place = |at: Vec3| {
+        // The cubes that what is as near as a seam may be in.
+        let ends = [at - SEAM, at + SEAM].map(|at| (at / (2.0 * SEAM)).floor().as_ivec3());
+        let span = |axis: usize| ends[0][axis]..=ends[1][axis];
+        let near = span(0)
+            .flat_map(|x| span(1).flat_map(move |y| span(2).map(move |z| [x, y, z])))
+            .filter_map(|cube| cubes.get(&cube))
+            .flatten()
+            .find(|&&other| points[other as usize].distance(at) <= SEAM);
+        if let Some(&near) = near {
+            return near;
+        }
+        let index = points.len() as u32;
+        points.push(at);
+        let own = (at / (2.0 * SEAM)).floor().as_ivec3().to_array();
+        cubes.entry(own).or_default().push(index);
+        index
+    };
     let of: Vec<u32> = vertices
         .iter()
         .map(|vertex| {
-            // -0 and 0 are one place.
-            let key = vertex.map(|v| (v + 0.0).to_bits());
-            *known.entry(key).or_insert_with(|| {
-                points.push(Vec3::from_array(*vertex));
-                points.len() as u32 - 1
-            })
+            let key = vertex.map(f32::to_bits);
+            *known
+                .entry(key)
+                .or_insert_with(|| place(Vec3::from_array(*vertex)))
         })
         .collect();
     let triangles = triangles
@@ -529,15 +550,17 @@ pub(crate) mod tests {
         assert_eq!(PlantShape::of(&broken, &[[0, 1, 2], [0, 1, 7]]), None);
     }
 
-    /// A trunk whose texture has a seam has its vertices twice there.
+    /// A trunk whose texture has a seam has its vertices twice there, and an
+    /// exporter may have rounded the two apart.
     #[test]
     fn a_seam_does_not_open_a_trunk() {
         let whole = Mesh::tree();
         let mut torn = Mesh::default();
         for triangle in &whole.triangles {
             let first = torn.vertices.len() as u32;
-            torn.vertices
-                .extend(triangle.map(|i| whole.vertices[i as usize]));
+            let off = first as f32 * 0.37 % 1.0 * 1e-5;
+            let corners = triangle.map(|i| whole.vertices[i as usize].map(|v| v + off));
+            torn.vertices.extend(corners);
             torn.triangles.push([first, first + 1, first + 2]);
         }
         let [torn, whole] = [torn, whole].map(|mesh| mesh.shape().expect("a trunk"));
