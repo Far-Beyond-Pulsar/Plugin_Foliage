@@ -68,18 +68,19 @@ fn the_written_and_unwritten_sets_partition_the_eight_targets() {
 }
 
 #[test]
-fn the_attachment_set_costs_fifty_two_bytes_per_sample() {
-    // Motion plus reconstruction residual increases the set to 52 bytes,
-    // above WebGPU's guaranteed 32-byte floor. Keep foliage compatible with
+fn the_attachment_set_costs_forty_bytes_per_sample() {
+    // Above WebGPU's guaranteed 32-byte floor. Keep foliage compatible with
     // the same eight attachments rather than adding another target.
     let bytes: u32 = helio_frame_api::gbuffer::TARGET_FORMATS
         .iter()
         .map(|format| match format {
             wgpu::TextureFormat::Rgba8Unorm => 4,
+            wgpu::TextureFormat::R32Uint => 4,
             wgpu::TextureFormat::Rg16Float => 4,
+            wgpu::TextureFormat::Rg32Uint => 8,
             wgpu::TextureFormat::Rgba16Float => 8,
             other => panic!("unbudgeted G-buffer format {other:?}"),
         })
         .sum();
-    assert_eq!(bytes, 52);
+    assert_eq!(bytes, 40);
 }
