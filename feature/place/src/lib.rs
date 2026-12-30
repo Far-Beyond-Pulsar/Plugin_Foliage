@@ -88,6 +88,7 @@ mod stored_live;
 mod stored_near;
 mod stored_pass;
 mod stored_points;
+mod stored_selection;
 mod stored_shadow;
 mod stored_traced;
 mod stored_vg;
@@ -129,6 +130,9 @@ pub use stored_points::{
     points_layout, points_pipelines, record_points, StoredPointsBuffers, StoredPointsInputs,
     StoredPointsPass, StoredPointsStages, StoredPointsUniforms, STORED_POINTS_SNIPPETS,
     STORED_POINTS_SOURCE,
+};
+pub use stored_selection::{
+    StoredSelectionPass, StoredSelectionPorts, STORED_SELECTION_SNIPPETS, STORED_SELECTION_SOURCE,
 };
 pub use stored_shadow::{
     shadow_cull_layout, shadow_cull_pipelines, stored_sun_shadows, StoredShadowParams,

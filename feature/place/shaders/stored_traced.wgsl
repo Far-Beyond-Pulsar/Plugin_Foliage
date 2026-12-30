@@ -202,6 +202,9 @@ fn cs_plants(
             continue;
         }
         let info = types[type_base + kind];
+        if (info.options & STORED_TYPE_NO_SHADOW) != 0u {
+            continue;
+        }
         let scale = stored_scale(record);
         if scale <= 0.0 {
             continue;

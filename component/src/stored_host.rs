@@ -24,7 +24,7 @@ use engine_backend::subsystems::render::helio_renderer::RenderHostPart;
 use helio_core::{BufferHandle, SceneDerivation, SceneDerivationContext, SceneDerivationOutput};
 use helio_foliage_api::{
     LAYER_KEEP_CLASSIC, LAYER_VIRTUAL_GEOMETRY, MAX_LAYERS, STORED_LAYER_ROWS, STORED_LIMITED_ROWS,
-    STORED_TYPE_ATLAS, StoredTypeAtlas, StoredTypeGpu,
+    STORED_SELECTED, STORED_SELECTED_DRAWS, STORED_TYPE_ATLAS, StoredTypeAtlas, StoredTypeGpu,
 };
 use helio_mesh_api::{
     CanopyVolumes, ImpostorWant, ImpostorWants, OwnedGeometryWant, OwnedGeometryWants, RayPlants,
@@ -33,6 +33,7 @@ use pulsar_scenedb::gpu::GpuMirrorHandle;
 use pulsar_scenedb::{Entity, World};
 
 use crate::stored::{FoliageVolume, StoredLayerKey};
+use crate::stored_selection::{SelectionGather, SharedOutlined};
 use pulsar_scene_model::shown::is_shown;
 
 /// What the type table's pool holds of one layer, and the wants of its types.
@@ -50,6 +51,13 @@ struct Layer {
 /// Whether a shown layer has a plant with a draw distance.
 fn any_limited(layers: &[Layer]) -> bool {
     layers.iter().any(|layer| layer.shown && layer.limited)
+}
+
+/// Whether the volume's plants cast shadows: one choice for all its types.
+fn casts_shadows(types: &[StoredTypeGpu]) -> bool {
+    types
+        .iter()
+        .all(|row| row.options & helio_foliage_api::STORED_TYPE_NO_SHADOW == 0)
 }
 
 /// Where each type's plants stop being drawn.
@@ -107,6 +115,89 @@ pub fn layer_row_words(rows: &[u32]) -> Vec<u32> {
     words.extend_from_slice(rows);
     words.resize(words.len().next_power_of_two().max(2), 0);
     words
+}
+
+/// Publishes the selected plants and their draws, while any is selected.
+struct SelectedPublisher {
+    selected: SharedOutlined,
+    plants: wgpu::Buffer,
+    draws: wgpu::Buffer,
+    epoch: u64,
+    written: u64,
+}
+
+fn allocate_selected(device: &wgpu::Device, bytes: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Selected Foliage Plants"),
+        size: bytes.next_power_of_two().max(64),
+        usage: usage | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+impl SelectedPublisher {
+    fn new(device: &wgpu::Device, selected: SharedOutlined) -> Self {
+        Self {
+            selected,
+            plants: allocate_selected(device, 64, wgpu::BufferUsages::STORAGE),
+            draws: allocate_selected(device, 64, wgpu::BufferUsages::INDIRECT),
+            epoch: 1,
+            written: 0,
+        }
+    }
+}
+
+impl SceneDerivation for SelectedPublisher {
+    fn name(&self) -> &'static str {
+        "StoredFoliageSelected"
+    }
+
+    fn derive(
+        &mut self,
+        ctx: &SceneDerivationContext<'_>,
+        _encoder: &mut wgpu::CommandEncoder,
+    ) -> SceneDerivationOutput {
+        let selected = self.selected.lock().unwrap_or_else(|p| p.into_inner());
+        let mut buffers = Vec::new();
+        if !selected.draws.is_empty() {
+            if self.written != selected.generation {
+                let plants: &[u8] = bytemuck::cast_slice(&selected.plants);
+                if plants.len() as u64 > self.plants.size() {
+                    self.plants = allocate_selected(
+                        ctx.device,
+                        plants.len() as u64,
+                        wgpu::BufferUsages::STORAGE,
+                    );
+                    self.epoch += 1;
+                }
+                ctx.queue.write_buffer(&self.plants, 0, plants);
+                // Zeros past the last draw: a row of zeros draws nothing.
+                let mut draws = selected.draws.clone();
+                let bytes = (draws.len() * 20) as u64;
+                if bytes > self.draws.size() {
+                    self.draws = allocate_selected(ctx.device, bytes, wgpu::BufferUsages::INDIRECT);
+                    self.epoch += 1;
+                }
+                draws.resize((self.draws.size() / 20) as usize, [0; 5]);
+                ctx.queue
+                    .write_buffer(&self.draws, 0, bytemuck::cast_slice(&draws));
+                self.written = selected.generation;
+            }
+            let handle = |buffer: &wgpu::Buffer, row_bytes| BufferHandle {
+                buffer: buffer.clone(),
+                epoch: self.epoch,
+                row_bytes,
+                content_generation: self.written,
+            };
+            buffers.push((STORED_SELECTED.key(), handle(&self.plants, 16)));
+            buffers.push((STORED_SELECTED_DRAWS.key(), handle(&self.draws, 20)));
+        }
+        SceneDerivationOutput {
+            buffers,
+            flushed: Vec::new(),
+            recorded: false,
+        }
+    }
 }
 
 /// Publishes the types' atlas keys. A scene derivation: it writes the buffer when something
@@ -338,6 +429,8 @@ struct Held {
     /// What the layer offers the ray scene, kept while the layer is hidden so it is made once.
     offers: (RayPlants, CanopyVolumes),
     shown: bool,
+    /// The offers are made only for plants that cast shadows.
+    casts: bool,
 }
 
 /// What a layer offers the ray scene: its plants and its canopy (nothing is read until it asks).
@@ -458,6 +551,7 @@ impl Wants {
                 self.held.get(entity).is_none_or(|held| {
                     held.key != *key
                         || held.shown != is_shown(world, *entity)
+                        || held.casts != casts_shadows(rows)
                         || !held
                             .ends
                             .iter()
@@ -556,9 +650,11 @@ impl Wants {
                     held.offers = offers_of(cells, plants, &types, &ends, &held.wants);
                     held.ends = ends;
                 }
-                if held.shown != shown || ends_changed {
+                let casts = casts_shadows(&rows);
+                if held.shown != shown || ends_changed || held.casts != casts {
                     held.shown = shown;
-                    offer(world, entity, &held.offers, shown);
+                    held.casts = casts;
+                    offer(world, entity, &held.offers, shown && casts);
                 }
                 continue;
             }
@@ -581,7 +677,8 @@ impl Wants {
             }
             let ends = ends_of(&rows);
             let offers = offers_of(cells, plants, &types, &ends, &wants);
-            offer(world, entity, &offers, shown);
+            let casts = casts_shadows(&rows);
+            offer(world, entity, &offers, shown && casts);
             self.held.insert(
                 entity,
                 Held {
@@ -590,6 +687,7 @@ impl Wants {
                     ends,
                     offers,
                     shown,
+                    casts,
                 },
             );
         }
@@ -619,6 +717,8 @@ pub struct FoliageHostPart {
     findings: crate::settings_findings::SettingsFindings,
     /// What the Problems panel says about layers of many small virtual-geometry plants.
     small_vg: crate::small_vg_findings::SmallVgLayers,
+    /// The selected plants, for the editor's selection mask.
+    selection: SelectionGather,
 }
 
 impl FoliageHostPart {
@@ -633,22 +733,26 @@ impl RenderHostPart for FoliageHostPart {
         device: &Arc<wgpu::Device>,
         mirror: &GpuMirrorHandle,
     ) -> Vec<Box<dyn SceneDerivation>> {
-        vec![Box::new(TypeAtlasPublisher {
-            layers: Arc::clone(&self.layers),
-            mirror: mirror.clone(),
-            buffer: allocate(device, 1),
-            rows: 1,
-            epoch: 1,
-            generation: 1,
-            written: None,
-            layer_rows: LayerRows {
-                buffer: allocate_words(device, 2),
-                words: 2,
+        let selected = SelectedPublisher::new(device, Arc::clone(&self.selection.shared));
+        vec![
+            Box::new(selected),
+            Box::new(TypeAtlasPublisher {
+                layers: Arc::clone(&self.layers),
+                mirror: mirror.clone(),
+                buffer: allocate(device, 1),
+                rows: 1,
                 epoch: 1,
                 generation: 1,
                 written: None,
-            },
-        })]
+                layer_rows: LayerRows {
+                    buffer: allocate_words(device, 2),
+                    words: 2,
+                    epoch: 1,
+                    generation: 1,
+                    written: None,
+                },
+            }),
+        ]
     }
 
     fn prepare_frame(&mut self, scene: &SharedScene) {
@@ -665,6 +769,7 @@ impl RenderHostPart for FoliageHostPart {
             let store = scene.read();
             // Before the early return: it has its own, which also sees a Clade become resident.
             self.small_vg.update(&store.world);
+            self.selection.update(&store.world);
             // A world with no change tracker reads revision 0: always compare.
             let now = (store.world.revision(), near_geometry_on());
             let unchanged =
