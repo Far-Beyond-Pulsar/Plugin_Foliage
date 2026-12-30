@@ -5,7 +5,7 @@
 use foliage_editor::labels;
 use foliage_editor::level_editor::{self, wind};
 use ui_level_editor::extend::{
-    CreateEntry, Interaction, LevelComponentSection, SaveHook, ToolModeRegistration,
+    CreateEntry, Interaction, LevelComponentSection, SaveHook, ToolModeRegistration, UnsavedEdits,
 };
 
 /// Everything the plugin registers for the editor.
@@ -35,6 +35,12 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         id: "foliage.plants",
         before_save: |scene, _level| foliage_component::stored::save_edits(scene),
+    });
+
+    p.add(UnsavedEdits {
+        origin: p.origin(),
+        id: "foliage.plants",
+        pending: |scene| foliage_component::stored::has_unsaved_edits(scene).then_some("foliage"),
     });
 
     // ── The level's wind ────────────────────────────────────────────────────
