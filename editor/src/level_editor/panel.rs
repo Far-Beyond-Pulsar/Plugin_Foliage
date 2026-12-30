@@ -8,7 +8,7 @@
 use gpui::*;
 use rust_i18n::t;
 use ui::{
-    ActiveTheme, Icon, IconName, Sizable,
+    ActiveTheme, Disableable, Icon, IconName, Sizable,
     button::Button,
     checkbox::Checkbox,
     h_flex,
@@ -18,6 +18,7 @@ use ui::{
 use ui_common::{AssetPicker, AssetQuery};
 use ui_level_editor::commands::{SceneCommand, execute_command};
 
+use super::along_spline;
 use super::convert::ConvertTrees;
 use super::domain::{FoliageDomain, FoliageTool};
 use super::kit::{SharedState, ToolSpec, section, stepper_row, tool_grid};
@@ -38,6 +39,11 @@ struct FoliageSignature {
     paint_density: f32,
     erase_density: f32,
     tool: FoliageTool,
+    along_spacing_m: f32,
+    along_offset_m: f32,
+    along_jitter_m: f32,
+    /// The selected object carries a spline.
+    on_spline: bool,
 }
 
 impl FoliageSignature {
@@ -52,6 +58,10 @@ impl FoliageSignature {
             paint_density: tool.paint_density.0,
             erase_density: tool.erase_density.0,
             tool: tool.tool,
+            along_spacing_m: tool.along_spacing_m,
+            along_offset_m: tool.along_offset_m,
+            along_jitter_m: tool.along_jitter_m,
+            on_spline: along_spline::selected_spline(&st.scene.world()).is_some(),
         }
     }
 }
@@ -363,6 +373,62 @@ impl Render for FoliagePanel {
             ))
             .child(convert);
 
+        let place = {
+            let state = state.clone();
+            Button::new("foliage_along_spline")
+                .label(t!("LevelEditor.FoliagePanel.AlongSpline.Place"))
+                .small()
+                .disabled(!snapshot.on_spline || snapshot.meshes.is_empty())
+                .tooltip(t!("LevelEditor.FoliagePanel.AlongSpline.PlaceTip").to_string())
+                .on_click(move |_, _, _| along_spline::place(&mut state.write()))
+        };
+        let along = v_flex()
+            .w_full()
+            .gap_2()
+            .p_3()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border.opacity(0.65))
+            .bg(theme.muted.opacity(0.06))
+            .child(section(
+                &theme,
+                "LevelEditor.FoliagePanel.Section.AlongSpline",
+            ))
+            .child(stepper_row(
+                state.clone(),
+                cx,
+                "foliage_along_spacing".into(),
+                t!("LevelEditor.FoliagePanel.AlongSpline.Spacing").to_string(),
+                snapshot.along_spacing_m,
+                0.25,
+                100.0,
+                0.25,
+                FoliageDomain::set_along_spacing,
+            ))
+            .child(stepper_row(
+                state.clone(),
+                cx,
+                "foliage_along_offset".into(),
+                t!("LevelEditor.FoliagePanel.AlongSpline.Offset").to_string(),
+                snapshot.along_offset_m,
+                -50.0,
+                50.0,
+                0.5,
+                FoliageDomain::set_along_offset,
+            ))
+            .child(stepper_row(
+                state.clone(),
+                cx,
+                "foliage_along_jitter".into(),
+                t!("LevelEditor.FoliagePanel.AlongSpline.Jitter").to_string(),
+                snapshot.along_jitter_m,
+                0.0,
+                20.0,
+                0.25,
+                FoliageDomain::set_along_jitter,
+            ))
+            .child(place);
+
         let mut meshes = h_flex().w_full().min_w_0().flex_wrap().gap_1p5();
         for mesh in &visible {
             meshes = meshes.child(self.render_mesh(mesh, &snapshot, &theme, cx));
@@ -386,6 +452,7 @@ impl Render for FoliagePanel {
             .p_3()
             .gap_3()
             .child(brush)
+            .child(along)
             .child(section(&theme, "LevelEditor.FoliagePanel.Section.Meshes"))
             .child(
                 h_flex()
