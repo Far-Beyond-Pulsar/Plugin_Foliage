@@ -113,10 +113,11 @@ pub fn bind(component: &mut FoliageVolume, view: &AssetView) {
         component.pick = Arc::default();
         return;
     };
-    if component.keeps_edits(layer.key) {
-        return;
+    if !component.keeps_edits(layer.key) {
+        take(component, &layer);
     }
-    take(component, &layer);
+    // Changes of a shared session that came before the file did.
+    component.replay_shared();
 }
 
 impl FoliageVolume {

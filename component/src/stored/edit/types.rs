@@ -33,6 +33,10 @@ impl FoliageVolume {
         }
         let edit = self.edit_mut().ok_or(AddTypeError::NotLoaded)?;
         // The base is shared with the loaded file: its records are copied once here.
+        edit.journal.push(shared::Change::Type {
+            kind: kind.clone(),
+            present: true,
+        });
         Arc::make_mut(&mut edit.base).types.push(kind);
         edit.added_types += 1;
         edit.unsaved = true;
@@ -56,7 +60,12 @@ impl FoliageVolume {
         if !last || edit.added_types == 0 || edit.file != self.file {
             return false;
         }
-        Arc::make_mut(&mut edit.base).types.pop();
+        if let Some(kind) = Arc::make_mut(&mut edit.base).types.pop() {
+            edit.journal.push(shared::Change::Type {
+                kind,
+                present: false,
+            });
+        }
         edit.added_types -= 1;
         // The file may have been saved with it.
         edit.unsaved = true;

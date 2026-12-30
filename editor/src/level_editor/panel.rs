@@ -49,6 +49,8 @@ struct FoliageSignature {
     has_volume: bool,
     /// Plants are edited here: not another machine's shared project.
     editable: bool,
+    /// A new volume's file can be written here.
+    writes_files: bool,
 }
 
 impl FoliageSignature {
@@ -69,6 +71,7 @@ impl FoliageSignature {
             on_spline: along_spline::selected_spline(&st.scene.world()).is_some(),
             has_volume: foliage_component::stored::type_target(&st.scene.world()).is_some(),
             editable: foliage_component::stored::plants_editable(),
+            writes_files: foliage_component::stored::writes_project_files(),
         }
     }
 }
@@ -507,7 +510,11 @@ impl Render for FoliagePanel {
                 .text_color(theme.muted_foreground)
                 .child(t!("LevelEditor.FoliagePanel.HostOnly").to_string())
         });
-        let mut add = h_flex().w_full().min_w_0().gap_2().child(new_volume);
+        let mut add = h_flex()
+            .w_full()
+            .min_w_0()
+            .gap_2()
+            .children(snapshot.writes_files.then_some(new_volume));
         if let Some(picker) = self.add_picker.clone().filter(|_| snapshot.has_volume) {
             add = add.child(AssetPicker::control(
                 picker,
