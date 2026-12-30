@@ -134,6 +134,9 @@ impl FoliageVolume {
 
     /// The edits, begun from the bound file when there are none; `None` without a file.
     fn edit_mut(&mut self) -> Option<&mut VolumeEdit> {
+        if !plants_editable() {
+            return None;
+        }
         // The arrays (and edits) are still another file's: edits begun or grown now would be
         // saved over the one `file` names.
         let held_for = self
@@ -584,6 +587,13 @@ fn write_back(
             Err(error)
         }
     }
+}
+
+/// Whether plants are edited on this machine. In a shared session one machine writes the
+/// project's files, and edits are not replicated, so anyone else's would be lost: theirs are
+/// refused, and the host's arrive when the host saves.
+pub fn plants_editable() -> bool {
+    engine_fs::sync_status::store().owns_files()
 }
 
 /// Whether a level save has plant edits to write ([`save_edits`]).

@@ -2,6 +2,7 @@
 
 LevelEditor.Create.Wind: "风"
 LevelEditor.FoliagePanel.NoTypes: "还没有可绘制的植物。请添加植被体积和网格,或转换树木。"
+LevelEditor.FoliagePanel.HostOnly: "在共享会话中只有主机可以编辑植被。主机保存后,植物才会同步过来。"
 LevelEditor.FoliagePanel.NewVolume: "新建植被体积"
 LevelEditor.FoliagePanel.NewVolumeTip: "在关卡旁添加一个带空植被文件的体积。撤销后文件会保留。"
 LevelEditor.FoliagePanel.AddMesh: "添加网格…"

@@ -2,6 +2,7 @@
 
 LevelEditor.Create.Wind: "Vento"
 LevelEditor.FoliagePanel.NoTypes: "Ainda não há plantas para pintar. Adicione um volume de vegetação e uma malha, ou converta árvores."
+LevelEditor.FoliagePanel.HostOnly: "Em uma sessão compartilhada, só o anfitrião pode editar a vegetação. As plantas dele chegam quando ele salva."
 LevelEditor.FoliagePanel.NewVolume: "Novo volume de vegetação"
 LevelEditor.FoliagePanel.NewVolumeTip: "Adiciona um volume com um arquivo de vegetação vazio ao lado do nível. Desfazer mantém o arquivo."
 LevelEditor.FoliagePanel.AddMesh: "Adicionar malha…"

@@ -2,6 +2,7 @@
 
 LevelEditor.Create.Wind: "風"
 LevelEditor.FoliagePanel.NoTypes: "まだ描画できる植物がありません。植生ボリュームとメッシュを追加するか、樹木を変換してください。"
+LevelEditor.FoliagePanel.HostOnly: "共有セッションで植生を編集できるのはホストだけです。ホストが保存すると植物が反映されます。"
 LevelEditor.FoliagePanel.NewVolume: "新しい植生ボリューム"
 LevelEditor.FoliagePanel.NewVolumeTip: "レベルの横に空の植生ファイルを持つボリュームを追加します。元に戻してもファイルは残ります。"
 LevelEditor.FoliagePanel.AddMesh: "メッシュを追加…"

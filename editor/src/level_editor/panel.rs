@@ -47,6 +47,8 @@ struct FoliageSignature {
     on_spline: bool,
     /// There is a volume to add a mesh to.
     has_volume: bool,
+    /// Plants are edited here: not another machine's shared project.
+    editable: bool,
 }
 
 impl FoliageSignature {
@@ -66,6 +68,7 @@ impl FoliageSignature {
             along_jitter_m: tool.along_jitter_m,
             on_spline: along_spline::selected_spline(&st.scene.world()).is_some(),
             has_volume: foliage_component::stored::type_target(&st.scene.world()).is_some(),
+            editable: foliage_component::stored::plants_editable(),
         }
     }
 }
@@ -494,6 +497,16 @@ impl Render for FoliagePanel {
                     }
                 })
         };
+        let host_only = (!snapshot.editable).then(|| {
+            div()
+                .w_full()
+                .p_3()
+                .rounded_md()
+                .bg(theme.muted.opacity(0.08))
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(t!("LevelEditor.FoliagePanel.HostOnly").to_string())
+        });
         let mut add = h_flex().w_full().min_w_0().gap_2().child(new_volume);
         if let Some(picker) = self.add_picker.clone().filter(|_| snapshot.has_volume) {
             add = add.child(AssetPicker::control(
@@ -513,10 +526,11 @@ impl Render for FoliagePanel {
             .overflow_y_scroll()
             .p_3()
             .gap_3()
+            .children(host_only)
             .child(brush)
             .child(along)
             .child(section(&theme, "LevelEditor.FoliagePanel.Section.Meshes"))
-            .child(add)
+            .children(snapshot.editable.then_some(add))
             .child(
                 h_flex()
                     .w_full()
