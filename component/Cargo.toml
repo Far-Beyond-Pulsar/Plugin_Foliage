@@ -41,6 +41,9 @@ pulsar_component_lifecycle = { workspace = true }
 pulsar_world_registry = { workspace = true }
 pulsar_scene_model = { workspace = true }
 pulsar_air = { workspace = true }
+# What of the plants is solid.
+pulsar_solids = { workspace = true }
+helio-tasks = { workspace = true }
 # Who treads on grass.
 pulsar_treads = { workspace = true }
 engine_state = { workspace = true }

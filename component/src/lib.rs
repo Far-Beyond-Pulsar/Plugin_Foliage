@@ -36,6 +36,8 @@ pub mod ray_plants;
 mod settings_findings;
 #[cfg(feature = "gpu")]
 mod small_vg_findings;
+/// What of the stored plants is solid.
+pub mod solid;
 pub mod stored;
 #[cfg(feature = "gpu")]
 pub mod stored_host;

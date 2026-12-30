@@ -11,14 +11,14 @@ mod brush_rule;
 mod draw_distance;
 #[cfg(feature = "gpu")]
 mod edit;
-#[cfg(feature = "gpu")]
 mod file;
+mod solid_kind;
 pub use brush_rule::*;
 pub use draw_distance::*;
 #[cfg(feature = "gpu")]
 pub use edit::*;
-#[cfg(feature = "gpu")]
 pub use file::*;
+pub use solid_kind::*;
 
 use engine_class_derive::{engine_class, world_component};
 use helio_foliage_api::{
@@ -101,6 +101,17 @@ pub struct FoliageVolume {
     #[property]
     #[serde(default)]
     pub draw_distances: Vec<PlantDrawDistance>,
+
+    /// Trunks and rocks are in the way of players, vehicles, shots and NPCs. Leaves, grass and
+    /// thin twigs never are, nor is what `plants` grows. Off: nothing of the volume is.
+    #[property]
+    #[serde(default = "enabled")]
+    pub solid: bool,
+
+    /// Which kinds are solid, where not all of them are to be.
+    #[property]
+    #[serde(default)]
+    pub solid_kinds: Vec<PlantSolidity>,
 
     /// The file as the world resolves it: set from `file`, never saved.
     #[serde(skip)]
@@ -194,6 +205,8 @@ impl Default for FoliageVolume {
             plants: Vec::new(),
             brush_rules: Vec::new(),
             draw_distances: Vec::new(),
+            solid: true,
+            solid_kinds: Vec::new(),
             asset: AssetId::ZERO,
             key: StoredLayerKey::default(),
             type_key: StoredLayerKey::default(),
