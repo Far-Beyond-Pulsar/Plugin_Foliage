@@ -2,7 +2,7 @@
 
 LevelEditor.Create.Wind: "Vent"
 LevelEditor.FoliagePanel.NoTypes: "Aucune plante à peindre. Ajoutez un volume de végétation et un maillage, ou convertissez des arbres."
-LevelEditor.FoliagePanel.HostOnly: "Dans une session partagée, seul l'hôte peut modifier la végétation. Ses plantes arrivent quand il enregistre."
+LevelEditor.FoliagePanel.HostOnly: "Une autre machine écrit les fichiers de ce projet partagé, et ce niveau n'est pas ici dans une session d'édition partagée : sa végétation ne peut pas être modifiée."
 LevelEditor.FoliagePanel.NewVolume: "Nouveau volume de végétation"
 LevelEditor.FoliagePanel.NewVolumeTip: "Ajoute un volume avec un fichier de végétation vide à côté du niveau. L'annulation conserve le fichier."
 LevelEditor.FoliagePanel.AddMesh: "Ajouter un maillage…"

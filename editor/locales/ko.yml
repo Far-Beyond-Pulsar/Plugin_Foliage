@@ -2,7 +2,7 @@
 
 LevelEditor.Create.Wind: "바람"
 LevelEditor.FoliagePanel.NoTypes: "No plants to paint yet. Add a foliage volume and a mesh, or convert trees."
-LevelEditor.FoliagePanel.HostOnly: "공유 세션에서는 호스트만 식생을 편집할 수 있습니다. 호스트가 저장하면 식물이 반영됩니다."
+LevelEditor.FoliagePanel.HostOnly: "이 공유 프로젝트의 파일은 다른 컴퓨터가 작성하며, 이 레벨은 여기에서 공유 편집 세션에 있지 않으므로 식생을 편집할 수 없습니다."
 LevelEditor.FoliagePanel.NewVolume: "새 식생 볼륨"
 LevelEditor.FoliagePanel.NewVolumeTip: "레벨 옆에 빈 식생 파일을 가진 볼륨을 추가합니다. 실행 취소해도 파일은 남습니다."
 LevelEditor.FoliagePanel.AddMesh: "메시 추가…"

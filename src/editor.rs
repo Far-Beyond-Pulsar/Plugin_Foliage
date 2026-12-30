@@ -5,8 +5,8 @@
 use foliage_editor::labels;
 use foliage_editor::level_editor::{self, wind};
 use ui_level_editor::extend::{
-    CreateEntry, Interaction, KeptEdits, LevelComponentSection, SaveHook, ToolModeRegistration,
-    UnsavedEdits,
+    CreateEntry, Interaction, KeptEdits, LevelComponentSection, SaveHook, SharedEdits,
+    ToolModeRegistration, UnsavedEdits,
 };
 
 /// Everything the plugin registers for the editor.
@@ -50,6 +50,17 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         id: "foliage.plants",
         keep: foliage_component::stored::keep_unsaved,
         restore: foliage_component::stored::restore_unsaved,
+    });
+
+    // In a shared level session, everyone's plant edits reach everyone.
+    p.add(SharedEdits {
+        origin: p.origin(),
+        id: "foliage.plants",
+        sharing: foliage_component::stored::set_shared_session,
+        take: foliage_component::stored::take_shared_changes,
+        apply: foliage_component::stored::apply_shared_change,
+        state: foliage_component::stored::shared_state,
+        sub_objects: foliage_component::stored::has_shared_sub_objects,
     });
 
     // ── The level's wind ────────────────────────────────────────────────────

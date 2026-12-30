@@ -230,7 +230,7 @@ fn sample(
 }
 
 /// The volume's type that draws `mesh`.
-fn kind_of(volume: &FoliageVolume, mesh: &str) -> Option<u16> {
+pub(super) fn kind_of(volume: &FoliageVolume, mesh: &str) -> Option<u16> {
     let same = |a: &str, b: &str| a.replace('\\', "/") == b.replace('\\', "/");
     let at = volume
         .types
@@ -508,7 +508,7 @@ fn unit(bits: u64) -> f32 {
 impl FoliageVolume {
     /// Adds `plants` as part of the stroke in progress and says which they are (by number);
     /// none when the session would hold more than [`MAX_EDITED_PLANTS`].
-    fn add_plants(&mut self, plants: Vec<PlacedInstance>) -> HandleSet {
+    pub(super) fn add_plants(&mut self, plants: Vec<PlacedInstance>) -> HandleSet {
         if plants.is_empty() {
             return HandleSet::new();
         }
@@ -535,9 +535,12 @@ impl FoliageVolume {
             );
             return HandleSet::new();
         }
-        let Ok(ids) = edit.edits.add(&edit.base, plants) else {
+        let Ok(ids) = edit.edits.add(&edit.base, plants.iter().copied()) else {
             return HandleSet::new();
         };
+        for &plant in &plants {
+            edit.note_plant(plant, true);
+        }
         edit.unsaved = true;
         edit.revision += 1;
         edit.pending = true;
@@ -563,8 +566,11 @@ impl FoliageVolume {
             if placed.kind == kind || full {
                 continue;
             }
+            let from = placed;
             let old = std::mem::replace(&mut placed.kind, kind);
             if edit.edits.place(&edit.base, id, placed) {
+                edit.note_plant(from, false);
+                edit.note_plant(placed, true);
                 changed.entry(old).or_default().push(plant.0);
             }
         }
