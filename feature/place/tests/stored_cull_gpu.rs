@@ -308,12 +308,16 @@ fn cull(device: &wgpu::Device, queue: &wgpu::Queue, setup: &Setup) -> Outcome {
                 height: 6.0,
                 draw_ends: setup.draw_ends[0],
                 flags: 0,
+                sway: 1.0,
+                options: 0,
             },
             StoredTypeGpu {
                 radius: 1.0,
                 height: 3.0,
                 draw_ends: setup.draw_ends[1],
                 flags: 0,
+                sway: 1.0,
+                options: 0,
             },
         ],
     );

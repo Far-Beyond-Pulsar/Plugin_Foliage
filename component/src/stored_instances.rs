@@ -443,6 +443,50 @@ fn select_in<'a>(
     }
 }
 
+/// Gives `each` the first `limit` plants of the object that `set` names, with the entity of the layer
+/// each stands in, as the selection mask's drawer reads them. Returns how many it gave.
+pub(crate) fn selected_plants(
+    world: &World,
+    object: Entity,
+    set: &HandleSet,
+    limit: usize,
+    mut each: impl FnMut(Entity, helio_foliage_api::StoredSelected),
+) -> usize {
+    let layers =
+        pulsar_scene_model::attachments::enabled_components_of::<FoliageVolume>(world, object);
+    let mut given = 0;
+    for handle in set.iter() {
+        if given == limit {
+            break;
+        }
+        let (n, number) = split(handle);
+        let Some(&(entity, layer)) = layers.get(n) else {
+            continue;
+        };
+        let Some((cell, place)) = layer.slot_of(layer.pick_grid(), number) else {
+            continue;
+        };
+        let Some(placed) = layer
+            .cells
+            .get(cell as usize)
+            .and_then(|at| placed_instance(at, &layer.instances, place))
+        else {
+            continue;
+        };
+        each(
+            entity,
+            helio_foliage_api::StoredSelected {
+                layer: entity.index(),
+                cell,
+                place,
+                kind: u32::from(placed.kind),
+            },
+        );
+        given += 1;
+    }
+    given
+}
+
 /// The plant behind a handle: its pose in the layer's space and a label.
 fn stored_resolve(world: &World, object: Entity, handle: InstanceHandle) -> Option<InstanceInfo> {
     resolve_in(&layers(world, object), handle)

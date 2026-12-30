@@ -103,6 +103,8 @@ fn rows(
             height: 6.0,
             draw_ends: 0,
             flags: 0,
+            sway: 1.0,
+            options: 0,
         }],
     );
     let type_handles = upload(device, "type handles", &[[0u32, 1]]);
