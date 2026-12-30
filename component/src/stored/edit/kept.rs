@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use pulsar_scene_model::attachments::{enabled_components_of, owner_of};
+use pulsar_scene_model::attachments::{instances, owner_of};
 use pulsar_scenedb::Entity;
 
 use super::super::file::content_key;
@@ -18,6 +18,9 @@ struct Entry {
     object: String,
     /// The file the layer is a copy of, as the volume names it.
     file: String,
+    /// Which of the object's foliage volumes held it, in list order.
+    #[serde(default)]
+    volume: usize,
     /// The content key of that file when the copy was made, in hex.
     disk: String,
     /// Bytes of the encoded layer.
@@ -25,12 +28,13 @@ struct Entry {
 }
 
 /// The entries' length in four bytes, the entries, then each layer as a file holds it.
-fn pack(parts: &[(String, String, u128, Vec<u8>)]) -> Vec<u8> {
+fn pack(parts: &[(String, usize, String, u128, Vec<u8>)]) -> Vec<u8> {
     let entries: Vec<Entry> = parts
         .iter()
-        .map(|(object, file, disk, layer)| Entry {
+        .map(|(object, volume, file, disk, layer)| Entry {
             object: object.clone(),
             file: file.clone(),
+            volume: *volume,
             disk: format!("{disk:032x}"),
             len: layer.len(),
         })
@@ -45,7 +49,7 @@ fn pack(parts: &[(String, String, u128, Vec<u8>)]) -> Vec<u8> {
 }
 
 /// What [`pack`] was given; `None` for anything else.
-fn unpack(bytes: &[u8]) -> Option<Vec<(String, String, u128, &[u8])>> {
+fn unpack(bytes: &[u8]) -> Option<Vec<(String, usize, String, u128, &[u8])>> {
     let (length, rest) = bytes.split_first_chunk::<4>()?;
     let (head, mut rest) = rest.split_at_checked(u32::from_le_bytes(*length) as usize)?;
     let entries: Vec<Entry> = serde_json::from_slice(head).ok()?;
@@ -55,7 +59,7 @@ fn unpack(bytes: &[u8]) -> Option<Vec<(String, String, u128, &[u8])>> {
             let (layer, after) = rest.split_at_checked(entry.len)?;
             rest = after;
             let disk = u128::from_str_radix(&entry.disk, 16).ok()?;
-            Some((entry.object, entry.file, disk, layer))
+            Some((entry.object, entry.volume, entry.file, disk, layer))
         })
         .collect()
 }
@@ -63,7 +67,7 @@ fn unpack(bytes: &[u8]) -> Option<Vec<(String, String, u128, &[u8])>> {
 /// Every volume's unsaved layers, for a recovery copy; `None` with nothing unsaved.
 pub fn keep_unsaved(scene: &SharedScene) -> Option<Vec<u8>> {
     // The edits are shared out under the lock and applied outside it.
-    let held: Vec<(String, Arc<VolumeEdit>)> = {
+    let held: Vec<(String, usize, Arc<VolumeEdit>)> = {
         let scene = scene.write();
         let world = &scene.world;
         world
@@ -79,8 +83,16 @@ pub fn keep_unsaved(scene: &SharedScene) -> Option<Vec<u8>> {
                 if edits.is_empty() {
                     return None;
                 }
-                let object = world.stable_id_of(owner_of(world, entity)?)?.to_string();
-                Some(edits.into_iter().map(move |edit| (object.clone(), edit)))
+                let owner = owner_of(world, entity)?;
+                let object = world.stable_id_of(owner)?.to_string();
+                let index = volumes_of(world, owner)
+                    .iter()
+                    .position(|instance| *instance == entity)?;
+                Some(
+                    edits
+                        .into_iter()
+                        .map(move |edit| (object.clone(), index, edit)),
+                )
             })
             .flatten()
             .collect()
@@ -90,10 +102,10 @@ pub fn keep_unsaved(scene: &SharedScene) -> Option<Vec<u8>> {
     }
     let parts: Vec<_> = held
         .into_iter()
-        .map(|(object, edit)| {
+        .map(|(object, index, edit)| {
             let layer = edit.edits.apply(&edit.base).encode();
             let disk = edit.saved_key.unwrap_or(edit.base_key);
-            (object, edit.file.clone(), disk, layer)
+            (object, index, edit.file.clone(), disk, layer)
         })
         .collect();
     Some(pack(&parts))
@@ -109,7 +121,7 @@ pub fn restore_unsaved(scene: &SharedScene, bytes: &[u8]) {
         tracing::warn!("The unsaved plant edits cannot be read");
         return;
     };
-    for (object, file, disk, layer) in parts {
+    for (object, index, file, disk, layer) in parts {
         // Read before the lock: a large file takes a while.
         let now =
             engine_fs::virtual_fs::read_file(std::path::Path::new(&source_path(&root, &file)))
@@ -129,7 +141,7 @@ pub fn restore_unsaved(scene: &SharedScene, bytes: &[u8]) {
         };
         let mut scene = scene.write();
         let world = &mut scene.world;
-        let Some(instance) = volume_for(world, &object, &file) else {
+        let Some(instance) = volume_for(world, &object, index, &file) else {
             tracing::warn!("No foliage volume of '{object}' is left for '{file}'");
             continue;
         };
@@ -139,15 +151,28 @@ pub fn restore_unsaved(scene: &SharedScene, bytes: &[u8]) {
     }
 }
 
-/// The volume of `object` that names `file`, else its first one.
-fn volume_for(world: &World, object: &str, file: &str) -> Option<Entity> {
-    let owner = world.entity_for(object)?;
-    let volumes = enabled_components_of::<FoliageVolume>(world, owner);
+/// `owner`'s foliage volumes in list order. A disabled one too: it keeps its edits, and a save
+/// writes them.
+fn volumes_of(world: &World, owner: Entity) -> Vec<Entity> {
+    instances(world, owner)
+        .into_iter()
+        .filter(|instance| world.get::<FoliageVolume>(*instance).is_some())
+        .collect()
+}
+
+/// The volume of `object` at `index`, else the one that names `file`, else its first one.
+fn volume_for(world: &World, object: &str, index: usize, file: &str) -> Option<Entity> {
+    let volumes = volumes_of(world, world.entity_for(object)?);
+    let names_file = |instance: &&Entity| {
+        world
+            .get::<FoliageVolume>(**instance)
+            .is_some_and(|volume| volume.file == file)
+    };
     volumes
-        .iter()
-        .find(|(_, volume)| volume.file == file)
+        .get(index)
+        .or_else(|| volumes.iter().find(names_file))
         .or_else(|| volumes.first())
-        .map(|(instance, _)| *instance)
+        .copied()
 }
 
 impl FoliageVolume {
@@ -209,12 +234,14 @@ mod tests {
         let parts = vec![
             (
                 "object_1".to_string(),
+                0,
                 "a.foliage".to_string(),
                 7u128,
                 one.clone(),
             ),
             (
                 "object_2".to_string(),
+                1,
                 "b.foliage".to_string(),
                 u128::MAX,
                 two.clone(),
@@ -223,8 +250,8 @@ mod tests {
         let packed = pack(&parts);
         let back = unpack(&packed).unwrap();
         assert_eq!(back.len(), 2);
-        assert_eq!(back[1].2, u128::MAX);
-        assert_eq!((back[0].3, back[1].3), (one.as_slice(), two.as_slice()));
+        assert_eq!((back[1].1, back[1].3), (1, u128::MAX));
+        assert_eq!((back[0].4, back[1].4), (one.as_slice(), two.as_slice()));
         assert!(unpack(&packed[..packed.len() - 1]).is_none());
         assert!(unpack(&[1, 2]).is_none());
     }
