@@ -29,6 +29,8 @@ pub use rows::*;
 
 #[cfg(feature = "gpu")]
 pub mod canopy;
+#[cfg(feature = "gpu")]
+mod moved_findings;
 pub mod plant;
 #[cfg(feature = "gpu")]
 pub mod ray_plants;
