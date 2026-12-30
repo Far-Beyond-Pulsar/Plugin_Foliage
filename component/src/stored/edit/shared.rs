@@ -31,7 +31,7 @@ pub fn set_shared_session(started: bool) {
     if started {
         SESSIONS.fetch_add(1, Ordering::Relaxed);
     } else {
-        let _ = SESSIONS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+        let _ = SESSIONS.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
     }
 }
 
