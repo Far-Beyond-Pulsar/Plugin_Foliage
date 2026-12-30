@@ -57,7 +57,7 @@ pub fn plant_along(
         return 0;
     };
     let added = volume.add_plants(placed);
-    let count = added.len();
+    let count = added.len() as usize;
     if count > 0 {
         with_pending(|pending| pending.added.push((entity, added)));
         PAINTED.store(true, Ordering::Relaxed);
