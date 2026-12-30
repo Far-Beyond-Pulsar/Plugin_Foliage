@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use helio_core::graph::ports::{Access, Io, Ports};
+use helio_core::graph::ports::{Io, Ports};
 
 use helio_feature_api::{missing, pass_node, Feature, FeatureRegistrar, NodeBuild};
 use helio_frame_api::{FrameNode, Phase};
@@ -17,6 +17,7 @@ use helio_pass_foliage_place::{
     OfferedGrounds, StoredCullPass, StoredExpandPass, StoredLive, StoredSway, StoredWind,
     DEFAULT_INSTANCE_CAPACITY,
 };
+use helio_pass_hiz::HiZBuildPass;
 
 use crate::points_resolve::ResolvePorts;
 use crate::{
@@ -24,22 +25,12 @@ use crate::{
     OccurrenceInputs,
 };
 
-/// The ports of a mid-frame depth pyramid (`HiZBuildPass::mid_frame`) into `output`, which
-/// its node declares beside the pass that reads it.
-fn declare_pyramid(
-    io: &mut Io,
-    output: helio_core::graph::ports::Contract<helio_core::graph::ports::Texture>,
-) {
-    io.read_as("depth", helio_frame_api::gbuffer::DEPTH, Access::CopySrc);
-    io.write(output.name, output, Access::StorageReadWrite);
-}
-
 /// Foliage: Recover Stored Plants: its pyramid and the cull's second half.
 struct LateCullNodePorts;
 
 impl Ports for LateCullNodePorts {
     fn declare(io: &mut Io) -> Self {
-        declare_pyramid(io, StoredCullPass::LATE_HIZ);
+        HiZBuildPass::declare_mid_frame(io, StoredCullPass::LATE_HIZ);
         CullLatePorts::declare(io);
         Self
     }
@@ -50,7 +41,7 @@ struct LateNodePorts;
 
 impl Ports for LateNodePorts {
     fn declare(io: &mut Io) -> Self {
-        declare_pyramid(io, STORED_LATE_HIZ);
+        HiZBuildPass::declare_mid_frame(io, STORED_LATE_HIZ);
         LatePorts::declare(io);
         Self
     }
@@ -449,7 +440,7 @@ impl Feature for FoliageFeature {
                     let listing = build.env.shared(helio_pass_foliage_place::StoredListing::default).clone();
                     let outer = build.graph.member_gate();
                     build.graph.set_member_gate(Some(listing.gate(outer.clone())));
-                    build.graph.add_pass(Box::new(helio_pass_hiz::HiZBuildPass::mid_frame(
+                    build.graph.add_pass(Box::new(HiZBuildPass::mid_frame(
                         build.env.device,
                         build.env.queue,
                         width,
@@ -502,7 +493,7 @@ impl Feature for FoliageFeature {
                     let listing = build.env.shared(helio_pass_foliage_place::StoredListing::default).clone();
                     let outer = build.graph.member_gate();
                     build.graph.set_member_gate(Some(listing.gate(outer.clone())));
-                    build.graph.add_pass(Box::new(helio_pass_hiz::HiZBuildPass::mid_frame(
+                    build.graph.add_pass(Box::new(HiZBuildPass::mid_frame(
                         build.env.device,
                         build.env.queue,
                         width,
