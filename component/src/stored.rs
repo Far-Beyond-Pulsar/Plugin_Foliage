@@ -33,6 +33,11 @@ use std::sync::Arc;
 #[derive(Clone, Debug)]
 pub enum VolumeEdit {}
 
+/// A build that draws nothing shares no plant edits.
+#[cfg(not(feature = "gpu"))]
+#[derive(Clone, Debug, Default)]
+pub struct SharedPlants;
+
 /// The class name level files use.
 pub const FOLIAGE_VOLUME_CLASS_NAME: &str = "FoliageVolume";
 /// The SceneDB asset kind of a stored foliage file.
@@ -161,6 +166,10 @@ pub struct FoliageVolume {
     #[serde(skip)]
     pub aside: Vec<Arc<VolumeEdit>>,
 
+    /// What has been changed, as a shared session tells it (`stored::edit::shared`).
+    #[serde(skip)]
+    pub shared: SharedPlants,
+
     /// The `file` the arrays were loaded for: they lag behind `file` while its load is under way.
     #[serde(skip)]
     pub bound_file: String,
@@ -198,6 +207,7 @@ impl Default for FoliageVolume {
             cell_edge: 0.0,
             edit: None,
             aside: Vec::new(),
+            shared: SharedPlants::default(),
             bound_file: String::new(),
             pick: Default::default(),
         }
