@@ -1,4 +1,5 @@
-//! A stored layer's file: decoded on a SceneDB worker and handed to the component. Only what draws the plants reads it.
+//! A stored layer's file: decoded on a SceneDB worker and handed to the component. A dedicated server reads it
+//! too: it draws no plant, and they are in the way of its players.
 
 use super::*;
 
@@ -53,12 +54,14 @@ pub fn load(source: &str) -> Result<AssetPayload, String> {
 /// Writes `layer` over the stored file at `source`, or leaves the file as it was: the bytes go to
 /// a staging file that takes its place only once whole. A layer a volume could not load is refused
 /// before anything is written. Returns the content key the written file loads as.
+#[cfg(feature = "gpu")]
 pub fn save(source: &str, layer: &StoredFoliage) -> Result<u128, String> {
     save_announced(source, layer, |_| {})
 }
 
 /// [`save`], telling `about_to_write` the content key before the file is touched: a watcher may
 /// load the new file before this returns.
+#[cfg(feature = "gpu")]
 pub(super) fn save_announced(
     source: &str,
     layer: &StoredFoliage,
@@ -108,18 +111,24 @@ pub fn bind(component: &mut FoliageVolume, view: &AssetView) {
         component.instances = Arc::from([]);
         component.cells = Arc::from([]);
         component.types = Arc::default();
+        #[cfg(feature = "gpu")]
         component.lay_out_types();
         component.kind_counts = Arc::from([]);
         component.pick = Arc::default();
         return;
     };
-    if !component.keeps_edits(layer.key) {
-        take(component, &layer);
+    #[cfg(feature = "gpu")]
+    if component.keeps_edits(layer.key) {
+        component.replay_shared();
+        return;
     }
+    take(component, &layer);
     // Changes of a shared session that came before the file did.
+    #[cfg(feature = "gpu")]
     component.replay_shared();
 }
 
+#[cfg(feature = "gpu")]
 impl FoliageVolume {
     /// Lays out the types' GPU tables from `types`, `key` and what the volume chose for its plants.
     pub(crate) fn lay_out_types(&mut self) {
@@ -156,6 +165,7 @@ impl FoliageVolume {
 }
 
 /// What a type table's draw distances add to its key: 0 without any, so such a table is the file's own.
+#[cfg(feature = "gpu")]
 pub(crate) fn ends_id(ends: impl Iterator<Item = u32> + Clone) -> u64 {
     if ends.clone().all(|ends| ends == 0) {
         return 0;
@@ -175,6 +185,7 @@ fn take(component: &mut FoliageVolume, layer: &LoadedFoliage) {
     component.cells = Arc::clone(&layer.cells);
     component.types = Arc::clone(&layer.types);
     component.kind_counts = Arc::clone(&layer.kind_counts);
+    #[cfg(feature = "gpu")]
     component.lay_out_types();
     component.cell_edge = layer.cell_edge;
     component.pick = Arc::default();
@@ -194,7 +205,7 @@ pub fn register_binding() {
     pulsar_scenedb::register_binding::<FoliageVolume>(STORED_FOLIAGE_ASSET_KIND, bind);
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu"))]
 mod tests {
     use super::*;
     use helio_foliage_api::{PlacedInstance, StoredType};
@@ -395,7 +406,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu"))]
 mod save_tests {
     use super::*;
     use helio_foliage_api::{PlacedInstance, PlantEdits, PlantId, StoredType};
