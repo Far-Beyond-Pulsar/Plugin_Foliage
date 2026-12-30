@@ -7,12 +7,14 @@
 //! only takes the finished `Arc` ([`bind`] runs during `World::pump_assets`),
 //! so a level's trees never cost a frame.
 
+mod assets;
 mod brush_rule;
 mod draw_distance;
 #[cfg(feature = "gpu")]
 mod edit;
 mod file;
 mod solid_kind;
+pub use assets::*;
 pub use brush_rule::*;
 pub use draw_distance::*;
 #[cfg(feature = "gpu")]
