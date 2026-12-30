@@ -66,6 +66,10 @@ fn unpack(bytes: &[u8]) -> Option<Vec<(String, usize, String, u128, &[u8])>> {
 
 /// Every volume's unsaved layers, for a recovery copy; `None` with nothing unsaved.
 pub fn keep_unsaved(scene: &SharedScene) -> Option<Vec<u8>> {
+    // Another machine writes these files, and holds these edits.
+    if !engine_fs::sync_status::store().owns_files() {
+        return None;
+    }
     // The edits are shared out under the lock and applied outside it.
     let held: Vec<(String, usize, Arc<VolumeEdit>)> = {
         let scene = scene.write();
@@ -123,12 +127,11 @@ pub fn restore_unsaved(scene: &SharedScene, bytes: &[u8]) {
     };
     for (object, index, file, disk, layer) in parts {
         // Read before the lock: a large file takes a while.
-        let now =
+        let on_disk =
             engine_fs::virtual_fs::read_file(std::path::Path::new(&source_path(&root, &file)))
                 .ok()
-                .filter(|bytes| bytes.len() >= 8)
-                .map(|bytes| content_key(&bytes));
-        if now != Some(disk) {
+                .filter(|bytes| bytes.len() >= 8);
+        if on_disk.as_deref().map(content_key) != Some(disk) {
             tracing::warn!("'{file}' changed since the copy: its unsaved plant edits are dropped");
             continue;
         }
@@ -146,6 +149,12 @@ pub fn restore_unsaved(scene: &SharedScene, bytes: &[u8]) {
             continue;
         };
         if let Some(mut volume) = world.get_mut::<FoliageVolume>(instance) {
+            // Someone who joins has the file on disk: what the copy changed is told to them.
+            if let Some(Ok(was)) = on_disk.as_deref().map(StoredFoliage::decode)
+                && volume.file == file
+            {
+                volume.note_difference(&was, &layer);
+            }
             volume.recover(file, disk, layer);
         }
     }
@@ -197,6 +206,7 @@ impl FoliageVolume {
             recovered: true,
             published: Instant::now(),
             stroke: HandleSet::new(),
+            journal: Vec::new(),
         });
         if edit.file != self.file {
             self.set_aside(edit);
