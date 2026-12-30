@@ -84,7 +84,13 @@ pub fn winds(world: &World) -> Vec<Entity> {
 /// [`WindComponent`]'s, or the weather's where that follows it.
 pub fn blowing(world: &World) -> Option<pulsar_air::Wind> {
     let instance = blowing_instance(world)?;
-    Some(world.get::<WindComponent>(instance)?.now())
+    let mut wind = world.get::<WindComponent>(instance)?.now();
+    // A gust a script asked for blows the way the wind does.
+    if let Some(squall) = world.get::<Squall>(instance) {
+        let toward = wind.velocity.normalize_or(glam::Vec3::X);
+        wind.velocity += toward * squall.adds();
+    }
+    Some(wind)
 }
 
 /// The instance of the enabled [`WindComponent`] of the level.

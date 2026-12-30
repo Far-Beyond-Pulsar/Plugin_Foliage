@@ -184,6 +184,7 @@ pub fn step(ctx: &mut SystemContext<'_>) {
         world.insert(instance, WindBlows::default());
     }
     follow(world, instance, f64::from(ctx.delta_seconds));
+    super::script::go_on(world, instance, ctx.delta_seconds);
     let Some(wind) = crate::blowing(world) else {
         return;
     };
