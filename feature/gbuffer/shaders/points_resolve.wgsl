@@ -64,7 +64,7 @@ fn fs_points(@builtin(position) pos: vec4<f32>) -> GBufferDepthOutput {
     let h = camera.view_proj_inv * ndc;
     let world = h.xyz / h.w;
     let prev = camera.prev_view_proj * vec4<f32>(world, 1.0);
-    let motion = gbuffer_motion(camera.proj, camera.view, pos.xy, depth, world, prev, vec2<f32>(res.screen), 0u);
+    let motion = gbuffer_motion(camera.proj, pos.xy, depth, prev, vec2<f32>(res.screen), 0u);
     var surface = surface_data(albedo, normal, clamp(look.x, 0.045, 1.0), 0.0, vec3<f32>(0.0));
     // The views' baked occlusion, and their light through, as the impostor's texel carries them.
     surface.ao = look.y;
