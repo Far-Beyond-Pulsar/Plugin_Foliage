@@ -9,8 +9,16 @@ name = "foliage_editor"
 
 [dependencies]
 foliage_component = { workspace = true }
+# A volume's new file and its types.
+helio-foliage-api = { path = "../api", default-features = false }
+# The bounds of a mesh added to a volume (`pulsar.meshes.api`).
+meshes_component = { workspace = true }
 # The converter command reads the world it changes.
 pulsar_scenedb = { workspace = true }
+# The curve plants are placed along (the splines plugin's api, an optional requirement).
+splines_api = { workspace = true }
+# The selected object.
+pulsar_scene_model = { workspace = true }
 # The level editor UI the root registers through its extension points
 # (`ui_level_editor::extend`).
 ui_level_editor = { workspace = true }

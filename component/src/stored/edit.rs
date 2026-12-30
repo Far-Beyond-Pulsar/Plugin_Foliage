@@ -21,8 +21,8 @@ use engine_backend::scene::pick::{InstanceEdit, sync_instance_proxy};
 use engine_backend::scene::{SceneWorldExt, SharedScene};
 use glam::{DMat3, DMat4, DVec3, Vec2, Vec3};
 use helio_foliage_api::{
-    MAX_CELLS_PER_LAYER, MAX_EDITED_PLANTS, PlantEdits, PlantId, PlantMap, PlantNumbers,
-    StoredFoliage, placed_instance,
+    MAX_CELLS_PER_LAYER, MAX_EDITED_PLANTS, PlacedInstance, PlantEdits, PlantId, PlantMap,
+    PlantNumbers, StoredFoliage, placed_instance,
 };
 use pulsar_scene_model::HandleSet;
 use pulsar_scene_model::attachments::{enabled_components_of, is_enabled, owner_of};
@@ -36,6 +36,12 @@ use crate::stored_pick::StoredPickGrid;
 
 mod paint;
 pub use paint::*;
+mod types;
+pub use types::*;
+mod kept;
+pub use kept::*;
+mod shared;
+pub use shared::*;
 
 /// How often an erase stroke in progress puts what it has removed on the screen.
 const STROKE_PUBLISH: Duration = Duration::from_millis(100);
@@ -67,15 +73,32 @@ pub struct VolumeEdit {
     revision: u64,
     /// `edits` has changes the arrays do not show yet.
     pending: bool,
+    /// Types added to the file's table since it was loaded, at the end of `base`'s.
+    added_types: usize,
+    /// `base` is not what the file holds: it was taken back from a recovery copy.
+    recovered: bool,
     published: Instant,
     /// The plants the erase stroke in progress has removed.
     stroke: HandleSet,
+    /// Changes not yet taken for a shared session ([`take_shared_changes`]).
+    journal: Vec<shared::Change>,
 }
 
 impl VolumeEdit {
     /// Whether a file of content `key` is the one the edits were made on, or saved as.
     fn goes_over(&self, key: u128) -> bool {
         self.base_key == key || self.saved_key == Some(key) || self.saving_key == Some(key)
+    }
+
+    /// Notes that a plant now stands at `plant`, or no longer does.
+    fn note_plant(&mut self, plant: PlacedInstance, present: bool) {
+        if let Some(mesh) = self.base.types.get(usize::from(plant.kind)) {
+            self.journal.push(shared::Change::Plant {
+                mesh: mesh.clone(),
+                plant,
+                present,
+            });
+        }
     }
 
     /// Whether `change` would give the layer more cells than the cull visits, which no save
@@ -126,6 +149,9 @@ impl FoliageVolume {
 
     /// The edits, begun from the bound file when there are none; `None` without a file.
     fn edit_mut(&mut self) -> Option<&mut VolumeEdit> {
+        if !plants_editable() {
+            return None;
+        }
         // The arrays (and edits) are still another file's: edits begun or grown now would be
         // saved over the one `file` names.
         let held_for = self
@@ -159,8 +185,11 @@ impl FoliageVolume {
                 unsaved: false,
                 revision: 0,
                 pending: false,
+                added_types: 0,
+                recovered: false,
                 published: Instant::now(),
                 stroke: HandleSet::new(),
+                journal: Vec::new(),
             }));
         }
         self.edit.as_mut().map(Arc::make_mut)
@@ -176,16 +205,18 @@ impl FoliageVolume {
         if !edit.edits.is_empty() {
             layer.keep_places(&self.cells, &self.instances);
         }
-        // A value that has not been bound holds no types yet.
-        if self.types.is_empty() {
+        // A value that has not been bound holds no types yet, and one that had a type added or
+        // taken back holds the table of before.
+        if *self.types != layer.types {
             self.types = Arc::new(layer.types.clone());
-            self.cell_edge = layer.cell_edge;
         }
+        self.cell_edge = layer.cell_edge;
         edit.map = Arc::new(map);
         edit.pending = false;
         edit.published = Instant::now();
         // With nothing changed the arrays are the file's, and so is their key.
-        self.key = StoredLayerKey(if edit.edits.is_empty() {
+        let as_loaded = edit.edits.is_empty() && edit.added_types == 0 && !edit.recovered;
+        self.key = StoredLayerKey(if as_loaded {
             edit.base_key
         } else {
             let revision = u128::from(REVISION.fetch_add(1, Ordering::Relaxed));
@@ -214,6 +245,7 @@ impl FoliageVolume {
     /// the ones to keep. A value naming another file takes the file it names.
     pub(super) fn take_edits(&mut self, previous: &Self) {
         self.aside.clone_from(&previous.aside);
+        self.shared.clone_from(&previous.shared);
         let Some(edit) = &previous.edit else {
             return;
         };
@@ -235,6 +267,7 @@ impl FoliageVolume {
             self.lay_out_types();
             if self.enabled {
                 self.publish();
+                self.replay_shared();
             }
             return;
         }
@@ -267,8 +300,17 @@ impl FoliageVolume {
         let Some(edit) = self.edit_mut() else {
             return HandleSet::new();
         };
-        let ids = plants.iter().map(|plant| edit.numbers.id(plant.0));
-        let removed = edit.edits.remove(&edit.base, ids);
+        let mut removed = Vec::new();
+        for plant in plants.iter() {
+            let id = edit.numbers.id(plant.0);
+            let placed = edit.edits.plant(&edit.base, id);
+            if !edit.edits.remove(&edit.base, [id]).is_empty() {
+                if let Some(placed) = placed {
+                    edit.note_plant(placed, false);
+                }
+                removed.push(id);
+            }
+        }
         if !removed.is_empty() {
             edit.unsaved = true;
             edit.revision += 1;
@@ -308,6 +350,11 @@ impl FoliageVolume {
             return None;
         }
         let restored = edit.edits.restore(ids);
+        for &id in &restored {
+            if let Some(placed) = edit.edits.plant(&edit.base, id) {
+                edit.note_plant(placed, true);
+            }
+        }
         let back = set_of(restored.into_iter().map(|id| edit.numbers.number(id)));
         if !back.is_empty() {
             edit.unsaved = true;
@@ -364,11 +411,18 @@ impl FoliageVolume {
             );
             return None;
         }
-        let moved: Vec<u64> = moved
-            .into_iter()
-            .filter(|&(_, id, placed)| edit.edits.place(&edit.base, id, placed))
-            .map(|(number, ..)| number)
-            .collect();
+        let mut done = Vec::with_capacity(moved.len());
+        for (number, id, placed) in moved {
+            let from = edit.edits.plant(&edit.base, id);
+            if edit.edits.place(&edit.base, id, placed) {
+                if let Some(from) = from {
+                    edit.note_plant(from, false);
+                    edit.note_plant(placed, true);
+                }
+                done.push(number);
+            }
+        }
+        let moved = done;
         if !moved.is_empty() {
             edit.unsaved = true;
             edit.revision += 1;
@@ -435,7 +489,12 @@ impl FoliageVolume {
     /// taken: unsaved edits of another file are set aside, those of a file changed on disk dropped.
     pub(crate) fn keeps_edits(&mut self, key: u128) -> bool {
         if let Some(edit) = self.edit.clone() {
-            if edit.goes_over(key) {
+            // Someone who does not write the files keeps theirs while a session is on: it holds
+            // what the others did, and the file saved by the host adds nothing to that.
+            let ours = edit.file == self.file
+                && shared::in_shared_session()
+                && !engine_fs::sync_status::store().owns_files();
+            if edit.goes_over(key) || ours {
                 if edit.file != self.file
                     && let Some(edit) = self.edit.as_mut().map(Arc::make_mut)
                 {
@@ -572,6 +631,32 @@ fn write_back(
             Err(error)
         }
     }
+}
+
+/// Whether plants are edited on this machine. In a shared project one machine writes the files:
+/// anyone else's edits reach it over a level session ([`set_shared_session`]) and would be lost
+/// without one, so then they are refused.
+pub fn plants_editable() -> bool {
+    engine_fs::sync_status::store().owns_files() || shared::in_shared_session()
+}
+
+/// Whether this machine writes the project's files, which a new volume's file takes.
+pub fn writes_project_files() -> bool {
+    engine_fs::sync_status::store().owns_files()
+}
+
+/// Whether a level save has plant edits to write ([`save_edits`]).
+pub fn has_unsaved_edits(scene: &SharedScene) -> bool {
+    // Another machine writes these files: nothing here waits to be saved.
+    if !engine_fs::sync_status::store().owns_files() {
+        return false;
+    }
+    let scene = scene.write();
+    let unsaved = scene.world.query::<&FoliageVolume>().any(|(_, volume)| {
+        let mut edits = volume.edit.iter().chain(&volume.aside);
+        edits.any(|edit| edit.unsaved)
+    });
+    unsaved
 }
 
 /// Writes every edited volume's plants back to its file (a level's save hook). Where volumes of

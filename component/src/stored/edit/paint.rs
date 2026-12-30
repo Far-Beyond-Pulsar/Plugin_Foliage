@@ -21,6 +21,9 @@ use pulsar_scenedb::{Entity, World};
 
 use super::*;
 
+mod along;
+pub use along::*;
+
 /// The most plants one brush sample proposes per type, so a dense type on a wide brush cannot
 /// stall a frame.
 const MAX_SAMPLE_PLANTS: f32 = 20_000.0;
@@ -181,7 +184,8 @@ fn sample(
                 return;
             };
             let proposed = propose(world, entity, centre, radius, plants, scatter);
-            let placed = settle(world, surfaces, into_world, centre, radius, proposed);
+            let above = PROBE_HEIGHT.max(f64::from(radius));
+            let placed = settle(world, surfaces, into_world, above, proposed);
             let Some(mut volume) = world.get_mut::<FoliageVolume>(entity) else {
                 return;
             };
@@ -226,7 +230,7 @@ fn sample(
 }
 
 /// The volume's type that draws `mesh`.
-fn kind_of(volume: &FoliageVolume, mesh: &str) -> Option<u16> {
+pub(super) fn kind_of(volume: &FoliageVolume, mesh: &str) -> Option<u16> {
     let same = |a: &str, b: &str| a.replace('\\', "/") == b.replace('\\', "/");
     let at = volume
         .types
@@ -241,7 +245,8 @@ fn target(world: &World, meshes: &[&str]) -> Option<(Entity, DMat4)> {
     let selected = world.selected_entity();
     let mut found = None;
     for (entity, volume) in world.query::<&FoliageVolume>() {
-        if volume.cells.is_empty() || !is_enabled(world, entity) {
+        // A file with types and no plants yet is painted on; one not bound is not.
+        if volume.key == StoredLayerKey::default() || !is_enabled(world, entity) {
             continue;
         }
         let Some(owner) = owner_of(world, entity).filter(|owner| is_shown(world, *owner)) else {
@@ -291,11 +296,23 @@ fn centre_in(
 
 /// A plant a brush sample wants, before it is put on the ground.
 struct Proposed<'a> {
-    at: Vec2,
+    /// In the volume's space; the ground is looked for from above this.
+    at: Vec3,
     kind: u16,
     plant: &'a BrushPlant,
-    /// Random bits for its turn, size and variant.
+    /// Turn about its own vertical, radians.
+    yaw: f32,
+    /// Random bits for its size and variant.
     bits: u64,
+}
+
+/// A plant's turn from its rule and random bits.
+fn random_yaw(plant: &BrushPlant, bits: u64) -> f32 {
+    if plant.random_yaw {
+        TAU * unit(bits.rotate_left(24))
+    } else {
+        0.0
+    }
 }
 
 fn propose<'a>(
@@ -326,11 +343,14 @@ fn propose<'a>(
                 let bits = mix(seed, u64::from(i), u64::from(kind));
                 let distance = radius * unit(bits).sqrt();
                 let angle = TAU * unit(bits.rotate_left(24));
+                let at = middle + distance * Vec2::from_angle(angle);
+                let bits = mix(bits, 1, 2);
                 out.push(Proposed {
-                    at: middle + distance * Vec2::from_angle(angle),
+                    at: Vec3::new(at.x, centre.y, at.y),
                     kind,
                     plant,
-                    bits: mix(bits, 1, 2),
+                    yaw: random_yaw(plant, bits),
+                    bits,
                 });
             }
             continue;
@@ -354,11 +374,13 @@ fn propose<'a>(
                 {
                     continue;
                 }
+                let bits = mix(bits, 1, 2);
                 out.push(Proposed {
-                    at,
+                    at: Vec3::new(at.x, centre.y, at.y),
                     kind,
                     plant,
-                    bits: mix(bits, 1, 2),
+                    yaw: random_yaw(plant, bits),
+                    bits,
                 });
             }
         }
@@ -431,31 +453,20 @@ fn settle(
     world: &mut World,
     mut surfaces: Surfaces,
     into_world: DMat4,
-    centre: Vec3,
-    radius: f32,
+    above: f64,
     proposed: Vec<Proposed<'_>>,
 ) -> Vec<PlacedInstance> {
     let into = into_world.inverse();
-    let above = PROBE_HEIGHT.max(f64::from(radius));
     proposed
         .into_iter()
         .filter_map(|wanted| {
-            let mut from = into_world.transform_point3(DVec3::new(
-                f64::from(wanted.at.x),
-                f64::from(centre.y),
-                f64::from(wanted.at.y),
-            ));
+            let mut from = into_world.transform_point3(wanted.at.as_dvec3());
             from.y += above;
             let height = surfaces.height_below(world, from)?;
             let ground = into.transform_point3(DVec3::new(from.x, height, from.z));
             let plant = wanted.plant;
             let (low, high) = plant.scale;
             let scale = low + (high - low) * unit(wanted.bits);
-            let yaw = if plant.random_yaw {
-                TAU * unit(wanted.bits.rotate_left(24))
-            } else {
-                0.0
-            };
             let normal = plant.align_to_normal.then(|| {
                 ground_normal(height, |x, z| {
                     surfaces.height_below(world, from + DVec3::new(x, 0.0, z))
@@ -470,7 +481,7 @@ fn settle(
                         ground.y + f64::from(plant.ground_offset),
                         ground.z,
                     ],
-                    turn_of(into_world, normal, yaw),
+                    turn_of(into_world, normal, wanted.yaw),
                     Vec3::splat(scale),
                 )
             })
@@ -497,7 +508,7 @@ fn unit(bits: u64) -> f32 {
 impl FoliageVolume {
     /// Adds `plants` as part of the stroke in progress and says which they are (by number);
     /// none when the session would hold more than [`MAX_EDITED_PLANTS`].
-    fn add_plants(&mut self, plants: Vec<PlacedInstance>) -> HandleSet {
+    pub(super) fn add_plants(&mut self, plants: Vec<PlacedInstance>) -> HandleSet {
         if plants.is_empty() {
             return HandleSet::new();
         }
@@ -524,9 +535,12 @@ impl FoliageVolume {
             );
             return HandleSet::new();
         }
-        let Ok(ids) = edit.edits.add(&edit.base, plants) else {
+        let Ok(ids) = edit.edits.add(&edit.base, plants.iter().copied()) else {
             return HandleSet::new();
         };
+        for &plant in &plants {
+            edit.note_plant(plant, true);
+        }
         edit.unsaved = true;
         edit.revision += 1;
         edit.pending = true;
@@ -552,8 +566,11 @@ impl FoliageVolume {
             if placed.kind == kind || full {
                 continue;
             }
+            let from = placed;
             let old = std::mem::replace(&mut placed.kind, kind);
             if edit.edits.place(&edit.base, id, placed) {
+                edit.note_plant(from, false);
+                edit.note_plant(placed, true);
                 changed.entry(old).or_default().push(plant.0);
             }
         }

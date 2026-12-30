@@ -8,19 +8,21 @@
 use gpui::*;
 use rust_i18n::t;
 use ui::{
-    ActiveTheme, Icon, IconName, Sizable,
+    ActiveTheme, Disableable, Icon, IconName, Sizable,
     button::Button,
     checkbox::Checkbox,
     h_flex,
     input::{InputEvent, InputState, TextInput},
     v_flex,
 };
-use ui_common::{AssetPicker, AssetQuery};
+use ui_common::{AssetPickedEvent, AssetPicker, AssetQuery};
 use ui_level_editor::commands::{SceneCommand, execute_command};
 
+use super::along_spline;
 use super::convert::ConvertTrees;
 use super::domain::{FoliageDomain, FoliageTool};
 use super::kit::{SharedState, ToolSpec, section, stepper_row, tool_grid};
+use super::types;
 use super::{domain, edit_foliage};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -38,6 +40,17 @@ struct FoliageSignature {
     paint_density: f32,
     erase_density: f32,
     tool: FoliageTool,
+    along_spacing_m: f32,
+    along_offset_m: f32,
+    along_jitter_m: f32,
+    /// The selected object carries a spline.
+    on_spline: bool,
+    /// There is a volume to add a mesh to.
+    has_volume: bool,
+    /// Plants are edited here: not another machine's shared project.
+    editable: bool,
+    /// A new volume's file can be written here.
+    writes_files: bool,
 }
 
 impl FoliageSignature {
@@ -52,6 +65,13 @@ impl FoliageSignature {
             paint_density: tool.paint_density.0,
             erase_density: tool.erase_density.0,
             tool: tool.tool,
+            along_spacing_m: tool.along_spacing_m,
+            along_offset_m: tool.along_offset_m,
+            along_jitter_m: tool.along_jitter_m,
+            on_spline: along_spline::selected_spline(&st.scene.world()).is_some(),
+            has_volume: foliage_component::stored::type_target(&st.scene.world()).is_some(),
+            editable: foliage_component::stored::plants_editable(),
+            writes_files: foliage_component::stored::writes_project_files(),
         }
     }
 }
@@ -63,6 +83,8 @@ pub struct FoliagePanel {
     pump_started: bool,
     /// Only for the meshes' thumbnails; created on first render (needs a `Window`).
     picker: Option<Entity<AssetPicker>>,
+    /// Chooses a mesh to add to a volume; created with `picker`.
+    add_picker: Option<Entity<AssetPicker>>,
     /// Filters the meshes by name.
     search_input: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
@@ -90,6 +112,7 @@ impl FoliagePanel {
             last_signature,
             pump_started: false,
             picker: None,
+            add_picker: None,
             search_input,
             _subscriptions: vec![search_subscription],
         }
@@ -118,10 +141,41 @@ impl FoliagePanel {
             .into_iter()
             .map(AssetQuery::extension)
             .collect();
-        let picker =
-            cx.new(|cx| AssetPicker::new(String::new(), vec![], project_root, queries, window, cx));
+        let picker = cx.new(|cx| {
+            AssetPicker::new(
+                String::new(),
+                vec![],
+                project_root.clone(),
+                queries,
+                window,
+                cx,
+            )
+        });
         cx.observe(&picker, |_, _, cx| cx.notify()).detach();
         self.picker = Some(picker);
+        // Only native meshes are drawn as stored plants.
+        let queries = vec![AssetQuery::extension("mesh")];
+        let add_picker =
+            cx.new(|cx| AssetPicker::new(String::new(), vec![], project_root, queries, window, cx));
+        self._subscriptions.push(cx.subscribe(
+            &add_picker,
+            |this, picker, _: &AssetPickedEvent, cx| {
+                let mesh = picker.read(cx).selected_path().to_string();
+                picker.update(cx, |picker, _| picker.set_selected_path(String::new()));
+                if mesh.is_empty() {
+                    return;
+                }
+                match types::add_mesh(&mut this.state.write(), &mesh) {
+                    Ok(()) => edit_foliage(&mut this.state.write(), |foliage| {
+                        foliage.skipped.remove(&mesh);
+                        foliage.selected = Some(mesh);
+                    }),
+                    Err(error) => tracing::warn!("Add foliage mesh: {error}"),
+                }
+                cx.notify();
+            },
+        ));
+        self.add_picker = Some(add_picker);
     }
 
     fn render_mesh(
@@ -363,6 +417,62 @@ impl Render for FoliagePanel {
             ))
             .child(convert);
 
+        let place = {
+            let state = state.clone();
+            Button::new("foliage_along_spline")
+                .label(t!("LevelEditor.FoliagePanel.AlongSpline.Place"))
+                .small()
+                .disabled(!snapshot.on_spline || snapshot.meshes.is_empty())
+                .tooltip(t!("LevelEditor.FoliagePanel.AlongSpline.PlaceTip").to_string())
+                .on_click(move |_, _, _| along_spline::place(&mut state.write()))
+        };
+        let along = v_flex()
+            .w_full()
+            .gap_2()
+            .p_3()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border.opacity(0.65))
+            .bg(theme.muted.opacity(0.06))
+            .child(section(
+                &theme,
+                "LevelEditor.FoliagePanel.Section.AlongSpline",
+            ))
+            .child(stepper_row(
+                state.clone(),
+                cx,
+                "foliage_along_spacing".into(),
+                t!("LevelEditor.FoliagePanel.AlongSpline.Spacing").to_string(),
+                snapshot.along_spacing_m,
+                0.25,
+                100.0,
+                0.25,
+                FoliageDomain::set_along_spacing,
+            ))
+            .child(stepper_row(
+                state.clone(),
+                cx,
+                "foliage_along_offset".into(),
+                t!("LevelEditor.FoliagePanel.AlongSpline.Offset").to_string(),
+                snapshot.along_offset_m,
+                -50.0,
+                50.0,
+                0.5,
+                FoliageDomain::set_along_offset,
+            ))
+            .child(stepper_row(
+                state.clone(),
+                cx,
+                "foliage_along_jitter".into(),
+                t!("LevelEditor.FoliagePanel.AlongSpline.Jitter").to_string(),
+                snapshot.along_jitter_m,
+                0.0,
+                20.0,
+                0.25,
+                FoliageDomain::set_along_jitter,
+            ))
+            .child(place);
+
         let mut meshes = h_flex().w_full().min_w_0().flex_wrap().gap_1p5();
         for mesh in &visible {
             meshes = meshes.child(self.render_mesh(mesh, &snapshot, &theme, cx));
@@ -377,6 +487,44 @@ impl Render for FoliagePanel {
                     .then(|| t!("LevelEditor.FoliagePanel.NoSearchResults"))
             });
 
+        let new_volume = {
+            let state = state.clone();
+            Button::new("foliage_new_volume")
+                .label(t!("LevelEditor.FoliagePanel.NewVolume"))
+                .small()
+                .tooltip(t!("LevelEditor.FoliagePanel.NewVolumeTip").to_string())
+                .on_click(move |_, _, _| {
+                    let result = types::new_volume(&mut state.write());
+                    if !result.changed {
+                        tracing::warn!("New foliage volume: {}", result.no_op_reason);
+                    }
+                })
+        };
+        let host_only = (!snapshot.editable).then(|| {
+            div()
+                .w_full()
+                .p_3()
+                .rounded_md()
+                .bg(theme.muted.opacity(0.08))
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(t!("LevelEditor.FoliagePanel.HostOnly").to_string())
+        });
+        let mut add = h_flex()
+            .w_full()
+            .min_w_0()
+            .gap_2()
+            .children(snapshot.writes_files.then_some(new_volume));
+        if let Some(picker) = self.add_picker.clone().filter(|_| snapshot.has_volume) {
+            add = add.child(AssetPicker::control(
+                picker,
+                "foliage_add_mesh",
+                Corner::TopLeft,
+                Button::new("foliage_add_mesh_trigger").small(),
+                t!("LevelEditor.FoliagePanel.AddMesh").to_string(),
+            ));
+        }
+
         let content = v_flex()
             .id("foliage-panel-scroll")
             .size_full()
@@ -385,8 +533,11 @@ impl Render for FoliagePanel {
             .overflow_y_scroll()
             .p_3()
             .gap_3()
+            .children(host_only)
             .child(brush)
+            .child(along)
             .child(section(&theme, "LevelEditor.FoliagePanel.Section.Meshes"))
+            .children(snapshot.editable.then_some(add))
             .child(
                 h_flex()
                     .w_full()
