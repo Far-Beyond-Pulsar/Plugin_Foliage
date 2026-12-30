@@ -12,6 +12,7 @@
 //! Sizes on screen are in display pixels; the passes convert them each frame ([`crate::StoredLiveValues`]).
 
 use helio_mesh_api::quality;
+use helio_settings::quality_preset;
 use helio_settings::{
     advanced, choice, display_pixels, following, integer, live, metres, number, only_when, pick,
     replaces, toggle, Choice, Fixed, Follows, Group, Resolved, WasUnit, CUSTOM,
@@ -301,14 +302,14 @@ pub static FOLIAGE: Group = Group {
     title: "Foliage",
     description: "How grass, plants and trees look and what they cost",
     settings: &[
-        live(pick(
+        following(quality_preset!(Text: "low", "medium", "high", "ultra"), live(pick(
             OVERALL,
             "Overall Quality",
             FRONT,
             DETAILS,
             "medium",
             "One choice for everything below: how close trees are drawn in full, how fine they are, and how thick the grass is. Low is for modest graphics cards, Ultra for screenshots. Changing any setting below by hand turns this to Custom",
-        )),
+        ))),
         following(overall(SAME_LEVEL), live(pick(
             quality::NEAR_DETAIL,
             "Near Tree Detail",
@@ -739,7 +740,7 @@ mod tests {
     #[test]
     fn the_choices_lead_what_follows_them_without_a_fault() {
         let host = helio_settings::HostValues {
-            groups: &[&FOLIAGE],
+            groups: &[&helio_settings::RENDERER, &FOLIAGE],
             stored: &|_, _| None,
         };
         assert_eq!(host.faults(), Vec::<String>::new());
