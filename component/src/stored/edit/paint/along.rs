@@ -52,10 +52,11 @@ pub fn plant_along(
     let surfaces = Surfaces::collect(world, &|entity| {
         !enabled_components_of::<FoliageVolume>(world, entity).is_empty()
     });
-    let placed = settle(world, surfaces, into_world, PROBE_HEIGHT, proposed);
+    let mut placed = settle(world, surfaces, into_world, PROBE_HEIGHT, proposed);
     let Some(mut volume) = world.get_mut::<FoliageVolume>(entity) else {
         return 0;
     };
+    placed.retain(|plant| volume.holds(plant.position[0] as f32, plant.position[2] as f32));
     let added = volume.add_plants(placed);
     let count = added.len() as usize;
     if count > 0 {

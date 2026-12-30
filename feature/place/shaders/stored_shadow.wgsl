@@ -165,6 +165,9 @@ fn cs_plants(
             continue;
         }
         let info = types[type_base + kind];
+        if (info.options & STORED_TYPE_NO_SHADOW) != 0u {
+            continue;
+        }
         let scale = stored_scale(record);
         let base = stored_position(record, cell, cell.edge) - job.origin.xyz;
         // The sphere the impostor expansion draws the plant by (`stored_sphere`).
