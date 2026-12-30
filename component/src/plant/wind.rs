@@ -13,7 +13,8 @@ pub struct WindFoliageProps {
     /// Per-band wind gain: leaf jitter.
     #[property(min = 0.0, max = 2.0, step = 0.01, category = "Wind")]
     pub leaf_jitter: f32,
-    /// How fast a bent plant recovers. Larger is stiffer.
+    /// How little feet and wheels press it down, and how soon it stands again. At 1 it lies flat
+    /// and takes five minutes, at 6 a sixth of both.
     #[property(min = 0.0, max = 100.0, step = 0.1, category = "Wind")]
     pub interaction_stiffness: f32,
     /// Sway in the level's global wind (World Settings), scaled per band

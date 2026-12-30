@@ -41,6 +41,8 @@ pulsar_component_lifecycle = { workspace = true }
 pulsar_world_registry = { workspace = true }
 pulsar_scene_model = { workspace = true }
 pulsar_air = { workspace = true }
+# Who treads on grass.
+pulsar_treads = { workspace = true }
 engine_state = { workspace = true }
 # Settings that contradict each other, for the Problems panel (`settings_findings`).
 pulsar_findings = { workspace = true }

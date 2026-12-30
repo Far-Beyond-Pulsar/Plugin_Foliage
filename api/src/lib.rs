@@ -110,6 +110,20 @@ pub const SWAY_MARKER: &str = "//!use helio_foliage_sway";
 pub const SWAY_SNIPPET: helio_core::shader::ShaderSnippet =
     helio_core::wgsl_snippet!(SWAY_MARKER, "shaders/foliage_sway.wgsl");
 
+/// Who presses foliage down and the trail it leaves (`foliage_press.wgsl`,
+/// `//!use helio_foliage_press`).
+#[cfg(feature = "gpu")]
+pub const PRESS_SNIPPET: helio_core::shader::ShaderSnippet =
+    helio_core::wgsl_snippet!("//!use helio_foliage_press", "shaders/foliage_press.wgsl");
+
+/// How foliage lies over under them (`foliage_press`). Needs [`PRESS_SNIPPET`] and
+/// `interactors: Interactors`.
+#[cfg(feature = "gpu")]
+pub const PRESSED_SNIPPET: helio_core::shader::ShaderSnippet = helio_core::wgsl_snippet!(
+    "//!use helio_foliage_pressed",
+    "shaders/foliage_pressed.wgsl"
+);
+
 /// Marker opting a shader into [`COMMON`]. Must appear in the source.
 pub const COMMON_MARKER: &str = "//!use helio_foliage_common";
 
