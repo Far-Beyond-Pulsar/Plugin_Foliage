@@ -137,6 +137,17 @@ impl FoliageVolume {
         } else {
             helio_mesh_api::INSTANCE_FLAG_NO_DECALS
         };
+        let options = if self.casts_shadows {
+            0
+        } else {
+            helio_foliage_api::STORED_TYPE_NO_SHADOW
+        };
+        // A level's file may hold anything.
+        let sway = if self.wind_strength.is_finite() {
+            self.wind_strength.clamp(0.0, crate::MAX_WIND_STRENGTH)
+        } else {
+            1.0
+        };
         self.type_params = self
             .types
             .iter()
@@ -145,6 +156,8 @@ impl FoliageVolume {
                 height: t.height,
                 draw_ends: self.draw_ends_of(&t.mesh),
                 flags,
+                sway,
+                options,
             })
             .collect();
         self.type_geometry = self
@@ -159,7 +172,13 @@ impl FoliageVolume {
         } else {
             // The rows' own choices, over the file's key: the same choices are the same table.
             let ends = self.type_params.iter().map(|row| row.draw_ends);
-            self.key.0 ^ u128::from(flags) ^ u128::from(ends_id(ends)) << 32
+            // Nothing for the plain choices, so such a table is the file's own.
+            let lean = sway.to_bits() ^ 1.0f32.to_bits();
+            self.key.0
+                ^ u128::from(flags)
+                ^ u128::from(ends_id(ends)) << 32
+                ^ u128::from(lean) << 96
+                ^ u128::from(options) << 30
         });
     }
 }
