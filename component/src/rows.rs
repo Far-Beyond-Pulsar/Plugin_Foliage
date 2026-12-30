@@ -30,6 +30,25 @@ pub struct FoliageSourceRow {
     pub records: helio_foliage_api::FoliageSourceRecords,
 }
 
+/// Who presses grass down ([`crate::trodden`]):
+/// [`helio_foliage_api::FoliageInteractorRow`], word for word.
+#[derive(SceneStore, bytemuck::Pod, bytemuck::Zeroable, Clone, Copy, Debug, PartialEq)]
+#[repr(C)]
+#[gpu(layout = packed, buffer = "foliage_interactors")]
+pub struct PressesGrassRow {
+    #[gpu]
+    pub words: [f32; 12],
+}
+
+const _: () =
+    assert!(size_of::<PressesGrassRow>() == size_of::<helio_foliage_api::FoliageInteractorRow>());
+
+impl From<helio_foliage_api::FoliageInteractorRow> for PressesGrassRow {
+    fn from(row: helio_foliage_api::FoliageInteractorRow) -> Self {
+        bytemuck::cast(row)
+    }
+}
+
 /// The level's global wind: the foliage passes' wind row
 /// (`helio_pass_foliage_place::GpuWind`, bit for bit: direction and speed,
 /// gusts, an unused clock and the global mark in word 10). A disabled

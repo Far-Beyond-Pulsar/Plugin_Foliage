@@ -49,6 +49,23 @@ look. A volume with no file and only procedural types is what a `FoliageComponen
 class: an old record is kept in the level but draws nothing until it is rewritten as a volume with the settings
 under `plants[0]`.
 
+## Grass under feet and wheels
+
+Whatever walks or drives and says so (`pulsar_treads`: the physics plugin's character, wheels, bodies) presses the
+procedural types down that have `receives_interaction` on. No component is needed on it.
+
+- `foliage_component::trodden` keeps a row for each walker and each wheel. The row follows its body, so somebody who
+  jumps presses nothing.
+- The place pass gathers the rows near the eye for the draw (16 at most, within 60 m), and lays the **trail** of every
+  one within 250 m. The trail is a table of 0.2 m cells of the world, found by their hash (1.5 MB, about 1.5 km of
+  steps, the oldest forgotten first). It has no edge and no up, so it works on any side of a planet and stays while the
+  eye goes away and comes back.
+- A type's `interaction_stiffness` is how little it is pressed and how soon it stands again: 1 lies flat and takes five
+  minutes, 6 a sixth of both.
+- Pressed grass is shaded as deep in the sward as it lies, which is what makes a trail show.
+- Not done: stored plants (ferns, bushes) are not pressed, trails are not saved with the game, and on ground that itself
+  moves (a turning planet) a trail stays behind.
+
 ## Editing stored plants
 
 New, not yet verified by a build or run (design and limits: Pulsar-Native's `.agents/FOLIAGE_VOLUME_PLAN.md`, V4).

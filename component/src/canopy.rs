@@ -160,8 +160,11 @@ impl KindsEnding<'_> {
     pub fn share(&self, plant: &StoredInstance) -> Option<f32> {
         let kind = usize::from(plant.kind);
         let scale = f32::from(plant.scale) / SCALE_STEPS;
-        self.has(kind)
-            .then(|| self.types.get(kind).map_or(1.0, |kind| type_share(kind, scale)))
+        self.has(kind).then(|| {
+            self.types
+                .get(kind)
+                .map_or(1.0, |kind| type_share(kind, scale))
+        })
     }
 }
 
@@ -481,11 +484,34 @@ mod tests {
 
     #[test]
     fn nothing_is_built_until_asked_and_only_cells_in_range_are_answered() {
-        let plants: Arc<[StoredInstance]> =
-            Arc::from((0..2000u32).map(|i| StoredInstance { x: (i * 31) as u16, z: (i * 97) as u16, scale: SCALE_STEPS as u16, ..Default::default() }).collect::<Vec<_>>());
-        let near_cell = StoredCell { coord: [0, 0], first: 0, count: 2000, min_y: 0.0, max_y: 20.0, top_y: 25.0, edge: 128.0 };
-        let far_cell = StoredCell { coord: [100, 0], ..near_cell };
-        let empty = StoredCell { coord: [1, 0], count: 0, ..near_cell };
+        let plants: Arc<[StoredInstance]> = Arc::from(
+            (0..2000u32)
+                .map(|i| StoredInstance {
+                    x: (i * 31) as u16,
+                    z: (i * 97) as u16,
+                    scale: SCALE_STEPS as u16,
+                    ..Default::default()
+                })
+                .collect::<Vec<_>>(),
+        );
+        let near_cell = StoredCell {
+            coord: [0, 0],
+            first: 0,
+            count: 2000,
+            min_y: 0.0,
+            max_y: 20.0,
+            top_y: 25.0,
+            edge: 128.0,
+        };
+        let far_cell = StoredCell {
+            coord: [100, 0],
+            ..near_cell
+        };
+        let empty = StoredCell {
+            coord: [1, 0],
+            count: 0,
+            ..near_cell
+        };
         let canopy = StoredCanopy::new(
             Arc::from(vec![near_cell, far_cell, empty]),
             plants,
@@ -501,9 +527,18 @@ mod tests {
         canopy.volumes_near([64.0, 10.0, 64.0], 200.0, &mut near);
         assert!(canopy.built());
         let mut whole = Vec::new();
-        fine_volumes(&near_cell, &canopy.plants, all(&canopy.types), canopy.parts[0].radius, &mut whole);
+        fine_volumes(
+            &near_cell,
+            &canopy.plants,
+            all(&canopy.types),
+            canopy.parts[0].radius,
+            &mut whole,
+        );
         assert!(whole.len() > 2);
-        assert_eq!(near, whole, "the near cell's fine boxes, none of the far cell or the empty one");
+        assert_eq!(
+            near, whole,
+            "the near cell's fine boxes, none of the far cell or the empty one"
+        );
     }
 
     /// The fine boxes follow where the plants stand: a cell planted only in its west half gives boxes
@@ -691,7 +726,9 @@ mod tests {
             // A kind's boxes are as wide as its crowns: the trees' of 4 m, then those of 2 m.
             [4.0, 2.0].map(|radius: f32| {
                 let of_kind = near.iter().filter(|v| v.half_extents[0] == 16.0 + radius);
-                of_kind.map(|v| v.crowns * v.half_extents[0] * v.half_extents[2]).sum::<f32>()
+                of_kind
+                    .map(|v| v.crowns * v.half_extents[0] * v.half_extents[2])
+                    .sum::<f32>()
             })
         };
         let whole = |radius| {

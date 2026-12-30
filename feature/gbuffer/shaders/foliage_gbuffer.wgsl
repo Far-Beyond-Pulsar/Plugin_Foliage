@@ -4,6 +4,8 @@
 //!use frame_wind
 //!use helio_foliage_sway
 //!use helio_foliage_common
+//!use helio_foliage_press
+//!use helio_foliage_pressed
 //!use frame_hash
 //!use portal_chain
 
@@ -56,11 +58,6 @@
 // ═══════════════════════════════════════════════════════════════════════════════
 // Constants
 // ═══════════════════════════════════════════════════════════════════════════════
-
-/// Interactors a vertex looks at, at most (`FOLIAGE_MAX_INTERACTORS`).
-const FOLIAGE_MAX_INTERACTORS: u32 = 16u;
-/// The angle (radians) foliage lies over at most under an interactor.
-const FOLIAGE_PRESS_ANGLE: f32 = 1.35;
 
 /// Mirrors `FLAG_DEBUG_LOD` in `src/lib.rs`. Tints blades by LOD instead of shading them.
 const FOLIAGE_FLAG_DEBUG_LOD: u32 = 2u;
@@ -115,22 +112,6 @@ struct FoliageGlobals {
     interaction_strength: f32,
     /// Elements per `visible_blades` region (a LOD's).
     region_stride: u32,
-}
-
-/// An interactor as `FoliagePlacePass` gathers them (`foliage_interactors.wgsl`):
-/// render-space position and radius, velocity and wake (seconds), strength (x).
-struct Interactor {
-    at_radius: vec4<f32>,
-    velocity_wake: vec4<f32>,
-    strength: vec4<f32>,
-}
-
-struct Interactors {
-    count: u32,
-    _pad0: u32,
-    _pad1: u32,
-    _pad2: u32,
-    rows: array<Interactor, FOLIAGE_MAX_INTERACTORS>,
 }
 
 /// Mirror of `FoliageLodUniform` in `src/lib.rs` (32 bytes), bound with a dynamic offset
@@ -239,53 +220,6 @@ fn foliage_to_world(b: BladeBasis, local: vec3<f32>) -> vec3<f32> {
     return b.tangent * local.x + b.up * local.y + b.bitangent * local.z;
 }
 
-/// How the foliage rooted at `root` (render space, `up` its ground's up) lies over under
-/// the interactors `back` seconds ago: xyz the unit direction across the ground it leans
-/// to, w the angle (radians). Each interactor presses a capsule: from where it is back
-/// along its wake (`velocity × wake`), fully at its centre and less along the wake, so
-/// grass stays down in its track and rises behind it. Plain arithmetic in render space
-/// about the ground's own up: any ground, any planet.
-fn foliage_press(root: vec3<f32>, up: vec3<f32>, back: f32, response: f32) -> vec4<f32> {
-    var push = vec3<f32>(0.0);
-    let count = min(interactors.count, FOLIAGE_MAX_INTERACTORS);
-    for (var i = 0u; i < count; i++) {
-        let it = interactors.rows[i];
-        let radius = it.at_radius.w;
-        if radius <= 0.0 {
-            continue;
-        }
-        let velocity = it.velocity_wake.xyz;
-        let at = it.at_radius.xyz - velocity * back;
-        let track = -velocity * clamp(it.velocity_wake.w, 0.0, 10.0);
-        let length2 = dot(track, track);
-        let t = select(0.0, clamp(dot(root - at, track) / max(length2, 1.0e-8), 0.0, 1.0), length2 > 1.0e-6);
-        let d = root - (at + track * t);
-        let rise = dot(d, up);
-        let across = d - up * rise;
-        let far = length(across);
-        let weight = (1.0 - smoothstep(0.3 * radius, radius, far))
-            * (1.0 - smoothstep(0.5 * radius, 1.5 * radius, abs(rise)))
-            * (1.0 - smoothstep(0.0, 1.0, t));
-        if weight <= 0.0 {
-            continue;
-        }
-        // Away from its path, and on along its motion where it walks over the blade.
-        let moving = velocity - up * dot(velocity, up);
-        let ahead = select(vec3<f32>(0.0), normalize(moving), dot(moving, moving) > 1.0e-6);
-        let away = select(vec3<f32>(0.0), across / far, far > 1.0e-4) * min(far / (0.3 * radius), 1.0);
-        var direction = away + 0.6 * ahead;
-        if dot(direction, direction) < 1.0e-6 {
-            direction = cross(up, vec3<f32>(0.37, 0.0, 0.93));
-        }
-        push += normalize(direction) * weight * it.strength.x;
-    }
-    let amount = length(push);
-    if amount <= 0.0 {
-        return vec4<f32>(0.0);
-    }
-    return vec4<f32>(push / amount, FOLIAGE_PRESS_ANGLE * min(amount * response, 1.0));
-}
-
 /// Where a point `height` metres over its root goes as its blade lies over by `press`
 /// (`foliage_press`): round the root, over towards the press, never lower than `lowest`
 /// under where it stands.
@@ -294,6 +228,12 @@ fn foliage_pressed(press: vec4<f32>, up: vec3<f32>, height: f32, lowest: f32) ->
         return vec3<f32>(0.0);
     }
     return press.xyz * (height * sin(press.w)) + up * max(height * (cos(press.w) - 1.0), -lowest);
+}
+
+/// The share of its height over the ground that a point has left, moved by `moved` from
+/// `height` metres over its root.
+fn foliage_stands(moved: vec3<f32>, up: vec3<f32>, height: f32) -> f32 {
+    return clamp(1.0 + dot(moved, up) / max(height, 1.0e-3), 0.0, 1.0);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -561,6 +501,9 @@ struct VertexOutput {
     /// How far the vertex moved by itself since last frame (m): in the wind,
     /// pushed aside. 0: still, it moves with the camera.
     @location(4) moved: f32,
+    /// How high it is in the sward (0 the ground, 1 over it): `height_frac` while it
+    /// stands, less where it is pressed down, in the shade of what stands beside it.
+    @location(5) sward: f32,
     /// LOD this instance was drawn at, for the `FOLIAGE_FLAG_DEBUG_LOD` view.
     @location(6) @interpolate(flat) lod: u32,
     /// The type's colour word (RGBA8; 0: procedural) and roughness/metallic word.
@@ -773,9 +716,9 @@ fn foliage_vertex(vertex_index: u32, instance_index: u32, eye: vec3<f32>, map: m
     var bend = vec3<f32>(0.0);
     var bend_prev = vec3<f32>(0.0);
     if (ty.kind_and_flags & FOLIAGE_TYPE_FLAG_RECEIVES_INTERACTION) != 0u {
-        let response = globals.interaction_strength / max(ty.interaction_stiffness, 0.25);
-        bend = foliage_pressed(foliage_press(root, basis.up, 0.0, response), basis.up, local.y, local.y);
-        bend_prev = foliage_pressed(foliage_press(root, basis.up, globals.clock.x - globals.clock.y, response), basis.up, local.y, local.y);
+        let stiffness = max(ty.interaction_stiffness, 0.25);
+        bend = foliage_pressed(foliage_press(root, basis.up, globals.clock.x, 0.0, globals.interaction_strength, stiffness), basis.up, local.y, local.y);
+        bend_prev = foliage_pressed(foliage_press(root, basis.up, globals.clock.x, globals.clock.x - globals.clock.y, globals.interaction_strength, stiffness), basis.up, local.y, local.y);
     }
 
     var out: VertexOutput;
@@ -791,6 +734,7 @@ fn foliage_vertex(vertex_index: u32, instance_index: u32, eye: vec3<f32>, map: m
     out.face_normal = out.world_normal;
     out.blocky = 0u;
     out.height_frac = clamp(height_frac, 0.0, 1.0);
+    out.sward = out.height_frac * foliage_stands(bend, basis.up, local.y);
     out.tint = tint;
     out.lod = lod;
     out.material = vec2<u32>(ty.base_color, ty.roughness_metallic);
@@ -838,9 +782,9 @@ fn foliage_box_write(at: u32, it: Instance, bx: Box, total: f32, tip_from: f32, 
     var moved = foliage_to_world(it.basis, now);
     var moved_prev = foliage_to_world(it.basis, prev);
     if (ty.kind_and_flags & FOLIAGE_TYPE_FLAG_RECEIVES_INTERACTION) != 0u {
-        let pressed = globals.interaction_strength / max(ty.interaction_stiffness, 0.25);
-        moved += foliage_pressed(foliage_press(it.root, it.basis.up, 0.0, pressed), it.basis.up, anchor.y, bx.y0);
-        moved_prev += foliage_pressed(foliage_press(it.root, it.basis.up, globals.clock.x - globals.clock.y, pressed), it.basis.up, anchor.y, bx.y0);
+        let stiffness = max(ty.interaction_stiffness, 0.25);
+        moved += foliage_pressed(foliage_press(it.root, it.basis.up, globals.clock.x, 0.0, globals.interaction_strength, stiffness), it.basis.up, anchor.y, bx.y0);
+        moved_prev += foliage_pressed(foliage_press(it.root, it.basis.up, globals.clock.x, globals.clock.x - globals.clock.y, globals.interaction_strength, stiffness), it.basis.up, anchor.y, bx.y0);
     }
     var ground = 0u;
     if (ty.kind_and_flags & FOLIAGE_TYPE_FLAG_GROUND_COLOUR) != 0u {
@@ -1030,6 +974,7 @@ fn foliage_box_vertex(vertex_index: u32, instance_index: u32, eye_at: vec3<f32>,
     out.face_normal = rotation * foliage_to_world(basis, corner.normal);
     out.blocky = 1u;
     out.height_frac = clamp(corner.local.y / max(shape.x, 1.0e-3), 0.0, 1.0);
+    out.sward = out.height_frac * foliage_stands(bx.now, basis.up, 0.5 * (heights.x + heights.y));
     out.tint = unpack4x8unorm(bx.tint).xy;
     out.lod = (bx.look >> 24u) & 3u;
     out.material = vec2<u32>(ty.base_color, ty.roughness_metallic);
@@ -1108,7 +1053,7 @@ fn foliage_fragment(input: VertexOutput, front_facing: bool) -> GBufferOutput {
         albedo = input.ground_colour.rgb * albedo * 2.0;
     }
     albedo *= vec3<f32>(mix(0.86, 1.14, input.tint.x), mix(0.92, 1.08, input.tint.y), mix(0.84, 1.16, input.tint.x));
-    albedo *= mix(0.55, 1.2, input.height_frac);
+    albedo *= mix(0.55, 1.2, input.sward);
     if input.tip.x != 0u && input.height_frac >= bitcast<f32>(input.tip.y) {
         albedo = unpack4x8unorm(input.tip.x).rgb * mix(0.9, 1.1, input.tint.y);
     }
@@ -1124,9 +1069,9 @@ fn foliage_fragment(input: VertexOutput, front_facing: bool) -> GBufferOutput {
         normal = normalize(input.world_normal + BLOCK_FACE_TILT * input.face_normal);
     }
 
-    // Ambient occlusion from the blade's own height: the base of a sward is deep in its
+    // Ambient occlusion from how high the blade is: the base of a sward is deep in its
     // own canopy.
-    let ao = mix(0.45, 1.0, input.height_frac);
+    let ao = mix(0.45, 1.0, input.sward);
 
     if (globals.flags & FOLIAGE_FLAG_DEBUG_LOD) != 0u {
         var lod_colour = vec3<f32>(1.0, 0.0, 0.0);
