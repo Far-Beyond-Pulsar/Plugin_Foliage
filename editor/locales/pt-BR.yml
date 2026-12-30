@@ -1,7 +1,10 @@
 # foliage plugin, level editor UI - pt-BR
 
 LevelEditor.Create.Wind: "Vento"
-LevelEditor.FoliagePanel.NoTypes: "Ainda não há plantas para pintar. Converta árvores ou adicione um volume de vegetação com arquivo."
+LevelEditor.FoliagePanel.NoTypes: "Ainda não há plantas para pintar. Adicione um volume de vegetação e uma malha, ou converta árvores."
+LevelEditor.FoliagePanel.NewVolume: "Novo volume de vegetação"
+LevelEditor.FoliagePanel.NewVolumeTip: "Adiciona um volume com um arquivo de vegetação vazio ao lado do nível. Desfazer mantém o arquivo."
+LevelEditor.FoliagePanel.AddMesh: "Adicionar malha…"
 LevelEditor.FoliagePanel.Section.Meshes: "Malhas"
 LevelEditor.FoliagePanel.Search: "Buscar malhas…"
 LevelEditor.FoliagePanel.NoSearchResults: "Nenhuma malha corresponde à busca."
@@ -31,6 +34,7 @@ Foliage.Wind.Disabled: "O WindComponent de %{object} está desativado, então a 
 LevelEditor.Undo.ConvertFoliage: "Converter árvores em vegetação"
 LevelEditor.Undo.EraseFoliage: "Apagar vegetação"
 LevelEditor.Undo.PaintFoliage: "Pintar vegetação"
+LevelEditor.Undo.AddFoliageMesh: "Adicionar malha de vegetação"
 
 LevelEditor.Terrain.NavigationHint: "Esculpa o terreno de voxels com a ferramenta Esculpir Voxels. Os botões direito e do meio navegam na viewport."
 LevelEditor.Terrain.Status: "Terreno · crie um mundo de voxels ou gerencie a vegetação"

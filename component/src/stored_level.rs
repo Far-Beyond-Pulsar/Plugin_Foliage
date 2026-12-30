@@ -166,6 +166,15 @@ pub fn gltf_size(json: &Value) -> Option<(f32, f32)> {
     if !any {
         return None;
     }
+    size_of_bounds(lo, hi)
+}
+
+/// (radius, height) of a plant mesh whose local bounds are `lo` to `hi`, as a stored type holds
+/// them; `None` for a mesh with no height. The radius is the widest distance of the bounds from
+/// the vertical axis through the origin, the height the top above it. A mesh that hangs from its
+/// origin gets the radius of the sphere that holds it below too: a type's sphere is centred half
+/// its height up.
+pub fn size_of_bounds(lo: [f32; 3], hi: [f32; 3]) -> Option<(f32, f32)> {
     let wide = lo[0]
         .abs()
         .max(hi[0].abs())

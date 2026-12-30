@@ -11,6 +11,7 @@ pub mod convert;
 pub mod domain;
 pub mod panel;
 pub mod stroke;
+pub mod types;
 pub mod wind;
 
 use std::sync::{Arc, LazyLock};

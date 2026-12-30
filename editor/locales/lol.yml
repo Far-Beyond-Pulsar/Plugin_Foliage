@@ -1,7 +1,10 @@
 # foliage plugin, level editor UI - lol
 
 LevelEditor.Create.Wind: "WINDZ"
-LevelEditor.FoliagePanel.NoTypes: "No plants to paint yet. Convert trees, or add a foliage volume with a file."
+LevelEditor.FoliagePanel.NoTypes: "No plants to paint yet. Add a foliage volume and a mesh, or convert trees."
+LevelEditor.FoliagePanel.NewVolume: "New foliage volume"
+LevelEditor.FoliagePanel.NewVolumeTip: "Adds a volume with an empty foliage file beside the level. Undo keeps the file."
+LevelEditor.FoliagePanel.AddMesh: "Add mesh…"
 LevelEditor.FoliagePanel.Section.Meshes: "Meshes"
 LevelEditor.FoliagePanel.Convert: "Turn treez into bushez volumez"
 LevelEditor.FoliagePanel.ConvertTip: "Turnz teh picked plantz (all of dem if u pik nuthin) into stored bushez volumez. U can undo; teh filez stay."
@@ -23,3 +26,4 @@ Foliage.Wind.Disabled: "%{object}'s WindComponent iz off, so plantz wiggle in ow
 LevelEditor.Undo.ConvertFoliage: "Turn Treez Into Bushez"
 LevelEditor.Undo.EraseFoliage: "Erays Bushez"
 LevelEditor.Undo.PaintFoliage: "Paynt Bushez"
+LevelEditor.Undo.AddFoliageMesh: "Add foliage mesh"

@@ -245,7 +245,8 @@ fn target(world: &World, meshes: &[&str]) -> Option<(Entity, DMat4)> {
     let selected = world.selected_entity();
     let mut found = None;
     for (entity, volume) in world.query::<&FoliageVolume>() {
-        if volume.cells.is_empty() || !is_enabled(world, entity) {
+        // A file with types and no plants yet is painted on; one not bound is not.
+        if volume.key == StoredLayerKey::default() || !is_enabled(world, entity) {
             continue;
         }
         let Some(owner) = owner_of(world, entity).filter(|owner| is_shown(world, *owner)) else {

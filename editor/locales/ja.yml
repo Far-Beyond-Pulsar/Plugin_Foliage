@@ -1,7 +1,10 @@
 # foliage plugin, level editor UI - ja
 
 LevelEditor.Create.Wind: "風"
-LevelEditor.FoliagePanel.NoTypes: "まだ描画できる植物がありません。樹木を変換するか、ファイルを持つフォリッジボリュームを追加してください。"
+LevelEditor.FoliagePanel.NoTypes: "まだ描画できる植物がありません。植生ボリュームとメッシュを追加するか、樹木を変換してください。"
+LevelEditor.FoliagePanel.NewVolume: "新しい植生ボリューム"
+LevelEditor.FoliagePanel.NewVolumeTip: "レベルの横に空の植生ファイルを持つボリュームを追加します。元に戻してもファイルは残ります。"
+LevelEditor.FoliagePanel.AddMesh: "メッシュを追加…"
 LevelEditor.FoliagePanel.Section.Meshes: "メッシュ"
 LevelEditor.FoliagePanel.Search: "メッシュを検索…"
 LevelEditor.FoliagePanel.NoSearchResults: "検索に一致するメッシュはありません。"
@@ -31,6 +34,7 @@ Foliage.Wind.Disabled: "%{object} の WindComponent は無効なため、植生�
 LevelEditor.Undo.ConvertFoliage: "樹木を植生に変換"
 LevelEditor.Undo.EraseFoliage: "植生を消去"
 LevelEditor.Undo.PaintFoliage: "植生をペイント"
+LevelEditor.Undo.AddFoliageMesh: "植生メッシュを追加"
 
 LevelEditor.Terrain.NavigationHint: "ボクセルスカルプトツールでボクセル地形を造形します。右ボタンと中ボタンでビューポートを操作します。"
 LevelEditor.Terrain.Status: "地形 · ボクセルワールドの作成または植生の管理"

@@ -1,7 +1,10 @@
 # foliage plugin, level editor UI - hi
 
 LevelEditor.Create.Wind: "हवा"
-LevelEditor.FoliagePanel.NoTypes: "No plants to paint yet. Convert trees, or add a foliage volume with a file."
+LevelEditor.FoliagePanel.NoTypes: "No plants to paint yet. Add a foliage volume and a mesh, or convert trees."
+LevelEditor.FoliagePanel.NewVolume: "New foliage volume"
+LevelEditor.FoliagePanel.NewVolumeTip: "Adds a volume with an empty foliage file beside the level. Undo keeps the file."
+LevelEditor.FoliagePanel.AddMesh: "Add mesh…"
 LevelEditor.FoliagePanel.Section.Meshes: "Meshes"
 LevelEditor.FoliagePanel.Convert: "पेड़ों को वनस्पति वॉल्यूम में बदलें"
 LevelEditor.FoliagePanel.ConvertTip: "चुने हुए पौधा ऑब्जेक्ट (कुछ न चुना हो तो सभी) को संग्रहीत वनस्पति वॉल्यूम में बदलता है। पूर्ववत किया जा सकता है; फ़ाइलें बनी रहती हैं।"
@@ -23,3 +26,4 @@ Foliage.Wind.Disabled: "%{object} का WindComponent अक्षम है, �
 LevelEditor.Undo.ConvertFoliage: "पेड़ों को वनस्पति में बदलें"
 LevelEditor.Undo.EraseFoliage: "वनस्पति मिटाएँ"
 LevelEditor.Undo.PaintFoliage: "वनस्पति पेंट करें"
+LevelEditor.Undo.AddFoliageMesh: "Add foliage mesh"

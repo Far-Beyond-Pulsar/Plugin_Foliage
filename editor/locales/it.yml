@@ -1,7 +1,10 @@
 # foliage plugin, level editor UI - it
 
 LevelEditor.Create.Wind: "Vento"
-LevelEditor.FoliagePanel.NoTypes: "No plants to paint yet. Convert trees, or add a foliage volume with a file."
+LevelEditor.FoliagePanel.NoTypes: "No plants to paint yet. Add a foliage volume and a mesh, or convert trees."
+LevelEditor.FoliagePanel.NewVolume: "Nuovo volume di vegetazione"
+LevelEditor.FoliagePanel.NewVolumeTip: "Aggiunge un volume con un file di vegetazione vuoto accanto al livello. Annullando, il file resta."
+LevelEditor.FoliagePanel.AddMesh: "Aggiungi mesh…"
 LevelEditor.FoliagePanel.Section.Meshes: "Meshes"
 LevelEditor.FoliagePanel.Convert: "Converti gli alberi in volumi di vegetazione"
 LevelEditor.FoliagePanel.ConvertTip: "Trasforma gli oggetti pianta selezionati (tutti, se non è selezionato nulla) in volumi di vegetazione memorizzati. Annullabile; i file restano."
@@ -23,3 +26,4 @@ Foliage.Wind.Disabled: "Il WindComponent di %{object} è disattivato, quindi la 
 LevelEditor.Undo.ConvertFoliage: "Converti alberi in vegetazione"
 LevelEditor.Undo.EraseFoliage: "Cancella vegetazione"
 LevelEditor.Undo.PaintFoliage: "Dipingi vegetazione"
+LevelEditor.Undo.AddFoliageMesh: "Aggiungi mesh di vegetazione"

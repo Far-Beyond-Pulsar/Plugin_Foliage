@@ -1,7 +1,10 @@
 # foliage plugin, level editor UI - zh-CN
 
 LevelEditor.Create.Wind: "风"
-LevelEditor.FoliagePanel.NoTypes: "还没有可绘制的植物。请转换树木,或添加带文件的植被体积。"
+LevelEditor.FoliagePanel.NoTypes: "还没有可绘制的植物。请添加植被体积和网格,或转换树木。"
+LevelEditor.FoliagePanel.NewVolume: "新建植被体积"
+LevelEditor.FoliagePanel.NewVolumeTip: "在关卡旁添加一个带空植被文件的体积。撤销后文件会保留。"
+LevelEditor.FoliagePanel.AddMesh: "添加网格…"
 LevelEditor.FoliagePanel.Section.Meshes: "网格"
 LevelEditor.FoliagePanel.Search: "搜索网格…"
 LevelEditor.FoliagePanel.NoSearchResults: "没有匹配的网格。"
@@ -31,6 +34,7 @@ Foliage.Wind.Disabled: "%{object} 的 WindComponent 已禁用，因此植被随�
 LevelEditor.Undo.ConvertFoliage: "将树木转换为植被"
 LevelEditor.Undo.EraseFoliage: "擦除植被"
 LevelEditor.Undo.PaintFoliage: "绘制植被"
+LevelEditor.Undo.AddFoliageMesh: "添加植被网格"
 
 LevelEditor.Terrain.NavigationHint: "使用体素雕刻工具雕刻体素地形。右键和中键用于在视口中导航。"
 LevelEditor.Terrain.Status: "地形 · 创建体素世界或管理植被"
