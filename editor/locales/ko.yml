@@ -1,7 +1,11 @@
 # foliage plugin, level editor UI - ko
 
 LevelEditor.Create.Wind: "바람"
-LevelEditor.FoliagePanel.NoTypes: "No plants to paint yet. Convert trees, or add a foliage volume with a file."
+LevelEditor.FoliagePanel.NoTypes: "No plants to paint yet. Add a foliage volume and a mesh, or convert trees."
+LevelEditor.FoliagePanel.HostOnly: "이 공유 프로젝트의 파일은 다른 컴퓨터가 작성하며, 이 레벨은 여기에서 공유 편집 세션에 있지 않으므로 식생을 편집할 수 없습니다."
+LevelEditor.FoliagePanel.NewVolume: "새 식생 볼륨"
+LevelEditor.FoliagePanel.NewVolumeTip: "레벨 옆에 빈 식생 파일을 가진 볼륨을 추가합니다. 실행 취소해도 파일은 남습니다."
+LevelEditor.FoliagePanel.AddMesh: "메시 추가…"
 LevelEditor.FoliagePanel.Section.Meshes: "Meshes"
 LevelEditor.FoliagePanel.Convert: "나무를 식생 볼륨으로 변환"
 LevelEditor.FoliagePanel.ConvertTip: "선택한 식물 오브젝트(선택한 것이 없으면 전부)를 저장형 식생 볼륨으로 바꿉니다. 실행 취소할 수 있으며 파일은 유지됩니다."
@@ -23,3 +27,4 @@ Foliage.Wind.Disabled: "%{object}의 WindComponent가 비활성화되어 식생�
 LevelEditor.Undo.ConvertFoliage: "나무를 식생으로 변환"
 LevelEditor.Undo.EraseFoliage: "식생 지우기"
 LevelEditor.Undo.PaintFoliage: "식생 칠하기"
+LevelEditor.Undo.AddFoliageMesh: "식생 메시 추가"

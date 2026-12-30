@@ -113,10 +113,11 @@ pub fn bind(component: &mut FoliageVolume, view: &AssetView) {
         component.pick = Arc::default();
         return;
     };
-    if component.keeps_edits(layer.key) {
-        return;
+    if !component.keeps_edits(layer.key) {
+        take(component, &layer);
     }
-    take(component, &layer);
+    // Changes of a shared session that came before the file did.
+    component.replay_shared();
 }
 
 impl FoliageVolume {
@@ -182,7 +183,7 @@ fn take(component: &mut FoliageVolume, layer: &LoadedFoliage) {
 
 /// The content id of a decoded file: its stored checksum (its last eight bytes,
 /// which the decode verified against the contents) and its length.
-fn content_key(file: &[u8]) -> u128 {
+pub(super) fn content_key(file: &[u8]) -> u128 {
     let tail = &file[file.len() - 8..];
     (u64::from_le_bytes(tail.try_into().expect("eight bytes")) as u128) << 64 | file.len() as u128
 }
