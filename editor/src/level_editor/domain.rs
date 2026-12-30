@@ -50,6 +50,12 @@ pub struct FoliageDomain {
     pub selected: Option<String>,
     /// A brush stroke's button is down.
     pub stroking: bool,
+    /// Metres between plants placed along a spline.
+    pub along_spacing_m: f32,
+    /// Metres they stand to the right of the curve (negative: left).
+    pub along_offset_m: f32,
+    /// Each stands up to this many metres either side of that.
+    pub along_jitter_m: f32,
 }
 
 impl Default for FoliageDomain {
@@ -62,6 +68,9 @@ impl Default for FoliageDomain {
             skipped: BTreeSet::new(),
             selected: None,
             stroking: false,
+            along_spacing_m: 4.0,
+            along_offset_m: 0.0,
+            along_jitter_m: 0.0,
         }
     }
 }
@@ -69,6 +78,18 @@ impl Default for FoliageDomain {
 impl FoliageDomain {
     pub fn set_radius(&mut self, radius: f32) {
         self.radius_m = radius.clamp(1.0, 64.0);
+    }
+
+    pub fn set_along_spacing(&mut self, spacing: f32) {
+        self.along_spacing_m = spacing.clamp(0.25, 100.0);
+    }
+
+    pub fn set_along_offset(&mut self, offset: f32) {
+        self.along_offset_m = offset.clamp(-50.0, 50.0);
+    }
+
+    pub fn set_along_jitter(&mut self, jitter: f32) {
+        self.along_jitter_m = jitter.clamp(0.0, 20.0);
     }
 
     /// Put `mesh` in or out of paint and scatter strokes.
