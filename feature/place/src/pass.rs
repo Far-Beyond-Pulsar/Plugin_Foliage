@@ -1553,6 +1553,16 @@ impl RenderPass for FoliagePlacePass {
         "FoliagePlace"
     }
 
+    /// A member while the scene has foliage types: some `FOLIAGE_TYPES` row is
+    /// live. `prepare` does nothing without one (its own test is stricter: a
+    /// type with a density), and what the pass publishes, the ground exchange,
+    /// is read only as an option by the grounds that answer it. Types that
+    /// appear in a scene that had none join the pass a frame or two later
+    /// ([`helio_core::SceneContent::holds_rows`]), before any tile is placed.
+    fn is_member(&mut self, scene: &mut helio_core::SceneContent<'_>) -> bool {
+        scene.holds_rows(helio_foliage_api::FOLIAGE_TYPES.name())
+    }
+
     /// Tiles are placed a budget a frame, each a frame after its ground was
     /// asked: a still view must draw until they are all in.
     fn needs_frame(&self) -> bool {
