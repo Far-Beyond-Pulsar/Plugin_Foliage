@@ -7,6 +7,7 @@ use foliage_component::{
     BLADES_PLANT_KIND, BLOCKS_PLANT_KIND, FoliageVolume, MESH_PLANT_KIND, PlantKindRegistration,
     WIND_CLASS_NAME, WindComponent,
 };
+use helio_component::asset_component::AssetLoaderRegistration;
 use helio_foliage_api::FoliageKind;
 use pulsar_world_registry::{System, systems::COMPONENTS};
 
@@ -43,6 +44,26 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
             systems: &[TRODDEN],
             ..ClassSpec::default()
         });
+
+    // ── Stored plants ───────────────────────────────────────────────────────
+
+    // A stored layer's file decodes on a SceneDB worker; the binding hands the
+    // finished layer to the component on the frame thread.
+    foliage_component::stored::register_binding();
+    p.add(AssetLoaderRegistration {
+        origin: p.origin(),
+        kind: foliage_component::STORED_FOLIAGE_ASSET_KIND,
+        load: foliage_component::stored::load,
+        size: Some(foliage_component::stored::payload_size),
+        compose: None,
+    });
+
+    // Its trunks and rocks, for what collides and what walks.
+    p.add(pulsar_solids::SolidsRegistration {
+        origin: p.origin(),
+        name: "foliage.stored",
+        sources: foliage_component::solid::sources,
+    });
 
     // ── Plant kinds ─────────────────────────────────────────────────────────
 
