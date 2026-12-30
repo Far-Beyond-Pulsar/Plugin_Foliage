@@ -205,7 +205,7 @@ pub fn register_binding() {
     pulsar_scenedb::register_binding::<FoliageVolume>(STORED_FOLIAGE_ASSET_KIND, bind);
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu"))]
 mod tests {
     use super::*;
     use helio_foliage_api::{PlacedInstance, StoredType};
@@ -406,7 +406,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu"))]
 mod save_tests {
     use super::*;
     use helio_foliage_api::{PlacedInstance, PlantEdits, PlantId, StoredType};
