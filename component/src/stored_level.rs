@@ -337,7 +337,11 @@ impl LevelDoc for Value {
     fn for_each_foliage_record(&mut self, f: &mut dyn FnMut(&mut Value)) {
         let map = self.get_mut("components").and_then(Value::as_object_mut);
         for (_, records) in map.into_iter().flatten() {
-            records.as_array_mut().into_iter().flatten().for_each(&mut *f);
+            records
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+                .for_each(&mut *f);
         }
     }
 }
@@ -443,7 +447,11 @@ impl LevelDoc for RawLevel {
             let Ok(mut records) = serde_json::from_str::<Value>(raw.get()) else {
                 continue;
             };
-            records.as_array_mut().into_iter().flatten().for_each(&mut *f);
+            records
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+                .for_each(&mut *f);
             *raw = RawValue::from_string(records.to_string()).expect("a value is JSON");
         }
     }
@@ -643,7 +651,8 @@ fn procedural_volume(old: &Value) -> Value {
         crate::BLADES_PLANT_KIND
     };
     // The old record's values over a default type, so that a field it left out keeps a value.
-    let mut plant = serde_json::to_value(crate::PlantType::default()).expect("a plant type is JSON");
+    let mut plant =
+        serde_json::to_value(crate::PlantType::default()).expect("a plant type is JSON");
     plant["kind"] = kind.into();
     for group in [
         "general",
@@ -653,9 +662,7 @@ fn procedural_volume(old: &Value) -> Value {
         "interaction",
         "rendering",
     ] {
-        if let (Some(into), Some(values)) =
-            (plant[group].as_object_mut(), old[group].as_object())
-        {
+        if let (Some(into), Some(values)) = (plant[group].as_object_mut(), old[group].as_object()) {
             for (name, value) in values {
                 if into.contains_key(name) || name == "grows_on" {
                     into.insert(name.clone(), value.clone());
