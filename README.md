@@ -83,7 +83,7 @@ New, not yet verified by a build or run (design and limits: Pulsar-Native's `.ag
   scales them as one group.
 - "Place Along Spline" sets one of the chosen meshes down every **Spacing** metres of the selected object's spline
   (`splines_api`, an optional requirement), moved sideways by **Side Offset** and a random **Side Jitter**, on the
-  ground under it. It uses the brush's rules and is one undo step. Not yet verified by a build or run.
+  ground under it. It uses the brush's rules and is one undo step. It compiles; its tests and the editor flow have not been run.
 - "Convert trees to foliage volumes" turns the selected plant objects (all, with nothing selected) into one file
   and one volume per category. Undoing it leaves the files.
 
