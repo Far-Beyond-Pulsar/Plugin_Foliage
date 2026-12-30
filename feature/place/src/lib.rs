@@ -100,6 +100,10 @@ pub use clade_budget::{
     CLADE_BIN_DIVISOR, CLADE_CANDIDATES, CLADE_CUT, CLADE_EYE_STEP, CLADE_FORM_SNIPPET, CLADE_KEPT,
     CLADE_LISTED, CLADE_WORDS,
 };
+pub use stored_clade_casters::{
+    CladeCasterInputs, CladeCasterPools, StoredCladeCasters, CASTER_EYE_STEP,
+    STORED_CLADE_CASTERS_SNIPPETS, STORED_CLADE_CASTERS_SOURCE,
+};
 pub use stored_expand::{
     dispatch_of, expand_layout, expand_pipelines, far_split, grown_rows, near_bands_of,
     record_expand, rows_in, work_bytes, StoredExpandBuffers, StoredExpandInputs, StoredExpandPass,
@@ -130,10 +134,6 @@ pub use stored_points::{
     points_layout, points_pipelines, record_points, StoredPointsBuffers, StoredPointsInputs,
     StoredPointsPass, StoredPointsStages, StoredPointsUniforms, STORED_POINTS_SNIPPETS,
     STORED_POINTS_SOURCE,
-};
-pub use stored_clade_casters::{
-    CladeCasterInputs, CladeCasterPools, StoredCladeCasters, CASTER_EYE_STEP,
-    STORED_CLADE_CASTERS_SNIPPETS, STORED_CLADE_CASTERS_SOURCE,
 };
 pub use stored_shadow::{
     shadow_cull_layout, shadow_cull_pipelines, stored_sun_shadows, StoredShadowParams,

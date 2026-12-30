@@ -898,7 +898,10 @@ impl StoredVgPass {
     /// What the casters are listed from this frame: `None` with the setting off, or while anything
     /// of it is not there.
     fn clade_inputs(&self, ctx: &PassContext) -> Option<crate::CladeCasterInputs> {
-        let clade = self.clade.as_ref().filter(|clade| clade.link.clade_geometry_shadows())?;
+        let clade = self
+            .clade
+            .as_ref()
+            .filter(|clade| clade.link.clade_geometry_shadows())?;
         if !self.wanted || !self.io.pools.lists_layers(ctx) {
             return None;
         }

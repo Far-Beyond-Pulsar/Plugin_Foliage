@@ -552,10 +552,9 @@ impl ClusterCasterSource for StoredCladeCasters {
             resources.record(frame, cmds, &inputs);
             inner.listed = Some(inner.revision);
             if inner.readback.is_none() {
-                let buffer = resources.readbacks.get(
-                    frame.device,
-                    COUNTER_BYTES + u64::from(READBACK_WORDS) * 4,
-                );
+                let buffer = resources
+                    .readbacks
+                    .get(frame.device, COUNTER_BYTES + u64::from(READBACK_WORDS) * 4);
                 cmds.copy_buffer_to_buffer(&resources.counters, 0, &buffer, 0, COUNTER_BYTES);
                 cmds.copy_buffer_to_buffer(
                     &resources.vg.work,
