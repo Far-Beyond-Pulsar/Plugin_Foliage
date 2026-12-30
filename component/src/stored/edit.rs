@@ -574,6 +574,16 @@ fn write_back(
     }
 }
 
+/// Whether a level save has plant edits to write ([`save_edits`]).
+pub fn has_unsaved_edits(scene: &SharedScene) -> bool {
+    let scene = scene.write();
+    let unsaved = scene.world.query::<&FoliageVolume>().any(|(_, volume)| {
+        let mut edits = volume.edit.iter().chain(&volume.aside);
+        edits.any(|edit| edit.unsaved)
+    });
+    unsaved
+}
+
 /// Writes every edited volume's plants back to its file (a level's save hook). Where volumes of
 /// one file were edited apart, the first writes it and each other one writes a copy beside it,
 /// which it names from then on.
