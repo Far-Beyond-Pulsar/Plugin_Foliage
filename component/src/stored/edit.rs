@@ -38,6 +38,8 @@ mod paint;
 pub use paint::*;
 mod types;
 pub use types::*;
+mod kept;
+pub use kept::*;
 
 /// How often an erase stroke in progress puts what it has removed on the screen.
 const STROKE_PUBLISH: Duration = Duration::from_millis(100);
@@ -71,6 +73,8 @@ pub struct VolumeEdit {
     pending: bool,
     /// Types added to the file's table since it was loaded, at the end of `base`'s.
     added_types: usize,
+    /// `base` is not what the file holds: it was taken back from a recovery copy.
+    recovered: bool,
     published: Instant,
     /// The plants the erase stroke in progress has removed.
     stroke: HandleSet,
@@ -164,6 +168,7 @@ impl FoliageVolume {
                 revision: 0,
                 pending: false,
                 added_types: 0,
+                recovered: false,
                 published: Instant::now(),
                 stroke: HandleSet::new(),
             }));
@@ -191,7 +196,8 @@ impl FoliageVolume {
         edit.pending = false;
         edit.published = Instant::now();
         // With nothing changed the arrays are the file's, and so is their key.
-        self.key = StoredLayerKey(if edit.edits.is_empty() && edit.added_types == 0 {
+        let as_loaded = edit.edits.is_empty() && edit.added_types == 0 && !edit.recovered;
+        self.key = StoredLayerKey(if as_loaded {
             edit.base_key
         } else {
             let revision = u128::from(REVISION.fetch_add(1, Ordering::Relaxed));
