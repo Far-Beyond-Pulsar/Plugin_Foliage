@@ -276,7 +276,7 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
     let info = types[type_handles[v.layer].x + kind];
     let still = placed(v);
     // The plant tier of the wind: the same lean as its impostor's (`stored_expand.wgsl`).
-    let lean = stored_lean(level_wind, still.rooted, near.origin.xyz, still.up, near.sway);
+    let lean = stored_lean(level_wind, still.rooted, near.origin.xyz, still.up, stored_type_clock(near.sway, info));
     let model = stored_lean_model(still.model, lean.now, lean.up);
     let previous_model = stored_lean_model(still.model, lean.prev, lean.up);
     let normals = stored_lean_normals(stored_normals(cell, still.model, still.scale), lean.now, lean.up);

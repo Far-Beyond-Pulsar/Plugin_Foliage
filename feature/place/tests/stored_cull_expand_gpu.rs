@@ -135,6 +135,8 @@ fn run_scene(
         height: 6.0,
         draw_ends: 0,
         flags: 0,
+        sway: 1.0,
+        options: 0,
     }; 3];
     let layer_flags = upload(device, "layer flags", &[0u32]);
     // The layer is the entity at row 100: past `MAX_LAYERS`, as a level with many entities has it.

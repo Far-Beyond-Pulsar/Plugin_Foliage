@@ -3,7 +3,7 @@
 // (`StoredTypeAtlas`), for the cull that writes them and the drawers that read
 // them. The reader binds `types: array<StoredType>` and `type_handles: array<vec2<u32>>`.
 
-// `helio_foliage_api::StoredTypeGpu` (16 bytes): one type of plant.
+// `helio_foliage_api::StoredTypeGpu` (24 bytes): one type of plant.
 struct StoredType {
     radius: f32,
     height: f32,
@@ -12,6 +12,18 @@ struct StoredType {
     draw_ends: u32,
     // `helio_mesh_api::INSTANCE_FLAG_*` bits every row drawn for a plant of the type carries.
     flags: u32,
+    // How much its plants lean in the wind, times the setting (1: as authored).
+    sway: f32,
+    // `STORED_TYPE_*` bits.
+    options: u32,
+}
+
+// `helio_foliage_api::STORED_TYPE_NO_SHADOW`.
+const STORED_TYPE_NO_SHADOW: u32 = 1u;
+
+// A pass's wind clock (`stored_lean`'s `clock`) for a plant of the type: its strength scaled by the volume's.
+fn stored_type_clock(clock: vec4<f32>, info: StoredType) -> vec4<f32> {
+    return vec4<f32>(clock.xy, clock.z * info.sway, clock.w);
 }
 
 // `helio_foliage_api::StoredVisible` (16 bytes): a plant that survived the cull.

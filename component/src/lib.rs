@@ -44,6 +44,8 @@ pub mod stored_instances;
 #[cfg(feature = "gpu")]
 pub mod stored_level;
 pub mod stored_pick;
+#[cfg(feature = "gpu")]
+mod stored_selection;
 /// What feet and wheels do to grass.
 #[cfg(feature = "gpu")]
 pub mod trodden;

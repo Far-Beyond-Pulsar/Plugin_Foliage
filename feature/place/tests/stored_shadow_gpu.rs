@@ -111,6 +111,8 @@ fn scene(device: &wgpu::Device, origin_shift: f64, dirty: [u32; 2]) -> Scene {
         height: 6.0,
         draw_ends: 0,
         flags: 0,
+        sway: 1.0,
+        options: 0,
     }; 2];
     let pools = StoredShadowPools {
         instances: upload(device, "instances", &layer.instances),
@@ -304,6 +306,8 @@ fn a_plant_past_its_draw_distance_casts_nothing_a_step_later() {
                 height: 6.0,
                 draw_ends: ends,
                 flags: 0,
+                sway: 1.0,
+                options: 0,
             }; 2],
         );
         scene.pools.limits_eye = eye;

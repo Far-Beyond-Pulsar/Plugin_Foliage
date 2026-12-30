@@ -84,6 +84,25 @@ pub struct FoliageVolume {
     #[serde(default = "enabled")]
     pub receives_decals: bool,
 
+    /// The volume's plants cast shadows. Off: the sun's shadow maps and tracer, the canopy's cover
+    /// and the ray-traced scene leave them out, so they are also missing from traced reflections.
+    #[property]
+    #[serde(default = "enabled")]
+    pub casts_shadows: bool,
+
+    /// How much the volume's plants move in the level's wind: 1 as authored, 0 still. The file's
+    /// plants also need the project setting `foliage.stored_sway` above 0.
+    #[property(min = 0.0, max = 4.0, step = 0.05)]
+    #[serde(default = "one")]
+    pub wind_strength: f32,
+
+    /// Half the side, in metres, of the square around the object that holds the volume's plants;
+    /// 0: no bounds of its own. Procedural plant types grow no farther, and the brush puts no plant
+    /// outside it. The object's X and Z scale apply. Plants already in the file outside it stay.
+    #[property(min = 0.0, max = 100000.0, step = 1.0)]
+    #[serde(default)]
+    pub bounds_half_extent: f32,
+
     /// The procedural plant types grown around the camera (blades, blocky grass), at most
     /// [`crate::MAX_PLANT_TYPES`]. A volume with none draws only its file.
     #[property]
@@ -183,6 +202,13 @@ fn enabled() -> bool {
     true
 }
 
+fn one() -> f32 {
+    1.0
+}
+
+/// The most a volume scales its plants' movement in the wind.
+pub const MAX_WIND_STRENGTH: f32 = 4.0;
+
 impl Default for FoliageVolume {
     /// A volume with no file, switched off.
     fn default() -> Self {
@@ -191,6 +217,9 @@ impl Default for FoliageVolume {
             enabled: false,
             virtual_geometry: false,
             receives_decals: true,
+            casts_shadows: true,
+            wind_strength: 1.0,
+            bounds_half_extent: 0.0,
             plants: Vec::new(),
             brush_rules: Vec::new(),
             draw_distances: Vec::new(),
@@ -247,6 +276,14 @@ impl FoliageVolume {
     }
 }
 
+impl FoliageVolume {
+    /// Whether the brush may put a plant at `x`, `z` of the volume's space ([`Self::bounds_half_extent`]).
+    pub(crate) fn holds(&self, x: f32, z: f32) -> bool {
+        let half = self.bounds_half_extent;
+        !(half > 0.0) || (x.abs() <= half && z.abs() <= half)
+    }
+}
+
 /// Points the component at the file `file` names; the world loads and binds it.
 fn attach(component: &mut FoliageVolume) {
     component.layer_flags = vec![if component.virtual_geometry {
@@ -297,7 +334,10 @@ fn property_written(component: &mut FoliageVolume, property: Option<&str>) {
     }
     // Without a renderer there are no tables to lay out.
     #[cfg(feature = "gpu")]
-    if matches!(property, Some("receives_decals" | "draw_distances")) {
+    if matches!(
+        property,
+        Some("receives_decals" | "casts_shadows" | "wind_strength" | "draw_distances")
+    ) {
         component.lay_out_types();
     }
 }

@@ -9,8 +9,8 @@ use helio_core::graph::ports::{Io, Ports};
 use helio_feature_api::{missing, pass_node, Feature, FeatureRegistrar, NodeBuild};
 use helio_frame_api::{FrameNode, Phase};
 use helio_pass_foliage_place::{
-    CullLatePorts, CullPorts, ExpandPorts, LatePorts, NearPorts, PointsPorts, StoredVgPass,
-    VgPorts, STORED_LATE_HIZ,
+    CullLatePorts, CullPorts, ExpandPorts, LatePorts, NearPorts, PointsPorts, StoredSelectionPass,
+    StoredSelectionPorts, StoredVgPass, VgPorts, STORED_LATE_HIZ,
 };
 use helio_pass_foliage_place::{
     FoliagePlaceNode, FoliagePlaceNodePorts, FoliagePlacePass, FoliageRange, FoliageSettings,
@@ -298,10 +298,14 @@ impl Feature for FoliageFeature {
         registrar.consumes(helio_foliage_api::STORED_INSTANCES);
         registrar.consumes(helio_foliage_api::STORED_CELLS);
         registrar.consumes(helio_foliage_api::STORED_TYPES);
+        registrar.consumes(helio_foliage_api::STORED_SELECTED);
+        registrar.consumes(helio_foliage_api::STORED_SELECTED_DRAWS);
         registrar.consumes(helio_foliage_api::STORED_TYPE_ATLAS);
         registrar.consumes(helio_foliage_api::STORED_LAYER_ROWS);
         registrar.consumes(helio_foliage_api::STORED_LIMITED_ROWS);
         registrar.consumes(helio_mesh_api::IMPOSTOR_READY);
+        registrar.consumes(helio_mesh_api::MESH_VERTICES);
+        registrar.consumes(helio_mesh_api::MESH_INDICES);
         // Blades and tufts are placed on the GPU from the layers: no
         // acceleration structure holds them.
         registrar.untraced_geometry(helio_foliage_api::FOLIAGE_LAYERS.name());
@@ -636,6 +640,25 @@ impl Feature for FoliageFeature {
             )
             .with_ports::<ResolvePorts>()
             .drawer(Phase::GBuffer, 21),
+        );
+
+        registrar.node(
+            pass_node(
+                "foliage_stored_selection_mask",
+                "Selection: Selected Foliage Plants",
+                CATEGORY,
+                "Draws the selected stored plants into the selection mask, for the outline. Editor only; idle while no plant is selected.",
+                |build| {
+                    let sway = stored_sway(build);
+                    build.graph.add_pass(Box::new(StoredSelectionPass::new(
+                        build.env.device,
+                        sway,
+                    )));
+                    Ok(())
+                },
+            )
+            .with_ports::<StoredSelectionPorts>()
+            .drawer(Phase::SelectionMask, 1),
         );
 
         registrar.node(

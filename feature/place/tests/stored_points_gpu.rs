@@ -156,6 +156,8 @@ fn run_listed(
             height: 6.0,
             draw_ends: 0,
             flags: helio_mesh_api::INSTANCE_FLAG_NO_DECALS,
+            sway: 1.0,
+            options: 0,
         }],
     );
     let type_handles = upload(device, "type handles", &[[0u32, 1]]);
