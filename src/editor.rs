@@ -21,6 +21,16 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         make: level_editor::foliage_mode,
     });
 
+    // ── Assets ──────────────────────────────────────────────────────────────
+
+    // The meshes and materials of a layer's plants: a package brings them, and deleting one says
+    // who uses it.
+    p.add(pulsar_content::AssetReferenceReader {
+        origin: p.origin(),
+        extension: "foliage",
+        read: foliage_component::stored::named_assets,
+    });
+
     // ── Edited plants ───────────────────────────────────────────────────────
 
     // A brush stroke (paint, scatter, replace, erase) is one undo step once done.
