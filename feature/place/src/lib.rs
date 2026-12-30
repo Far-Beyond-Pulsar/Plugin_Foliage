@@ -182,7 +182,9 @@ pub use pass::{
     INTERACTOR_BYTES, INTERACTOR_SNIPPETS, MAX_FOLIAGE_LAYERS, MAX_FOLIAGE_TYPES, PLACE_SNIPPETS,
     TRAIL_CELL, TRAIL_CELLS, TRAIL_CELL_BYTES,
 };
-pub use pass::{FoliagePlaceNode, FoliagePlaceNodePorts, SharedFoliagePlace, FOLIAGE_PLACE};
+pub use pass::{
+    scene_has_types, FoliagePlaceNode, FoliagePlaceNodePorts, SharedFoliagePlace, FOLIAGE_PLACE,
+};
 pub use reference::{
     chart_noise, flat_ground, patch_weight, place_tile_reference, type_grows, ReferenceCandidate,
     ReferenceGround, ReferencePlacement,

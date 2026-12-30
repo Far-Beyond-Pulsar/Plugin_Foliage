@@ -927,15 +927,17 @@ impl RenderPass for FoliageGBufferPass {
         }
     }
 
-    /// The occurrence draw is a member while the frame has portal chains.
+    /// A member while the scene has foliage types; the occurrence draw, while the frame has portal
+    /// chains as well.
     fn is_member(&mut self, scene: &mut helio_core::SceneContent<'_>) -> bool {
+        let types = helio_pass_foliage_place::scene_has_types(scene);
         let Some(occurrences) = self.occurrences.as_mut() else {
-            return true;
+            return types;
         };
         if let Some(buffers) = scene.scene_buffers() {
             occurrences.live = helio_portal_api::portal_chain_set(buffers).is_some();
         }
-        occurrences.live
+        types && occurrences.live
     }
 
     fn ports(&self) -> &[PortDecl] {
@@ -1518,6 +1520,11 @@ fn compute_pipeline(
 impl RenderPass for FoliageBoxesPass {
     fn name(&self) -> &'static str {
         "FoliageBoxes"
+    }
+
+    /// A member while the scene has foliage types, as the draw it feeds.
+    fn is_member(&mut self, scene: &mut helio_core::SceneContent<'_>) -> bool {
+        helio_pass_foliage_place::scene_has_types(scene)
     }
 
     fn ports(&self) -> &[PortDecl] {
