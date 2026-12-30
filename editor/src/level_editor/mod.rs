@@ -6,6 +6,7 @@
 //! - the level's global wind ([`wind`]): its Create entry and World Settings
 //!   section.
 
+pub mod along_spline;
 pub mod convert;
 pub mod domain;
 pub mod panel;
