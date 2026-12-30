@@ -36,6 +36,10 @@ use crate::stored_pick::StoredPickGrid;
 
 mod paint;
 pub use paint::*;
+mod types;
+pub use types::*;
+mod kept;
+pub use kept::*;
 
 /// How often an erase stroke in progress puts what it has removed on the screen.
 const STROKE_PUBLISH: Duration = Duration::from_millis(100);
@@ -67,6 +71,10 @@ pub struct VolumeEdit {
     revision: u64,
     /// `edits` has changes the arrays do not show yet.
     pending: bool,
+    /// Types added to the file's table since it was loaded, at the end of `base`'s.
+    added_types: usize,
+    /// `base` is not what the file holds: it was taken back from a recovery copy.
+    recovered: bool,
     published: Instant,
     /// The plants the erase stroke in progress has removed.
     stroke: HandleSet,
@@ -126,6 +134,9 @@ impl FoliageVolume {
 
     /// The edits, begun from the bound file when there are none; `None` without a file.
     fn edit_mut(&mut self) -> Option<&mut VolumeEdit> {
+        if !plants_editable() {
+            return None;
+        }
         // The arrays (and edits) are still another file's: edits begun or grown now would be
         // saved over the one `file` names.
         let held_for = self
@@ -159,6 +170,8 @@ impl FoliageVolume {
                 unsaved: false,
                 revision: 0,
                 pending: false,
+                added_types: 0,
+                recovered: false,
                 published: Instant::now(),
                 stroke: HandleSet::new(),
             }));
@@ -176,16 +189,18 @@ impl FoliageVolume {
         if !edit.edits.is_empty() {
             layer.keep_places(&self.cells, &self.instances);
         }
-        // A value that has not been bound holds no types yet.
-        if self.types.is_empty() {
+        // A value that has not been bound holds no types yet, and one that had a type added or
+        // taken back holds the table of before.
+        if *self.types != layer.types {
             self.types = Arc::new(layer.types.clone());
-            self.cell_edge = layer.cell_edge;
         }
+        self.cell_edge = layer.cell_edge;
         edit.map = Arc::new(map);
         edit.pending = false;
         edit.published = Instant::now();
         // With nothing changed the arrays are the file's, and so is their key.
-        self.key = StoredLayerKey(if edit.edits.is_empty() {
+        let as_loaded = edit.edits.is_empty() && edit.added_types == 0 && !edit.recovered;
+        self.key = StoredLayerKey(if as_loaded {
             edit.base_key
         } else {
             let revision = u128::from(REVISION.fetch_add(1, Ordering::Relaxed));
@@ -572,6 +587,13 @@ fn write_back(
             Err(error)
         }
     }
+}
+
+/// Whether plants are edited on this machine. In a shared session one machine writes the
+/// project's files, and edits are not replicated, so anyone else's would be lost: theirs are
+/// refused, and the host's arrive when the host saves.
+pub fn plants_editable() -> bool {
+    engine_fs::sync_status::store().owns_files()
 }
 
 /// Whether a level save has plant edits to write ([`save_edits`]).

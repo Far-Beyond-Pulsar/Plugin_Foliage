@@ -15,6 +15,10 @@ use super::{FoliageDomain, FoliageTool, domain};
 
 /// The brush's ray while the pointer moves over the viewport; anything else passes through.
 pub fn on_pointer(event: &ToolPointerEvent, ctx: &mut ToolModeContext) -> ToolPointerResult {
+    // The panel says why.
+    if !foliage_component::stored::plants_editable() {
+        return ToolPointerResult::PassThrough;
+    }
     let gesture = gesture_of(
         event,
         domain(ctx.state).stroking,

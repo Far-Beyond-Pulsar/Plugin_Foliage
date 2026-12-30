@@ -182,7 +182,7 @@ fn take(component: &mut FoliageVolume, layer: &LoadedFoliage) {
 
 /// The content id of a decoded file: its stored checksum (its last eight bytes,
 /// which the decode verified against the contents) and its length.
-fn content_key(file: &[u8]) -> u128 {
+pub(super) fn content_key(file: &[u8]) -> u128 {
     let tail = &file[file.len() - 8..];
     (u64::from_le_bytes(tail.try_into().expect("eight bytes")) as u128) << 64 | file.len() as u128
 }
