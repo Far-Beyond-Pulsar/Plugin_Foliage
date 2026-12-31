@@ -15,7 +15,6 @@ host-rows = ["helio-foliage-api/host-rows"]
 helio-frame-api = { workspace = true }
 helio-scene-join = { workspace = true }
 helio-settings = { workspace = true }
-pulsar_reflection = { workspace = true }
 glam = { workspace = true }
 helio-core = { workspace = true }
 helio-foliage-api = { workspace = true }
@@ -29,7 +28,6 @@ helio-portal-api = { workspace = true }
 wgpu = { workspace = true }
 bytemuck = { workspace = true, features = ["derive"] }
 log = { workspace = true }
-pulsar_scenedb = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
