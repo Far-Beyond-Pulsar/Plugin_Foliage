@@ -938,6 +938,11 @@ impl RenderPass for FoliageGBufferPass {
         occurrences.live
     }
 
+    /// Without a foliage type there is no blade to draw.
+    fn draws_nothing(&mut self, scene: &mut helio_core::SceneContent<'_>) -> bool {
+        !scene.holds_rows(helio_foliage_api::FOLIAGE_TYPES.name())
+    }
+
     fn ports(&self) -> &[PortDecl] {
         &self.decls
     }
