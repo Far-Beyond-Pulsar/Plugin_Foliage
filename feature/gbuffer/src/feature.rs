@@ -6,8 +6,10 @@ use std::sync::Arc;
 
 use helio_core::graph::ports::{Io, Ports};
 
-use helio_feature_api::{missing, pass_node, Feature, FeatureRegistrar, NodeBuild};
+use helio_feature_api::{missing, pass_kind, pass_node, Feature, FeatureRegistrar, NodeBuild};
+use helio_frame_api::lighting::{lighting_model, model};
 use helio_frame_api::{FrameNode, Phase};
+use helio_light_api::ForwardLighting;
 use helio_pass_foliage_place::{
     CullLatePorts, CullPorts, ExpandPorts, LatePorts, NearPorts, PointsPorts, StoredSelectionPass,
     StoredSelectionPorts, StoredVgPass, VgPorts, STORED_LATE_HIZ,
@@ -19,10 +21,12 @@ use helio_pass_foliage_place::{
 };
 use helio_pass_hiz::HiZBuildPass;
 
+use crate::draw::BladeDraw;
+use crate::forward::ForwardDrawPorts;
 use crate::points_resolve::ResolvePorts;
 use crate::{
-    BoxesPorts, DrawPorts, FoliageBoxesPass, FoliageGBufferPass, OccurrenceDrawPorts,
-    OccurrenceInputs,
+    BoxesPorts, DrawPorts, FoliageBoxesPass, FoliageForwardPass, FoliageGBufferPass, FoliageLook,
+    OccurrenceDrawPorts, OccurrenceInputs,
 };
 
 /// Foliage: Recover Stored Plants: its pyramid and the cull's second half.
@@ -91,9 +95,13 @@ pub fn foliage_passes(
         Arc::clone(&place.wind),
         view,
     );
-    draw.quality = settings.quality;
-    draw.lod_distance_scale = settings.lod_distance_scale;
-    draw.blade_transmission = settings.blade_transmission;
+    let look = FoliageLook {
+        quality: settings.quality,
+        lod_distance_scale: settings.lod_distance_scale,
+        blade_transmission: settings.blade_transmission,
+        ..FoliageLook::default()
+    };
+    draw.blades.look = look;
     let mut occurrences = FoliageGBufferPass::new_portal_occurrences(
         device,
         place.blade_arena.clone(),
@@ -110,9 +118,7 @@ pub fn foliage_passes(
             chain_views: Arc::clone(&place.chain_views),
         },
     );
-    occurrences.quality = settings.quality;
-    occurrences.lod_distance_scale = settings.lod_distance_scale;
-    occurrences.blade_transmission = settings.blade_transmission;
+    occurrences.blades.look = look;
     place.density_scale = settings.density_scale;
     place.lod_distance_scale = settings.lod_distance_scale;
     let mut boxes = draw.boxes_pass(device);
@@ -278,6 +284,8 @@ fn add_stored_points(build: &mut NodeBuild<'_, '_>, in_phase: bool) -> Result<()
 struct PendingFoliage {
     boxes: Option<FoliageBoxesPass>,
     draw: Option<FoliageGBufferPass>,
+    /// The same records, for the draw that lights them at once.
+    forward: Option<BladeDraw>,
     occurrences: Option<FoliageGBufferPass>,
 }
 
@@ -306,6 +314,7 @@ impl Feature for FoliageFeature {
         registrar.consumes(helio_mesh_api::IMPOSTOR_READY);
         registrar.consumes(helio_mesh_api::MESH_VERTICES);
         registrar.consumes(helio_mesh_api::MESH_INDICES);
+        registrar.consumes(helio_light_api::SCENE_LIGHTS);
         // Blades and tufts are placed on the GPU from the layers: no
         // acceleration structure holds them.
         registrar.untraced_geometry(helio_foliage_api::FOLIAGE_LAYERS.name());
@@ -313,6 +322,7 @@ impl Feature for FoliageFeature {
         registrar.swap_group(&[
             helio_core::graph::type_name_of::<FoliagePlaceNode>(),
             helio_core::graph::type_name_of::<FoliageGBufferPass>(),
+            helio_core::graph::type_name_of::<FoliageForwardPass>(),
             helio_core::graph::type_name_of::<FoliageBoxesPass>(),
         ]);
         const CATEGORY: &str = "Passes: Geometry";
@@ -354,7 +364,9 @@ impl Feature for FoliageFeature {
                     build
                         .graph
                         .add_pass(Box::new(FoliagePlaceNode::new(passes.place)));
+                    let forward = passes.draw.blades.again(build.env.device);
                     let pending = build.env.shared(PendingFoliage::default);
+                    pending.forward = Some(forward);
                     pending.boxes = Some(passes.boxes);
                     pending.draw = Some(passes.draw);
                     pending.occurrences = Some(passes.occurrences);
@@ -713,6 +725,45 @@ impl Feature for FoliageFeature {
             )
             .with_ports::<DrawPorts>()
             .drawer(Phase::GBuffer, 20),
+        );
+
+        registrar.node(
+            pass_node(
+                "foliage_forward",
+                "Foliage: Draw Lit",
+                CATEGORY,
+                "Draws placed foliage lit, in one forward pass. Needs Foliage Placement before it.",
+                |build| {
+                    let enabled = build
+                        .env
+                        .setting::<FoliageSettings>()
+                        .is_none_or(|settings| settings.enabled);
+                    // A graph that says nothing of its lighting has no other light for them.
+                    let forward = lighting_model(build.env).is_none_or(|id| id == model::FORWARD);
+                    if !enabled || !forward {
+                        return Ok(());
+                    }
+                    let blades = build
+                        .env
+                        .shared_existing::<PendingFoliage>()
+                        .and_then(|pending| pending.forward.take())
+                        .ok_or_else(|| missing("Foliage Lit", "Foliage Placement"))?;
+                    let room = FoliageForwardPass::fragment_room(build.env.device);
+                    let light = ForwardLighting::of(build.env, room);
+                    let draw = FoliageForwardPass::new(
+                        build.env.device,
+                        blades,
+                        light,
+                        build.env.scene_format(),
+                        helio_frame_api::view::view_of(build.env),
+                    );
+                    build.graph.add_pass(Box::new(draw));
+                    Ok(())
+                },
+            )
+            .with_ports::<ForwardDrawPorts>()
+            .stands_in_for(&pass_kind("foliage_gbuffer"))
+            .drawer(Phase::Forward, 20),
         );
 
         registrar.node(

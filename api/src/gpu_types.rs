@@ -742,7 +742,7 @@ impl FoliageMaterial {
         ]
     }
 
-    /// Decodes the row words exactly as `foliage_gbuffer.wgsl` does. `None` when the
+    /// Decodes the row words exactly as `foliage_draw.wgsl` does. `None` when the
     /// colour word is zero: the type has no authored material.
     pub fn unpack([base_color, roughness_metallic]: [u32; 2]) -> Option<Self> {
         (base_color != 0).then(|| Self {
