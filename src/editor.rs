@@ -31,6 +31,23 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         read: foliage_component::stored::named_assets,
     });
 
+    // Packaging makes the impostors of the plants, with the materials they have in the layer: a
+    // game cannot, and draws no distant plant without one.
+    p.add(asset_preparation::PlacingClass {
+        origin: p.origin(),
+        class_name: foliage_component::FOLIAGE_VOLUME_CLASS_NAME,
+        places: |project, volume| {
+            let plants = foliage_component::stored::plants_as_meshes(project, volume)?;
+            Ok(plants
+                .into_iter()
+                .map(|data| asset_preparation::Placed {
+                    class_name: foliage_component::stored_level::MESH_CLASS.into(),
+                    data,
+                })
+                .collect())
+        },
+    });
+
     // ── Edited plants ───────────────────────────────────────────────────────
 
     // A brush stroke (paint, scatter, replace, erase) is one undo step once done.
