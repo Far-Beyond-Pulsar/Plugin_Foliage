@@ -46,6 +46,8 @@ const PLANTS: Channel = Channel(0);
 const LEVEL: FrameKey = FrameKey(0);
 /// Steps until a cell that could not be read is read again.
 pub(super) const RETRY: u64 = 120;
+/// Reads of a cell that fail in a row before it is given up, so that nobody waits for it for ever.
+pub(super) const TRIES: u32 = 5;
 
 /// Runs a read off the frame.
 pub(super) type Runner = fn(Box<dyn FnOnce() + Send>);
@@ -78,7 +80,7 @@ type CellRead = (ChunkId, Result<Vec<StoredInstance>, ReadError>);
 
 /// Why a cell gave no records.
 enum ReadError {
-    /// Its bytes are wrong: it is left out for good.
+    /// Its bytes are wrong or missing: it is left out for good.
     Damaged(String),
     /// The file could not be read: that may pass.
     Unread(String),
@@ -108,6 +110,8 @@ pub(super) struct Volume {
     pub(super) pace: Pace,
     /// Cells that could not be read, and the step each is tried again.
     failed: Vec<(ChunkId, u64)>,
+    /// Reads of a cell that have failed since one succeeded.
+    misses: HashMap<ChunkId, u32>,
 }
 
 /// The id of each cell: its square, and which of the square's cells it is.
@@ -186,6 +190,7 @@ impl Volume {
             table,
             pace: Pace::default(),
             failed: Vec::new(),
+            misses: HashMap::new(),
             file,
             grid,
             cells,
@@ -236,7 +241,8 @@ impl Volume {
     }
 
     /// Takes what was read. A damaged cell is left out for good, and said once; one that could not
-    /// be read is tried again later, and that is said once a file.
+    /// be read is tried again later, and that is said once a file, until it has failed [`TRIES`]
+    /// times and is left out too.
     fn take_reads(&mut self, step: u64) {
         let results = self
             .results
@@ -245,6 +251,7 @@ impl Volume {
         while let Ok((id, records)) = results.try_recv() {
             self.reading -= 1;
             let order = Order::Prepare(id);
+            let records = counted(&mut self.misses, id, records);
             let outcome = match (records, self.cells.get_mut(&id)) {
                 (Ok(records), Some(cell)) => {
                     let bytes = records.len() as u64 * SLOT_BYTES;
@@ -349,14 +356,17 @@ impl Volume {
     }
 
     /// Whether a cell the component lacks has come within the draw distance of a viewer, or within
-    /// the reach of a body or a question.
+    /// the reach of a body or a question. A layer that keeps all of its cells has no draw distance:
+    /// no viewer waits, and it loads at the pace.
     fn is_waited_for(&self, wanted: &[(SourceKey, Wanted)]) -> bool {
+        let drawn = (self.range < WHOLE).then_some(self.range - MARGIN);
         self.cells.values().any(|cell| {
             let index = cell.index;
             let come = self.table[index].count > 0 && self.shown[index].count == 0;
             let file = &self.file.head.cells[index];
             come && wanted.iter().any(|(_, wanted)| {
-                distance(file, wanted.at) <= wanted.reach.unwrap_or(self.range - MARGIN)
+                let reach = wanted.reach.or(drawn);
+                reach.is_some_and(|reach| distance(file, wanted.at) <= reach)
             })
         })
     }
@@ -482,13 +492,36 @@ impl Volume {
     }
 }
 
+/// Counts in `misses` the failures in a row of cell `id`: the last one tried is as damaged.
+fn counted(
+    misses: &mut HashMap<ChunkId, u32>,
+    id: ChunkId,
+    records: Result<Vec<StoredInstance>, ReadError>,
+) -> Result<Vec<StoredInstance>, ReadError> {
+    let Err(ReadError::Unread(error)) = records else {
+        misses.remove(&id);
+        return records;
+    };
+    let count = misses.entry(id).or_default();
+    *count += 1;
+    Err(if *count < TRIES {
+        ReadError::Unread(error)
+    } else {
+        ReadError::Damaged(error)
+    })
+}
+
 /// The verified records of cell `index`.
 fn read_cell(file: &StreamedFile, index: usize) -> Result<Vec<StoredInstance>, ReadError> {
     let say = |error: &dyn std::fmt::Display| format!("'{}': {error}", file.path.display());
     let damaged = |error: &dyn std::fmt::Display| ReadError::Damaged(say(error));
     let range = file.head.cell_range(index);
     let range = range.ok_or_else(|| damaged(&"no such cell"))?;
-    let bytes = read_range(&file.path, range).map_err(|e| ReadError::Unread(say(&e)))?;
+    let bytes = read_range(&file.path, range).map_err(|e| match e.kind() {
+        // The file is too short for the cell: reading again gives no more of it.
+        std::io::ErrorKind::UnexpectedEof => damaged(&e),
+        _ => ReadError::Unread(say(&e)),
+    })?;
     file.head
         .decode_cell(index, &bytes)
         .map_err(|e| damaged(&e))

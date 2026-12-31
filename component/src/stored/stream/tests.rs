@@ -10,7 +10,7 @@ use pulsar_solids::{ColumnArea, Footing, SolidColumns, SolidSource};
 
 use super::pace::{PACE, Pace};
 use super::pool::{COOLING, SlotPool};
-use super::run::{RETRY, Runner, Streams, distance};
+use super::run::{RETRY, Runner, Streams, TRIES, distance};
 use super::*;
 use crate::stored_host::Wants;
 use crate::stored_pick::StoredPickGrid;
@@ -728,6 +728,58 @@ fn a_cell_that_could_not_be_read_is_read_again() {
     }
     game.settle();
     assert_eq!(game.resident(), game.whole.cells.len());
+}
+
+/// A file that is too short for a cell has that cell no more.
+#[test]
+fn a_cell_the_file_is_too_short_for_is_damaged() {
+    let whole = forest(8);
+    let bytes = whole.encode();
+    let short = bytes[..bytes.len() - 8].to_vec();
+    let mut game = Game::on("short", whole, &bytes, &[("", 2000.0)]);
+    engine_fs::virtual_fs::write_file(game.layer().file.as_ref(), &short).unwrap();
+    game.settle();
+    assert_eq!(game.resident(), game.whole.cells.len() - 1);
+    assert!(is_ready(&game.world, &StreamingSource::at(game.viewer)));
+}
+
+#[test]
+fn a_cell_that_stays_unreadable_is_given_up() {
+    let whole = forest(4);
+    let bytes = whole.encode();
+    let mut game = Game::on("unreadable", whole, &bytes, &[("", 2000.0)]);
+    let file = std::path::PathBuf::from(&game.layer().file);
+    engine_fs::virtual_fs::rename(&file, &file.with_extension("away")).unwrap();
+    game.set(|job| job(), None);
+    let ready = |game: &Game| is_ready(&game.world, &StreamingSource::at(game.viewer));
+    for _ in 0..u64::from(TRIES - 1) * RETRY {
+        game.tick([0.0; 3]);
+    }
+    assert!(!ready(&game), "tried again, not given up");
+    for _ in 0..2 * RETRY {
+        game.tick([0.0; 3]);
+    }
+    assert!(ready(&game), "nobody waits for it any more");
+    assert_eq!(game.resident(), 0);
+}
+
+/// A layer that keeps all of its cells loads at the pace: no viewer is nearer to being done
+/// for one cell of it.
+#[test]
+fn a_layer_that_keeps_every_cell_is_published_at_the_pace_while_it_loads() {
+    let whole = forest(16);
+    let bytes = whole.encode();
+    let mut game = Game::on("paced_whole", whole, &bytes, &[("a.mesh", DRAWN)]);
+    game.set(hold, None);
+    let first = asked(&mut game, 0.0);
+    run(first);
+    // More is under way.
+    assert!(!asked(&mut game, 0.0).is_empty());
+    assert_eq!(game.resident(), 0, "in, not published");
+    for _ in 0..PACE {
+        game.tick([0.0; 3]);
+    }
+    assert!(game.resident() > 0);
 }
 
 fn rays(game: &Game) -> Arc<dyn helio_mesh_api::RayPlantSource> {

@@ -132,6 +132,16 @@ pub(super) fn bind_head(component: &mut FoliageVolume, view: &pulsar_scenedb::As
 }
 
 impl FoliageVolume {
+    /// Loads `path` by distance as a game's loader would, over what the volume holds: for a test
+    /// that draws a game's way in a build whose loader reads files whole, as the editor's.
+    pub fn load_cells_by_distance(&mut self, path: &str) -> Result<(), String> {
+        let payload = load_by_distance(path)?;
+        let head = payload.downcast_ref::<Payload>();
+        let head = head.ok_or_else(|| format!("'{path}' can only be read whole"))?;
+        self.take_head(Arc::clone(&head.0));
+        Ok(())
+    }
+
     /// Binds the head: the file's cells and types with no plant in yet.
     pub(crate) fn take_head(&mut self, file: Arc<StreamedFile>) {
         let head = &file.head;
