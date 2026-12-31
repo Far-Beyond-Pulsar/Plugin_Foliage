@@ -168,7 +168,7 @@ pub fn pack_draw_ends(fade_start: f32, draw_distance: f32) -> u32 {
 
 /// What [`pack_draw_ends`] packed: where the first plant leaves and where all have, `None` without a limit.
 pub fn draw_ends(packed: u32) -> Option<[f32; 2]> {
-    (packed != 0).then(|| [(packed & 0xffff) as f32, (packed >> 16) as f32])
+    (packed != 0).then_some([(packed & 0xffff) as f32, (packed >> 16) as f32])
 }
 
 /// A plant's rank in 0..65536: a hash of its first slot in the instances pool. Twin of `stored_rank` in

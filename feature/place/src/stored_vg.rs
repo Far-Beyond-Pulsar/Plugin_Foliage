@@ -1198,13 +1198,12 @@ impl RenderPass for StoredVgPass {
     }
 }
 
-#[allow(dead_code, reason = "layout assertions of the rows the stages read")]
 const _: () = {
     assert!(std::mem::size_of::<StoredVisible>() == 16);
     assert!(std::mem::size_of::<StoredCell>() == 32);
     assert!(std::mem::size_of::<StoredCounters>() == 32);
     assert!(WORKGROUP == 64);
-    assert!(MAX_PLACEMENTS_PER_PLANT % WORKGROUP == 0);
+    assert!(MAX_PLACEMENTS_PER_PLANT.is_multiple_of(WORKGROUP));
     assert!(
         VG_W_COMPOSE_DISPATCH + 3 <= VG_W_TRIM_DISPATCH && VG_W_TRIM_DISPATCH + 3 <= VG_W_CULLED
     );

@@ -19,7 +19,7 @@
 //! Nothing is drawn, and the drawer is not in the graph, while no layer has a type with sections.
 
 use crate::stored_pass::PoolPorts;
-use helio_core::graph::ports::{Buffer, Io, Opt, Port, PortDecl, Ports, Value};
+use helio_core::graph::ports::{Buffer, Io, Opt, PortDecl, Ports, Value};
 use helio_core::render_environment::{RenderEnvironment, ENVIRONMENT};
 use helio_core::PortReads;
 use helio_foliage_api::{

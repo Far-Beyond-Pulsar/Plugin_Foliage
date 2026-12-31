@@ -560,7 +560,7 @@ impl FoliageVolume {
         if self.edit.as_ref().is_some_and(|edit| edit.file == file) {
             change(self);
         } else if let Some(at) = self.aside.iter().position(|edit| edit.file == file) {
-            let held = std::mem::replace(&mut self.edit, Some(self.aside.remove(at)));
+            let held = self.edit.replace(self.aside.remove(at));
             change(self);
             let done = std::mem::replace(&mut self.edit, held);
             self.aside.extend(done);
@@ -642,11 +642,11 @@ pub fn has_unsaved_edits(scene: &SharedScene) -> bool {
         return false;
     }
     let scene = scene.write();
-    let unsaved = scene.world.query::<&FoliageVolume>().any(|(_, volume)| {
+
+    scene.world.query::<&FoliageVolume>().any(|(_, volume)| {
         let mut edits = volume.edit.iter().chain(&volume.aside);
         edits.any(|edit| edit.unsaved)
-    });
-    unsaved
+    })
 }
 
 /// Writes every edited volume's plants back to its file (a level's save hook). Where volumes of

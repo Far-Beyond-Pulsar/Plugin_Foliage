@@ -42,7 +42,7 @@ use super::packing::{
 ///
 /// Positions are tile-local so a blade's encoding does not depend on where in the world
 /// its tile sits, which is what lets placement be a pure function of
-/// `(tile_coord, lane, generation)` and therefore reproducible across GPUs — see
+/// `(tile_coord, lane, band)` and therefore reproducible across GPUs — see
 /// [`crate::blade_seed`].
 ///
 /// # Layout (16 bytes, 4-byte aligned)
@@ -88,7 +88,7 @@ pub struct GpuBladeInstance {
     ///
     /// The seed is the low half of [`crate::blade_seed`] and keys every per-blade choice,
     /// the wind phase and the dithered fades, so it must come from
-    /// `(tile_coord, lane, generation)` and **never** from frame index or time.
+    /// `(tile_coord, lane, band)` and **never** from frame index or time.
     pub packed_colour_seed: u32,
 }
 
@@ -366,7 +366,7 @@ impl TileState {
 /// 16..20  bounds_center: f32
 /// 20..24  bounds_half:   f32
 /// 24..28  state:           u32         TileState
-/// 28..32  generation:      u32
+/// 28..32  _pad:            u32
 /// ```
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -397,19 +397,11 @@ pub struct GpuFoliageTile {
     /// [`TileState`] as a `u32`. Access through [`GpuFoliageTile::state`].
     pub state: u32,
 
-    /// Bumped whenever the density map or terrain under this tile is edited.
-    ///
-    /// Residency is keyed on `(tile_coord, generation)`, so a bump invalidates the
-    /// cached blades without needing an explicit flush, and it feeds
-    /// [`crate::blade_seed`] so the re-placed blades are a *different* deterministic
-    /// set rather than the same one. If this were left out of the seed, editing density
-    /// would move blades in and out of existence but never reshuffle the survivors,
-    /// which looks like the edit did nothing in the areas that stayed dense.
-    pub generation: u32,
+    pub _pad: u32,
 }
 
 impl GpuFoliageTile {
-    /// A slot owning no arena range, at the origin, in generation zero.
+    /// A slot owning no arena range, at the origin.
     pub const EMPTY: Self = Self {
         tile_coord: [0, 0],
         blade_offset: 0,
@@ -417,7 +409,7 @@ impl GpuFoliageTile {
         bounds_center: 0.0,
         bounds_half: 0.0,
         state: TileState::Free as u32,
-        generation: 0,
+        _pad: 0,
     };
 
     /// Decode [`GpuFoliageTile::state`]. `None` means the value is not one this build
