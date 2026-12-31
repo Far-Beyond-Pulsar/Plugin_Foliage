@@ -32,7 +32,7 @@ pub const DEFAULT_LOD_DISTANCES: [f32; 4] = [8.0, 20.0, 45.0, 120.0];
 /// Stable placement hash.
 ///
 /// Placement determinism rests entirely on this function. The contract is: the same
-/// `(tile_coord, lane, generation)` produces the same `u32` on every platform, in every
+/// `(tile_coord, lane, salt)` produces the same `u32` on every platform, in every
 /// build, forever. That is what lets a tile be evicted and re-placed without its blades
 /// moving, what lets the CPU reference in the determinism test predict the GPU's output,
 /// and what makes the per-blade seed stored in
@@ -50,18 +50,19 @@ pub const DEFAULT_LOD_DISTANCES: [f32; 4] = [8.0, 20.0, 45.0, 120.0];
 ///   what `bitcast<u32>(tile_coord)` does in WGSL. Do not use `abs()` or an offset: that
 ///   would alias tiles across the origin, so grass west of `x = 0` would be a mirror of
 ///   grass east of it.
-/// - `generation` is mixed in, not appended, so bumping it reshuffles the whole tile
-///   rather than perturbing the tail. See [`crate::GpuFoliageTile::generation`].
+/// - `salt` is mixed in, not appended, so another one (each band has its own) draws a
+///   whole other tile rather than perturbing the tail. It must be a constant of the band:
+///   anything that counts edits or frames would move grass that nothing changed.
 ///
 /// Changing any constant here invalidates every cached tile and re-rolls every blade
 /// position in the world. That is a visible, scene-wide change, not a refactor.
 #[inline]
-pub const fn blade_seed(tile_coord: [i32; 2], lane: u32, generation: u32) -> u32 {
+pub const fn blade_seed(tile_coord: [i32; 2], lane: u32, salt: u32) -> u32 {
     let mut h = (tile_coord[0] as u32)
         .wrapping_mul(374761393)
         .wrapping_add((tile_coord[1] as u32).wrapping_mul(668265263))
         .wrapping_add(lane.wrapping_mul(2654435761))
-        .wrapping_add(generation.wrapping_mul(2246822519));
+        .wrapping_add(salt.wrapping_mul(2246822519));
     h = (h ^ (h >> 15)).wrapping_mul(2246822519);
     h = (h ^ (h >> 13)).wrapping_mul(3266489917);
     h ^= h >> 16;
@@ -119,9 +120,9 @@ mod tests {
         assert_ne!(base, blade_seed([5, 9], 11, 2), "tile x must matter");
         assert_ne!(base, blade_seed([4, 10], 11, 2), "tile y must matter");
         assert_ne!(base, blade_seed([4, 9], 12, 2), "lane must matter");
-        assert_ne!(base, blade_seed([4, 9], 11, 3), "generation must matter");
+        assert_ne!(base, blade_seed([4, 9], 11, 3), "salt must matter");
         // The axes must not alias each other either: swapping x and y, or swapping lane
-        // and generation, has to change the result or neighbouring tiles would share
+        // and salt, has to change the result or neighbouring tiles would share
         // blade layouts along the diagonal.
         assert_ne!(base, blade_seed([9, 4], 11, 2));
         assert_ne!(base, blade_seed([4, 9], 2, 11));

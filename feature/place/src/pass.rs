@@ -1380,7 +1380,6 @@ impl FoliagePlacePass {
         &mut self,
         ctx: &PrepareContext,
         set: usize,
-        generation: u32,
         chart: u64,
         world_origin: DVec3,
         all_frames: bool,
@@ -1454,7 +1453,7 @@ impl FoliagePlacePass {
                             // Publishing `Resident` from here would let the cull read a
                             // slab placement has not written yet.
                             state: TileState::Placing.as_u32(),
-                            generation,
+                            _pad: 0,
                         },
                         None => GpuFoliageTile::EMPTY,
                     });
@@ -1684,14 +1683,16 @@ impl RenderPass for FoliagePlacePass {
 
         // Residency is keyed on (tile_coord, generation): a tile is re-placed whenever the
         // type or layer table's contents, or its set's chart, change. The records' seed
-        // follows the type table alone. By their contents, not by how often they were
-        // written: the layers are placed again whenever any object moves, which in a game
-        // is every frame, and tiles asked for again every frame are never placed.
+        // knows nothing of it: a tile placed again, after an edit or after the foliage was
+        // turned off and on, has its tufts where they were. By the tables' contents, not by
+        // how often they were written: the layers are placed again whenever any object
+        // moves, which in a game is every frame, and tiles asked for again every frame are
+        // never placed.
         let layers = ctx.rows(self.io.layers);
         let layers = layers.as_ref();
         self.layer_contents.update(ctx.device, ctx.queue, layers);
-        let seed_generation = self.type_liveness.revision(&type_handle) as u32;
-        let tables = u64::from(seed_generation)
+        let types = self.type_liveness.revision(&type_handle);
+        let tables = types
             ^ layers.map_or(u64::MAX, |h| {
                 self.layer_contents.revision(h).rotate_left(29)
             });
@@ -1785,7 +1786,6 @@ impl RenderPass for FoliagePlacePass {
             self.upload_tile_headers(
                 ctx,
                 set,
-                seed_generation,
                 chart.id,
                 world_origin,
                 origin_moved || chart_changed,
