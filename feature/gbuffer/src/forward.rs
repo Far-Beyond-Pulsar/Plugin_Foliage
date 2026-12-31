@@ -150,9 +150,9 @@ impl RenderPass for FoliageForwardPass {
         "FoliageForward"
     }
 
-    /// Without a foliage type there is no blade to draw.
-    fn draws_nothing(&mut self, scene: &mut helio_core::SceneContent<'_>) -> bool {
-        !scene.holds_rows(helio_foliage_api::FOLIAGE_TYPES.name())
+    /// Without a foliage type there is no blade to draw, and no pass for it.
+    fn is_member(&mut self, scene: &mut helio_core::SceneContent<'_>) -> bool {
+        scene.holds_rows(helio_foliage_api::FOLIAGE_TYPES.name())
     }
 
     fn ports(&self) -> &[PortDecl] {
