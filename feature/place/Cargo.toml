@@ -15,7 +15,6 @@ host-rows = ["helio-foliage-api/host-rows"]
 helio-frame-api = { workspace = true }
 helio-scene-join = { workspace = true }
 helio-settings = { workspace = true }
-pulsar_reflection = { workspace = true }
 glam = { workspace = true }
 helio-core = { workspace = true }
 helio-foliage-api = { workspace = true }
@@ -29,12 +28,14 @@ helio-portal-api = { workspace = true }
 wgpu = { workspace = true }
 bytemuck = { workspace = true, features = ["derive"] }
 log = { workspace = true }
-pulsar_scenedb = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
 # `Device::noop`, the unit tests' device (src/test_device.rs).
 wgpu = { workspace = true, features = ["noop"] }
 # The expansion runs on a software adapter over a synthetic list (tests/stored_expand_gpu.rs).
-pollster = "0.4"
-naga = { version = "31", features = ["wgsl-in", "hlsl-out"] }
+pollster = { workspace = true }
+naga = { workspace = true, features = ["wgsl-in", "hlsl-out"] }
+
+[lints]
+workspace = true
