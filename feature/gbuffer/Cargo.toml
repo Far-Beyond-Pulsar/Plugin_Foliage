@@ -26,8 +26,10 @@ helio-portal-api = { workspace = true }
 wgpu               = { workspace = true }
 bytemuck           = { workspace = true, features = ["derive"] }
 log                = { workspace = true }
-pulsar_scenedb = { workspace = true }
 
 [dev-dependencies]
 # The shaders validate without a GPU (tests/shaders_validate.rs).
-naga = { version = "31", features = ["wgsl-in"] }
+naga = { workspace = true, features = ["wgsl-in"] }
+
+[lints]
+workspace = true
