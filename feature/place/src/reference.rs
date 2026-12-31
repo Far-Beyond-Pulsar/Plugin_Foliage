@@ -6,7 +6,7 @@
 //!
 //! # What "deterministic" has to mean here
 //!
-//! The same `(band, tile_coord, generation)` must produce a **byte-identical** record list
+//! The same `(band, tile_coord)` must produce a **byte-identical** record list
 //! on any GPU. That is stronger than "the same set of tufts survives", and it is the
 //! reason the shader compacts with a workgroup prefix sum instead of `atomicAdd`: with the
 //! scan, a record's slab index is a pure function of its candidate index, and this
@@ -227,9 +227,9 @@ pub fn tuft_blades(ty: &GpuFoliageType, pick: f32) -> u32 {
     (lo + (pick * (hi - lo + 1) as f32) as u32).min(hi)
 }
 
-/// The seed generation of band `band`'s tiles (`band_generation`).
-pub fn band_generation(generation: u32, band: u32) -> u32 {
-    generation ^ band.wrapping_mul(0x9e37_79b9)
+/// The seed salt of band `band`'s tiles (`band_salt`).
+pub fn band_salt(band: u32) -> u32 {
+    band.wrapping_mul(0x9e37_79b9)
 }
 
 /// The world point of `uv` at height `h` on band tile `coord` of a flat tiling.
@@ -252,12 +252,11 @@ pub fn reference_candidate(
     types: &[GpuFoliageType],
     layers: &[GpuFoliageLayer],
     coord: [i32; 2],
-    generation: u32,
     index: u32,
     ground: &dyn Fn([f32; 2]) -> Option<ReferenceGround>,
 ) -> (ReferenceCandidate, Option<ReferenceGround>) {
     let grid = band.candidate_grid.max(1);
-    let seed = blade_seed(coord, index, band_generation(generation, band_index));
+    let seed = blade_seed(coord, index, band_salt(band_index));
     let cell = candidate_cell(index, band, uniforms.cluster_edge);
     // On the stored unorm16 grid, so the ground answered is the ground under the tuft;
     // with blocky types, on the centre of a cube the cell owns.
@@ -347,7 +346,6 @@ pub fn place_tile_reference(
     types: &[GpuFoliageType],
     layers: &[GpuFoliageLayer],
     coord: [i32; 2],
-    generation: u32,
     ground: &dyn Fn([f32; 2]) -> Option<ReferenceGround>,
 ) -> ReferencePlacement {
     let grid = band.candidate_grid.max(1);
@@ -359,7 +357,7 @@ pub fn place_tile_reference(
     let evaluated: Vec<_> = (0..candidates)
         .map(|index| {
             reference_candidate(
-                uniforms, band, band_index, types, layers, coord, generation, index, ground,
+                uniforms, band, band_index, types, layers, coord, index, ground,
             )
         })
         .collect();
@@ -453,12 +451,7 @@ mod tests {
         assert!(type_grows(&grass(1.0, [1, 1]), &ground));
     }
 
-    fn place(
-        types: &[GpuFoliageType],
-        band: usize,
-        coord: [i32; 2],
-        generation: u32,
-    ) -> ReferencePlacement {
+    fn place(types: &[GpuFoliageType], band: usize, coord: [i32; 2]) -> ReferencePlacement {
         let table = bands();
         place_tile_reference(
             &uniforms(types),
@@ -467,7 +460,6 @@ mod tests {
             types,
             &[],
             coord,
-            generation,
             &flat_ground,
         )
     }
@@ -475,10 +467,10 @@ mod tests {
     #[test]
     fn placing_the_same_tile_twice_is_byte_identical() {
         let types = [grass(6.0, [5, 12])];
-        let first = place(&types, 0, [4, -9], 7);
+        let first = place(&types, 0, [4, -9]);
         assert!(!first.blades.is_empty());
-        assert_eq!(first, place(&types, 0, [4, -9], 7));
-        // A generation bump and a neighbour are independent draws.
+        assert_eq!(first, place(&types, 0, [4, -9]));
+        // A neighbour is an independent draw.
         let shared = |other: &ReferencePlacement| {
             first
                 .blades
@@ -487,14 +479,29 @@ mod tests {
                 .filter(|(a, b)| a.packed_pos == b.packed_pos)
                 .count()
         };
-        assert!(shared(&place(&types, 0, [4, -9], 8)) * 20 < first.blades.len());
-        assert!(shared(&place(&types, 0, [5, -9], 7)) * 20 < first.blades.len());
+        assert!(shared(&place(&types, 0, [5, -9])) * 20 < first.blades.len());
+    }
+
+    /// Editing a type changes how much grows, not where: what stood before still stands, so
+    /// a density slider thins and thickens a meadow in place.
+    #[test]
+    fn denser_grass_keeps_every_tuft_it_had() {
+        for band in 0..bands().count as usize {
+            let thin = place(&[grass(2.0, [2, 2])], band, [4, -9]);
+            let dense = place(&[grass(5.0, [2, 2])], band, [4, -9]);
+            assert!(thin.tufts > 0 && thin.tufts < dense.tufts, "band {band}");
+            assert_eq!(dense.dropped, 0, "band {band}");
+            assert!(
+                thin.blades.iter().all(|blade| dense.blades.contains(blade)),
+                "band {band}: a tuft moved"
+            );
+        }
     }
 
     #[test]
     fn the_near_band_writes_a_record_per_blade_and_far_bands_one_per_tuft() {
         let types = [grass(6.0, [5, 12])];
-        let near = place(&types, 0, [0, 0], 1);
+        let near = place(&types, 0, [0, 0]);
         let mut blades_seen = 0;
         let mut index = 0;
         while index < near.blades.len() {
@@ -518,7 +525,7 @@ mod tests {
         let far_band = (0..table.count as usize)
             .find(|&b| table.bands[b].lod == BAND_LOD_TUFT)
             .unwrap();
-        let far = place(&types, far_band, [0, 0], 1);
+        let far = place(&types, far_band, [0, 0]);
         assert_eq!(far.blades.len(), far.tufts as usize);
         assert!(far.blades.iter().all(|r| unpack_blade(r).blade == 0));
     }
@@ -530,9 +537,7 @@ mod tests {
         for band in 0..table.count as usize {
             let b = &table.bands[band];
             let tiles = 4;
-            let tufts: u32 = (0..tiles)
-                .map(|i| place(&types, band, [i, 3], 2).tufts)
-                .sum();
+            let tufts: u32 = (0..tiles).map(|i| place(&types, band, [i, 3]).tufts).sum();
             let per_m2 = tufts as f32 / (tiles as f32 * b.tile_size * b.tile_size);
             let expected = 6.0 * b.share;
             assert!(
@@ -547,7 +552,7 @@ mod tests {
         // A rejection sampler without the stratified grid clumps, and clumps read as bald
         // patches: every 2 m square of a dense tile holds tufts.
         let types = [grass(8.0, [1, 1])];
-        let tile = place(&types, 0, [0, 0], 3);
+        let tile = place(&types, 0, [0, 0]);
         let mut cells = [[0u32; 4]; 4];
         for record in &tile.blades {
             let uv = unpack_blade(record).tile_uv;
@@ -610,7 +615,6 @@ mod tests {
                 &types,
                 &[],
                 [tile, 1],
-                0,
                 &ground,
             );
             for record in p.blades {
@@ -649,7 +653,7 @@ mod tests {
         let mut counts = [0usize; 3];
         for tile in 0..6 {
             let read = |types: &[GpuFoliageType], as_first: &dyn Fn(u8) -> u8| {
-                place(types, 0, [tile, 2], 0)
+                place(types, 0, [tile, 2])
                     .blades
                     .iter()
                     .map(|b| {
@@ -689,7 +693,6 @@ mod tests {
             &types,
             &[],
             [0, 0],
-            0,
             &ground,
         );
         assert!(!p.blades.is_empty());
@@ -721,7 +724,7 @@ mod tests {
             for i in 0..8 {
                 for j in 0..8 {
                     let mut cells = [false; 16];
-                    for record in place(std::slice::from_ref(t), 0, [i, j], 5).blades {
+                    for record in place(std::slice::from_ref(t), 0, [i, j]).blades {
                         let uv = unpack_blade(&record).tile_uv;
                         cells[(uv[0] * 4.0).min(3.0) as usize * 4
                             + (uv[1] * 4.0).min(3.0) as usize] = true;
@@ -793,7 +796,7 @@ mod tests {
         let table = bands();
         let cubes = cube_cells(&types, table.bands[0].tile_size);
         let mut seen = std::collections::HashSet::new();
-        for record in place(&types, 0, [3, -2], 0).blades {
+        for record in place(&types, 0, [3, -2]).blades {
             let uv = unpack_blade(&record).tile_uv;
             let k = uv.map(|x| x * cubes as f32 - 0.5);
             assert!(
@@ -819,7 +822,6 @@ mod tests {
             &types,
             &[],
             [0, 0],
-            0,
             &flat_ground,
         );
         assert_eq!(p.blades.len(), 64);
@@ -835,18 +837,11 @@ mod tests {
             bounds_min: [1000.0, -1.0, 1000.0, 0.0],
             bounds_max: [1010.0, 1.0, 1010.0, 0.0],
         }];
-        assert!(place_tile_reference(
-            &uniforms(&types),
-            b,
-            0,
-            &types,
-            &far,
-            [0, 0],
-            0,
-            &flat_ground
-        )
-        .blades
-        .is_empty());
+        assert!(
+            place_tile_reference(&uniforms(&types), b, 0, &types, &far, [0, 0], &flat_ground)
+                .blades
+                .is_empty()
+        );
         let infinite = [GpuFoliageLayer {
             bounds_min: [0.0; 4],
             bounds_max: [0.0, 0.0, 0.0, 1.0],
@@ -858,7 +853,6 @@ mod tests {
             &types,
             &infinite,
             [0, 0],
-            0,
             &flat_ground
         )
         .blades
