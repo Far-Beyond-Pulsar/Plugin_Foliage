@@ -9,8 +9,12 @@
 //! A kind with a draw distance (`FoliageVolume::draw_distances`) leaves the traced scene where it leaves the
 //! picture: the kinds that end alike are groups of their own, offered while more than half of their plants
 //! are drawn at the cell's distance.
+//!
+//! A layer that loads by distance keeps one source while cells come and go ([`StoredRayPlants::replace`]),
+//! so what the ray scene baked of the cells that stay is not baked again.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use helio_foliage_api::{StoredCell, StoredInstance, StoredType, placed_instance, share_drawn};
 use helio_mesh_api::{ImpostorWant, RayPlant, RayPlantGroup, RayPlantSource};
@@ -19,17 +23,24 @@ use crate::canopy::KindsEnding;
 
 /// A layer's plants, as the ray scene asks for them.
 pub struct StoredRayPlants {
-    cells: Arc<[StoredCell]>,
-    plants: Arc<[StoredInstance]>,
+    /// Swapped whole where cells have come or gone.
+    contents: RwLock<Arc<Contents>>,
+    revision: AtomicU64,
     types: Vec<StoredType>,
     kinds: Vec<ImpostorWant>,
     /// Where each type's plants end (`helio_foliage_api::pack_draw_ends`), and the distinct ends of them.
     ends: Vec<u32>,
     parts: Vec<u32>,
-    /// Plants a cell offers, a part after another; counted when first asked for.
-    counts: OnceLock<Vec<u32>>,
     /// The widest type's radius over its height, at least a half (`StoredCell::margin`).
     spread: f32,
+}
+
+/// The layer's cells and the records of those that are in.
+struct Contents {
+    cells: Arc<[StoredCell]>,
+    plants: Arc<[StoredInstance]>,
+    /// Plants a cell offers, a part after another; counted when first asked for.
+    counts: OnceLock<Vec<u32>>,
 }
 
 impl StoredRayPlants {
@@ -51,16 +62,48 @@ impl StoredRayPlants {
         let spread = wide
             .map(|kind| kind.radius / kind.height)
             .fold(0.5, f32::max);
-        Self {
+        let contents = Contents {
             cells,
             plants,
+            counts: OnceLock::new(),
+        };
+        Self {
+            contents: RwLock::new(Arc::new(contents)),
+            revision: AtomicU64::new(0),
             types: types.to_vec(),
             kinds,
             ends,
             parts,
-            counts: OnceLock::new(),
             spread,
         }
+    }
+
+    /// The same layer with other cells in: each cell's records are the same wherever it is in. What was
+    /// counted of the cells that were in and are in is taken over.
+    pub fn replace(&self, cells: Arc<[StoredCell]>, plants: Arc<[StoredInstance]>) {
+        let before = self.contents();
+        let contents = Contents {
+            cells,
+            plants,
+            counts: OnceLock::new(),
+        };
+        if let Some(counted) = before.counts.get() {
+            let counts = self.count(&contents, |part, index| {
+                let was_in = before.cells.get(index).is_some_and(|cell| cell.count > 0);
+                was_in.then(|| counted[part * before.cells.len() + index])
+            });
+            // It is new: nothing else counts it.
+            let _ = contents.counts.set(counts);
+        }
+        *self
+            .contents
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Arc::new(contents);
+        self.revision.fetch_add(1, Ordering::Release);
+    }
+
+    fn contents(&self) -> Arc<Contents> {
+        Arc::clone(&self.contents.read().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// Whether `plant` is one of part `part`'s, and more than ground cover.
@@ -73,22 +116,26 @@ impl StoredRayPlants {
         kinds.share(plant).is_some_and(|share| share > 0.0)
     }
 
-    fn counts(&self) -> &[u32] {
-        self.counts.get_or_init(|| {
-            (0..self.parts.len())
-                .flat_map(|part| self.cells.iter().map(move |cell| (part, cell)))
-                .map(|(part, cell)| {
-                    let offered = cell.records(&self.plants);
+    /// Plants each cell offers, a part after another: `known`'s, by part and cell, else its records
+    /// walked.
+    fn count(&self, contents: &Contents, known: impl Fn(usize, usize) -> Option<u32>) -> Vec<u32> {
+        let cells = contents.cells.iter().enumerate();
+        (0..self.parts.len())
+            .flat_map(|part| cells.clone().map(move |cell| (part, cell)))
+            .map(|(part, (index, cell))| {
+                let taken = (cell.count > 0).then(|| known(part, index)).flatten();
+                taken.unwrap_or_else(|| {
+                    let offered = cell.records(&contents.plants);
                     offered.filter(|plant| self.offers(part, plant)).count() as u32
                 })
-                .collect()
-        })
+            })
+            .collect()
     }
 
     /// The group of cell `id % cells` for part `id / cells`: its plants count from its lowest base at the
     /// middle of its footprint.
-    fn group(&self, id: u32, count: u32) -> RayPlantGroup {
-        let cell = &self.cells[id as usize % self.cells.len()];
+    fn group(&self, contents: &Contents, id: u32, count: u32) -> RayPlantGroup {
+        let cell = &contents.cells[id as usize % contents.cells.len()];
         let edge = f64::from(cell.edge);
         let [east, north] = cell.coord.map(|c| (f64::from(c) + 0.5) * edge);
         let margin = cell.margin(self.spread);
@@ -109,19 +156,23 @@ impl RayPlantSource for StoredRayPlants {
         &self.kinds
     }
 
+    fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
     fn groups_near(&self, eye: [f64; 3], radius: f32, out: &mut Vec<RayPlantGroup>) {
         let reach = f64::from(radius) * f64::from(radius);
-        let offered = self
-            .counts()
-            .iter()
-            .enumerate()
-            .filter(|(_, count)| **count > 0);
+        let contents = self.contents();
+        let counts = contents
+            .counts
+            .get_or_init(|| self.count(&contents, |_, _| None));
+        let offered = counts.iter().enumerate().filter(|(_, count)| **count > 0);
         out.extend(
             offered
                 .map(|(id, count)| {
                     (
-                        self.parts[id / self.cells.len()],
-                        self.group(id as u32, *count),
+                        self.parts[id / contents.cells.len()],
+                        self.group(&contents, id as u32, *count),
                     )
                 })
                 .filter(|(ends, group)| {
@@ -134,18 +185,19 @@ impl RayPlantSource for StoredRayPlants {
 
     fn plants_of(&self, id: u32, out: &mut Vec<RayPlant>) {
         let id = id as usize;
-        if id >= self.cells.len() * self.parts.len() {
+        let contents = self.contents();
+        if id >= contents.cells.len() * self.parts.len() {
             return;
         }
-        let cell = &self.cells[id % self.cells.len()];
-        let origin = self.group(id as u32, 0).origin;
-        let part = id / self.cells.len();
+        let cell = &contents.cells[id % contents.cells.len()];
+        let origin = self.group(&contents, id as u32, 0).origin;
+        let part = id / contents.cells.len();
         out.extend(
-            cell.records(&self.plants)
+            cell.records(&contents.plants)
                 .enumerate()
                 .filter(|(_, record)| self.offers(part, record))
                 .filter_map(|(nth, _)| {
-                    let placed = placed_instance(cell, &self.plants, nth as u32)?;
+                    let placed = placed_instance(cell, &contents.plants, nth as u32)?;
                     Some(RayPlant {
                         position: std::array::from_fn(|axis| {
                             (placed.position[axis] - origin[axis]) as f32
@@ -306,5 +358,39 @@ mod tests {
         };
         assert_eq!(kinds_at(10.0), [vec![0], vec![1, 1]]);
         assert_eq!(kinds_at(400.0), [vec![0]]);
+    }
+
+    /// Cells that stay in are not walked again when others come.
+    #[test]
+    fn counts_of_cells_that_stay_in_are_taken_over() {
+        let trees = [10.0, 138.0].map(|x| PlacedInstance::upright(0, [x, 1.0, 10.0], 0.0, 1.0));
+        let layer = layer(trees.to_vec(), 0);
+        let found = near(&layer, [0.0; 3], 1.0e6);
+        assert_eq!(found.iter().map(|g| g.count).sum::<u32>(), 2);
+        let contents = layer.contents();
+        let mut cells = contents.cells.to_vec();
+        // The same records with the first cell's read as grass: walked again, it would count none.
+        let mut plants = contents.plants.to_vec();
+        let grass = StoredFoliage::build(
+            128.0,
+            layer.types.clone(),
+            [PlacedInstance::upright(2, [10.0, 1.0, 10.0], 0.0, 1.0)],
+        );
+        plants[cells[0].first_slot() as usize] = grass.instances[0];
+        layer.replace(cells.clone().into(), plants.clone().into());
+        assert_eq!(near(&layer, [0.0; 3], 1.0e6), found);
+        assert_eq!(layer.revision(), 1);
+        // One that left and came again is walked.
+        let held = cells[0];
+        cells[0] = held.placed_at(0, 0);
+        layer.replace(cells.clone().into(), plants.clone().into());
+        assert_eq!(near(&layer, [0.0; 3], 1.0e6).len(), 1);
+        cells[0] = held;
+        layer.replace(cells.into(), plants.into());
+        assert_eq!(
+            near(&layer, [0.0; 3], 1.0e6).len(),
+            1,
+            "grass is not offered"
+        );
     }
 }

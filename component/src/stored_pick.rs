@@ -363,8 +363,16 @@ pub fn cell_enter(
 impl FoliageVolume {
     /// The cell table, built on first use.
     pub fn pick_grid(&self) -> &StoredPickGrid {
+        // The file's cells where some are out, so that a plant keeps its number.
+        #[cfg(feature = "gpu")]
+        let cells = self
+            .stream
+            .as_ref()
+            .map_or(&*self.cells, |file| &file.head.cells);
+        #[cfg(not(feature = "gpu"))]
+        let cells = &*self.cells;
         self.pick
-            .get_or_init(|| StoredPickGrid::build(&self.cells, &self.types))
+            .get_or_init(|| StoredPickGrid::build(cells, &self.types))
     }
 }
 

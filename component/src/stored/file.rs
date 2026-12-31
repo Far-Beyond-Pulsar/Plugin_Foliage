@@ -81,6 +81,10 @@ fn check_cells(source: &str, layer: &StoredFoliage) -> Result<(), String> {
 
 /// Bytes a decoded layer holds, for the cache budget.
 pub fn payload_size(payload: &AssetPayload) -> usize {
+    #[cfg(feature = "gpu")]
+    if let Some(bytes) = super::head_size(payload) {
+        return bytes;
+    }
     payload.downcast_ref::<LoadedFoliage>().map_or(0, |layer| {
         layer.instances.len() * std::mem::size_of::<helio_foliage_api::StoredInstance>()
             + layer.cells.len() * helio_foliage_api::STORED_CELL_BYTES
@@ -90,6 +94,12 @@ pub fn payload_size(payload: &AssetPayload) -> usize {
 /// Takes in the loaded (or failed) file.
 pub fn bind(component: &mut FoliageVolume, view: &AssetView) {
     if view.id != component.asset {
+        return;
+    }
+    component.stream = None;
+    #[cfg(feature = "gpu")]
+    if super::bind_head(component, view) {
+        component.replay_shared();
         return;
     }
     let Some(layer) = view.payload::<LoadedFoliage>() else {

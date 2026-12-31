@@ -14,6 +14,8 @@ mod draw_distance;
 mod edit;
 mod file;
 mod solid_kind;
+#[cfg(feature = "gpu")]
+mod stream;
 pub use assets::*;
 pub use brush_rule::*;
 pub use draw_distance::*;
@@ -21,6 +23,8 @@ pub use draw_distance::*;
 pub use edit::*;
 pub use file::*;
 pub use solid_kind::*;
+#[cfg(feature = "gpu")]
+pub use stream::*;
 
 use engine_class_derive::{engine_class, world_component};
 use helio_foliage_api::{
@@ -39,6 +43,11 @@ pub enum VolumeEdit {}
 #[cfg(not(feature = "gpu"))]
 #[derive(Clone, Debug, Default)]
 pub struct SharedPlants;
+
+/// A build that draws nothing loads every layer whole.
+#[cfg(not(feature = "gpu"))]
+#[derive(Debug)]
+pub enum StreamedFile {}
 
 /// The class name level files use.
 pub const FOLIAGE_VOLUME_CLASS_NAME: &str = "FoliageVolume";
@@ -206,6 +215,11 @@ pub struct FoliageVolume {
     #[serde(skip)]
     pub bound_file: String,
 
+    /// The file of a layer whose cells are loaded by distance (`stored::stream`): `instances`
+    /// and `cells` then hold only the plants that are in.
+    #[serde(skip)]
+    pub stream: Option<Arc<StreamedFile>>,
+
     /// The cell table the viewport pick walks, built on the first pick (stored_pick); a new file resets it.
     #[serde(skip)]
     pub pick: crate::stored_pick::LazyPickGrid,
@@ -253,6 +267,7 @@ impl Default for FoliageVolume {
             aside: Vec::new(),
             shared: SharedPlants::default(),
             bound_file: String::new(),
+            stream: None,
             pick: Default::default(),
         }
     }

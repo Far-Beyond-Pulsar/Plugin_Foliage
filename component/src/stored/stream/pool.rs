@@ -1,0 +1,116 @@
+//! The plants of the cells that are in, as one array of slots: each cell's records lie in one
+//! piece anywhere in it, and the cell table says where.
+//!
+//! A cell that comes or goes moves no other cell's records, so the upload (`#[gpu(patch)]`)
+//! writes the blocks of the cells that came and nothing else. Slots that are given up are not
+//! used again at once: frames that are still being drawn may read them.
+
+use std::collections::{BTreeMap, VecDeque};
+
+use helio_foliage_api::StoredInstance;
+
+/// Steps before slots that were given up are used again: more than the frames in flight.
+pub(super) const COOLING: u64 = 4;
+/// The array grows in steps, since each growth uploads all of it.
+const LEAST_SLOTS: u32 = 4096;
+
+pub(super) struct SlotPool {
+    slots: Vec<StoredInstance>,
+    /// Free runs by their first slot, none touching the next.
+    free: BTreeMap<u32, u32>,
+    /// Runs given up, with the step they were given up in.
+    cooling: VecDeque<(u64, u32, u32)>,
+    limit: u32,
+}
+
+impl SlotPool {
+    pub(super) fn new(limit: u32) -> Self {
+        Self {
+            slots: Vec::new(),
+            free: BTreeMap::new(),
+            cooling: VecDeque::new(),
+            limit,
+        }
+    }
+
+    /// All slots, the free ones too.
+    pub(super) fn records(&self) -> &[StoredInstance] {
+        &self.slots
+    }
+
+    pub(super) fn set_limit(&mut self, limit: u32) {
+        self.limit = limit;
+    }
+
+    /// The first of `len` slots in one piece, growing the array up to the limit for them.
+    pub(super) fn alloc(&mut self, len: u32) -> Option<u32> {
+        let fits = |(&start, &free): (&u32, &u32)| (free >= len).then_some((start, free));
+        let found = self.free.iter().find_map(fits).or_else(|| self.grow(len));
+        let (start, free) = found?;
+        self.free.remove(&start);
+        if free > len {
+            self.free.insert(start + len, free - len);
+        }
+        Some(start)
+    }
+
+    /// Makes the free run at the end at least `len` long.
+    fn grow(&mut self, len: u32) -> Option<(u32, u32)> {
+        let end = self.slots.len() as u32;
+        let tail = self.free.iter().next_back();
+        let start = tail
+            .filter(|&(&start, &free)| start + free == end)
+            .map_or(end, |(&start, _)| start);
+        let needed = start.checked_add(len).filter(|&to| to <= self.limit)?;
+        let stepped = needed.max(LEAST_SLOTS).checked_next_power_of_two();
+        let grown = stepped.unwrap_or(needed).min(self.limit);
+        self.slots.resize(grown as usize, StoredInstance::default());
+        self.free.insert(start, grown - start);
+        Some((start, grown - start))
+    }
+
+    pub(super) fn write(&mut self, start: u32, records: &[StoredInstance]) {
+        let start = start as usize;
+        self.slots[start..start + records.len()].copy_from_slice(records);
+    }
+
+    pub(super) fn read(&self, start: u32, len: u32) -> Vec<StoredInstance> {
+        self.slots[start as usize..(start + len) as usize].to_vec()
+    }
+
+    pub(super) fn release(&mut self, start: u32, len: u32, step: u64) {
+        self.cooling.push_back((step, start, len));
+    }
+
+    /// Makes the runs that have cooled free.
+    pub(super) fn reclaim(&mut self, step: u64) {
+        while let Some(&(given, start, len)) = self.cooling.front()
+            && step >= given + COOLING
+        {
+            self.cooling.pop_front();
+            self.insert(start, len);
+        }
+    }
+
+    fn insert(&mut self, mut start: u32, mut len: u32) {
+        if let Some((&before, &free)) = self.free.range(..start).next_back()
+            && before + free == start
+        {
+            self.free.remove(&before);
+            (start, len) = (before, len + free);
+        }
+        if let Some(after) = self.free.remove(&(start + len)) {
+            len += after;
+        }
+        self.free.insert(start, len);
+    }
+
+    /// Frees everything, for a caller that lays all of its cells out anew in one upload.
+    pub(super) fn clear(&mut self) {
+        self.cooling.clear();
+        self.free.clear();
+        if !self.slots.is_empty() {
+            self.free.insert(0, self.slots.len() as u32);
+        }
+    }
+}

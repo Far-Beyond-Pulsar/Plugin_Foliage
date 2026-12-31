@@ -109,6 +109,16 @@ impl StoredCell {
         }
     }
 
+    /// This cell with `count` plants from slot `slot`, for a reader that lays cells out itself. With
+    /// none, the cull visits nothing of it.
+    pub fn placed_at(&self, slot: u32, count: u32) -> StoredCell {
+        StoredCell {
+            first: StoredCell::pack_first(self.form(), slot),
+            count,
+            ..*self
+        }
+    }
+
     /// The slot its first plant starts at.
     pub fn first_slot(&self) -> u32 {
         self.first & ((1 << FORM_SHIFT) - 1)
