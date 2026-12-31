@@ -160,6 +160,12 @@ const _: () = assert!(
         && STORED_POINTS_LATE_ORDER < helio_mesh_api::IMPOSTOR_DRAWER_ORDER
 );
 
+/// Whether the G-buffer phase draws the frame's depth, which a second look at the stored plants culls by.
+/// In a forward frame the meshes are drawn after that phase: the depth there would be the last frame's.
+fn has_gbuffer_depth(build: &NodeBuild<'_, '_>) -> bool {
+    lighting_model(build.env).is_none_or(|id| id != model::FORWARD)
+}
+
 /// The foliage settings of a build, and whether its stored cull runs in two passes against depth: then
 /// the passes that read the list's far plants are built by their nodes inside the G-buffer phase, after
 /// the cull's second half, and not by their nodes before the phase.
@@ -169,7 +175,8 @@ fn stored_settings(build: &NodeBuild<'_, '_>) -> (FoliageSettings, bool) {
         .setting::<FoliageSettings>()
         .copied()
         .unwrap_or_default();
-    (settings, settings.enabled && settings.stored_cull_occlusion)
+    let late = settings.enabled && settings.stored_cull_occlusion && has_gbuffer_depth(build);
+    (settings, late)
 }
 
 /// Where the stored passes read the settings that apply to the next frame: the host's
@@ -495,7 +502,7 @@ impl Feature for FoliageFeature {
                  the late impostor drawer. A member only with `foliage.stored_occlusion`.",
                 |build| {
                     let settings = build.env.setting::<FoliageSettings>().copied().unwrap_or_default();
-                    if !settings.enabled || !settings.stored_occlusion {
+                    if !settings.enabled || !settings.stored_occlusion || !has_gbuffer_depth(build) {
                         return Ok(());
                     }
                     let Some(rows) = build.env.shared(StoredRows::default).0.clone() else {
