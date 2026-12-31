@@ -165,7 +165,10 @@ impl FoliagePanel {
                 if mesh.is_empty() {
                     return;
                 }
-                match types::add_mesh(&mut this.state.write(), &mesh) {
+                // Its own statement: a guard in the `match` would still hold the
+                // lock in the arm that writes again, and the editor would hang.
+                let added = types::add_mesh(&mut this.state.write(), &mesh);
+                match added {
                     Ok(()) => edit_foliage(&mut this.state.write(), |foliage| {
                         foliage.skipped.remove(&mesh);
                         foliage.selected = Some(mesh);

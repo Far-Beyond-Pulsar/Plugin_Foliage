@@ -23,7 +23,7 @@ use serde_json::{Value, value::RawValue};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// What the level's `StaticMeshComponent` class is called.
-const MESH_CLASS: &str = "StaticMeshComponent";
+pub const MESH_CLASS: &str = "StaticMeshComponent";
 
 /// One category of plant: it becomes one stored layer.
 #[derive(Clone, Debug, Deserialize)]
