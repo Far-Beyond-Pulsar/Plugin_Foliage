@@ -117,7 +117,10 @@ fn populate(world: &mut pulsar_scenedb::World, foliage: bool) {
         return;
     }
     // Smooth blades, and blocky ones (the draw of boxes), over the ground.
-    for (kind, color) in [(FoliageKind::Blade, [0.28, 0.46, 0.14]), ([0.6, 0.5, 0.15])] {
+    for (kind, color) in [
+        (FoliageKind::Blade, [0.28, 0.46, 0.14]),
+        (FoliageKind::Block, [0.6, 0.5, 0.15]),
+    ] {
         let mut plant = GpuFoliageType {
             density: 6.0,
             height_range: [0.3, 0.7],
