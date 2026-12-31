@@ -212,10 +212,10 @@ mod tests {
         // The determinism contract, exercised through the packing layer rather than just
         // the hash: two independent "dispatches" over the same tile must produce
         // byte-identical arena contents.
-        fn place(tile_coord: [i32; 2], generation: u32) -> Vec<GpuBladeInstance> {
+        fn place(tile_coord: [i32; 2], salt: u32) -> Vec<GpuBladeInstance> {
             (0..128u32)
                 .map(|lane| {
-                    let seed = blade_seed(tile_coord, lane, generation);
+                    let seed = blade_seed(tile_coord, lane, salt);
                     pack_blade(BladeParams {
                         tile_uv: [hash_to_unit(seed), hash_to_unit(seed.rotate_left(11))],
                         height_offset: hash_to_unit(seed.rotate_left(19)) * 0.4,
@@ -234,19 +234,19 @@ mod tests {
         let second = place([12, -7], 3);
         assert_eq!(
             first, second,
-            "the same tile and generation must produce a byte-identical record list"
+            "the same tile and salt must produce a byte-identical record list"
         );
 
-        // A generation bump must reshuffle, not merely perturb.
-        let bumped = place([12, -7], 4);
+        // Another salt (a band) must reshuffle, not merely perturb.
+        let salted = place([12, -7], 4);
         let unchanged = first
             .iter()
-            .zip(bumped.iter())
+            .zip(salted.iter())
             .filter(|(a, b)| a.packed_pos == b.packed_pos)
             .count();
         assert!(
             unchanged <= 2,
-            "{unchanged} of 128 tufts kept their position across a generation bump"
+            "{unchanged} of 128 tufts kept their position under another salt"
         );
 
         // And a neighbouring tile must be an independent draw, not an offset copy.

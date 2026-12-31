@@ -55,7 +55,7 @@ struct FoliageTile {
     bounds_center: f32,
     bounds_half:   f32,
     state:         u32,
-    generation:    u32,
+    _pad:          u32,
 }
 
 /// Mirrors `GpuTileFrame` (Rust, 64 bytes): where a tile's blades stand.

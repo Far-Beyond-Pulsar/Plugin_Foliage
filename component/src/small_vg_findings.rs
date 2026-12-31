@@ -39,6 +39,8 @@ pub(crate) struct SmallVgLayers {
     published: Vec<Costly>,
     /// The world revision and resident plant Clades the findings were last made from.
     seen: Option<(u64, usize)>,
+    /// The other finding about the layers as they stand in the level: moved volumes.
+    moved: crate::moved_findings::MovedVolumes,
 }
 
 impl Default for SmallVgLayers {
@@ -51,6 +53,7 @@ impl Default for SmallVgLayers {
             ),
             published: Vec::new(),
             seen: None,
+            moved: Default::default(),
         }
     }
 }
@@ -63,6 +66,7 @@ impl Drop for SmallVgLayers {
 
 impl SmallVgLayers {
     pub(crate) fn update(&mut self, world: &World) {
+        self.moved.update(world);
         // A Clade becoming resident writes no world revision, so the resident ones are counted too.
         let resident = world
             .query::<&OwnedGeometryWants>()
