@@ -143,7 +143,7 @@ fn the_tile_row() {
             ("bounds_center", offset_of!(GpuFoliageTile, bounds_center)),
             ("bounds_half", offset_of!(GpuFoliageTile, bounds_half)),
             ("state", offset_of!(GpuFoliageTile, state)),
-            ("generation", offset_of!(GpuFoliageTile, generation)),
+            ("_pad", offset_of!(GpuFoliageTile, _pad)),
         ],
     );
 }
