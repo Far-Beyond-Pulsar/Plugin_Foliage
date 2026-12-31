@@ -72,7 +72,7 @@ helio-core = { workspace = true, optional = true }
 # The frame's wind: what is said of the level's, with its gusts.
 helio-frame-api = { workspace = true, optional = true }
 # The impostor atlas wants (an api crate): a stored type asks the meshes host for its atlas.
-helio-mesh-api = { path = "../../meshes/api", optional = true }
+helio-mesh-api = { workspace = true, optional = true }
 helio-scene-join = { workspace = true, optional = true }
 helio-foliage-api = { path = "../api", default-features = false }
 helio-pass-foliage-place = { workspace = true, optional = true }
