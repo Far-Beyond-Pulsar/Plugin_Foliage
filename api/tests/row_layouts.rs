@@ -334,6 +334,8 @@ fn the_stored_type_row() {
             ("height", offset_of!(StoredTypeGpu, height)),
             ("draw_ends", offset_of!(StoredTypeGpu, draw_ends)),
             ("flags", offset_of!(StoredTypeGpu, flags)),
+            ("sway", offset_of!(StoredTypeGpu, sway)),
+            ("options", offset_of!(StoredTypeGpu, options)),
         ],
     );
 }

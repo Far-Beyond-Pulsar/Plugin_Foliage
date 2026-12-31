@@ -459,7 +459,7 @@ mod save_tests {
         engine_fs::virtual_fs::create_dir_all(&folder).unwrap();
         let file = folder.join("old.foliage");
         let source = file.to_string_lossy().into_owned();
-        engine_fs::virtual_fs::write_file(&file, OLD).unwrap();
+        std::fs::write(&file, OLD).unwrap();
         let before = load(&source).unwrap();
         let before = before.downcast_ref::<LoadedFoliage>().unwrap();
 
