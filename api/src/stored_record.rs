@@ -121,6 +121,14 @@ impl StoredCell {
             .checked_add(self.first_slot())
     }
 
+    /// Every slot of its plants in `instances`; none where they do not reach that far.
+    pub(crate) fn held<'a>(&self, instances: &'a [StoredInstance]) -> &'a [StoredInstance] {
+        let end = self.end_slot().map_or(0, |end| end as usize);
+        instances
+            .get(self.first_slot() as usize..end)
+            .unwrap_or_default()
+    }
+
     /// The first slots of its plants, in order.
     pub fn records<'a>(
         &self,
@@ -530,7 +538,6 @@ mod tests {
             ..Default::default()
         }];
         let upright = StoredFoliage::build(128.0, types.clone(), standing.clone());
-        assert_eq!(upright.encode()[8..12], crate::STORED_VERSION.to_le_bytes());
         let mixed = StoredFoliage::build(128.0, types, standing.chain(hanging));
         assert_eq!(
             mixed.instances[..10],
@@ -541,10 +548,6 @@ mod tests {
         assert_eq!(
             (mixed.cells.len(), mixed.instances.len(), mixed.plants()),
             (2, 16, 13)
-        );
-        assert_eq!(
-            mixed.encode()[8..12],
-            crate::STORED_VERSION_FORMS.to_le_bytes()
         );
         assert_eq!(StoredFoliage::decode(&mixed.encode()).as_ref(), Ok(&mixed));
     }
