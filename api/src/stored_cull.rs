@@ -256,7 +256,7 @@ impl StoredVisible {
     }
     /// The [`CLASS_NEAR`] and [`CLASS_FAR`] bits.
     pub fn class(&self) -> u32 {
-        (self.kind_class >> 16) & 0xf
+        (self.kind_class >> 16) & (CLASS_NEAR | CLASS_FAR)
     }
     /// The depth bin ([`depth_bin_of_distance`]).
     pub fn depth_bin(&self) -> u32 {

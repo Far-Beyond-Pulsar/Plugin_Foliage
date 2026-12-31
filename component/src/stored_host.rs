@@ -211,9 +211,43 @@ struct TypeAtlasPublisher {
     rows: u32,
     epoch: u64,
     generation: u64,
-    /// What the buffer was last written from: each layer's row, range and key revisions.
-    written: Option<Vec<(u32, u32, u32, Vec<u64>)>>,
+    /// What the buffer was last written from.
+    written: Option<Vec<WrittenTypes>>,
     layer_rows: LayerRows,
+}
+
+/// What one layer's rows of the type table were written from: its row, range, and each want with the
+/// revision of its key. The want itself, since a layer whose types are replaced holds new ones whose
+/// revisions can equal the old ones'.
+struct WrittenTypes {
+    row: u32,
+    range: (u32, u32),
+    wants: Vec<(ImpostorWant, u64)>,
+}
+
+impl WrittenTypes {
+    fn of(layer: &Layer, range: (u32, u32)) -> Self {
+        Self {
+            row: layer.row,
+            range,
+            wants: layer
+                .wants
+                .iter()
+                .map(|want| (want.clone(), want.revision()))
+                .collect(),
+        }
+    }
+
+    fn holds(&self, layer: &Layer, range: (u32, u32)) -> bool {
+        self.row == layer.row
+            && self.range == range
+            && self.wants.len() == layer.wants.len()
+            && self
+                .wants
+                .iter()
+                .zip(&layer.wants)
+                .all(|((want, revision), now)| want.is(now) && *revision == now.revision())
+    }
 }
 
 /// The layers' rows as the cull lists them (`foliage_stored_layer_rows`).
@@ -268,19 +302,21 @@ impl SceneDerivation for TypeAtlasPublisher {
                     .map_or((0, 0), |handle| (handle.offset, handle.count))
             })
             .collect();
-        let signature: Vec<_> = layers
-            .iter()
-            .zip(&ranges)
-            .map(|(layer, &(offset, count))| {
-                (
-                    layer.row,
-                    offset,
-                    count,
-                    layer.wants.iter().map(ImpostorWant::revision).collect(),
-                )
-            })
-            .collect();
-        if self.written.as_ref() != Some(&signature) {
+        let current = self.written.as_ref().is_some_and(|written| {
+            written.len() == layers.len()
+                && written
+                    .iter()
+                    .zip(&layers)
+                    .zip(&ranges)
+                    .all(|((written, layer), &range)| written.holds(layer, range))
+        });
+        if !current {
+            // Taken before the keys are read: a key published in between shows as a new revision.
+            let written = layers
+                .iter()
+                .zip(&ranges)
+                .map(|(layer, &range)| WrittenTypes::of(layer, range))
+                .collect();
             let types: Vec<LayerTypes> = layers
                 .iter()
                 .zip(&ranges)
@@ -303,7 +339,7 @@ impl SceneDerivation for TypeAtlasPublisher {
             ctx.queue
                 .write_buffer(&self.buffer, 0, bytemuck::cast_slice(&rows));
             self.generation += 1;
-            self.written = Some(signature);
+            self.written = Some(written);
         }
         // The shown layers' rows, for the cull and the casters: written when that set changes.
         let layer_rows = shown_rows(&layers);

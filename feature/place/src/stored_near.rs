@@ -88,7 +88,7 @@ pub const NEAR_W_PLANTS: u32 = 6;
 /// Word counting the triangles the rows written draw (published as `STORED_NEAR_TRIANGLES`).
 pub const NEAR_W_TRIANGLES: u32 = 7;
 
-const TABLE_WORDS_PER_DRAW: u64 = 4;
+const TABLE_WORDS_PER_DRAW: u64 = 7;
 const DRAW_BYTES: u64 = helio_mesh_api::DRAW_INDEXED_INDIRECT_STRIDE;
 
 /// Mirrors `NearUniforms` (128 bytes).
@@ -227,7 +227,7 @@ pub struct StoredNearBuffers {
     pub uniforms: wgpu::Buffer,
     pub work: wgpu::Buffer,
     pub dispatch: wgpu::Buffer,
-    /// Four words a draw: asked, first row, room, written.
+    /// Seven words a draw: asked, first row, room, written; and the stand-in fill's asked, room, written.
     pub table: wgpu::Buffer,
     /// The indirect draws.
     pub draws: wgpu::Buffer,
