@@ -16,6 +16,7 @@
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use helio_foliage_api::{
@@ -25,6 +26,7 @@ use pulsar_scenedb::AssetPayload;
 
 use super::*;
 
+mod pace;
 mod pool;
 mod run;
 pub use run::*;
@@ -38,6 +40,8 @@ pub struct StreamedFile {
     pub(crate) head: StoredHead,
     /// Cells whose records fail their checksum: nobody waits for them.
     damaged: Mutex<HashSet<usize>>,
+    /// A read of it has failed, and that was said.
+    unread: AtomicBool,
 }
 
 impl StreamedFile {
@@ -75,6 +79,7 @@ pub fn load_by_distance(source: &str) -> Result<AssetPayload, String> {
             path: source.into(),
             head,
             damaged: Mutex::default(),
+            unread: AtomicBool::default(),
         })))),
         Ok(None) => super::load(source),
         Err(error) => Err(format!("'{source}': {error}")),

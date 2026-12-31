@@ -1,12 +1,16 @@
 //! Which cells of a layer are in, decided each tick by a `StreamGrid` as the navmesh's tiles
 //! are: the cells within the draw distance of a streaming source, around the bodies that move,
 //! and where someone asked what stands on the ground. They are read off the frame, the nearest
-//! first, and leave 1.15 times their range away. Distances are level.
+//! first, and leave 1.15 times their range away. Distances are level. What came and went is
+//! given to the component at the pace of [`super::pace`].
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
+use std::ops::Range;
+use std::path::Path;
 use std::sync::Mutex as StdMutex;
 use std::sync::PoisonError;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
@@ -19,6 +23,7 @@ use pulsar_scenedb::stream::{
 };
 use pulsar_scenedb::{Entity, World};
 
+use super::pace::Pace;
 use super::pool::SlotPool;
 use super::*;
 
@@ -39,6 +44,8 @@ const MOST_SLOTS: u32 = (1 << 30) - 1;
 const SLOT_BYTES: u64 = std::mem::size_of::<StoredInstance>() as u64;
 const PLANTS: Channel = Channel(0);
 const LEVEL: FrameKey = FrameKey(0);
+/// Steps until a cell that could not be read is read again.
+pub(super) const RETRY: u64 = 120;
 
 /// Runs a read off the frame.
 pub(super) type Runner = fn(Box<dyn FnOnce() + Send>);
@@ -67,7 +74,15 @@ struct Cell {
     records: Vec<StoredInstance>,
 }
 
-type CellRead = (ChunkId, Result<Vec<StoredInstance>, String>);
+type CellRead = (ChunkId, Result<Vec<StoredInstance>, ReadError>);
+
+/// Why a cell gave no records.
+enum ReadError {
+    /// Its bytes are wrong: it is left out for good.
+    Damaged(String),
+    /// The file could not be read: that may pass.
+    Unread(String),
+}
 
 pub(super) struct Volume {
     pub(super) file: Arc<StreamedFile>,
@@ -88,6 +103,11 @@ pub(super) struct Volume {
     published: StoredLayerKey,
     /// Cells came or went since it was looked whether all in range fit.
     unchecked: bool,
+    /// The cell table the component holds.
+    shown: Vec<StoredCell>,
+    pub(super) pace: Pace,
+    /// Cells that could not be read, and the step each is tried again.
+    failed: Vec<(ChunkId, u64)>,
 }
 
 /// The id of each cell: its square, and which of the square's cells it is.
@@ -106,6 +126,20 @@ fn ids(cells: &[StoredCell]) -> Vec<ChunkId> {
         id
     };
     cells.iter().map(id).collect()
+}
+
+/// The grid's chunk for the cell at `coord`.
+fn chunk(id: ChunkId, coord: [i32; 2], edge: f64) -> Chunk {
+    let [x, z] = coord.map(|c| f64::from(c) * edge);
+    Chunk {
+        id,
+        bounds: Box3 {
+            min: [x, 0.0, z],
+            max: [x + edge, 0.0, z + edge],
+        },
+        solid: None,
+        baseline: 0,
+    }
 }
 
 /// How far from a source the cells of `volume` are wanted: as far as its plants are drawn.
@@ -141,22 +175,17 @@ impl Volume {
             if cell.count == 0 {
                 continue;
             }
-            let [x, z] = cell.coord.map(|c| f64::from(c) * edge);
-            chunks.push(Chunk {
-                id,
-                bounds: Box3 {
-                    min: [x, 0.0, z],
-                    max: [x + edge, 0.0, z + edge],
-                },
-                solid: None,
-                baseline: 0,
-            });
+            chunks.push(chunk(id, cell.coord, edge));
             let records = Vec::new();
             cells.insert(id, Cell { index, records });
         }
         grid.add_chunks(&chunks);
+        let table: Vec<StoredCell> = head.cells.iter().map(|cell| cell.placed_at(0, 0)).collect();
         Self {
-            table: head.cells.iter().map(|cell| cell.placed_at(0, 0)).collect(),
+            shown: table.clone(),
+            table,
+            pace: Pace::default(),
+            failed: Vec::new(),
             file,
             grid,
             cells,
@@ -172,12 +201,16 @@ impl Volume {
         }
     }
 
-    /// Whether everything within range of `at` is in, but for damaged cells.
+    /// Whether the component has everything within range of `at`, but for damaged cells.
     pub(super) fn has_all_near(&self, at: [f64; 3]) -> bool {
-        self.cells.values().all(|cell| {
-            let file = &self.file.head.cells[cell.index];
-            self.table[cell.index].count > 0 || distance(file, at) > self.range
-        })
+        let mut cells = self.cells.values();
+        cells.all(|cell| self.has_cell(&self.shown, cell, at))
+    }
+
+    /// Whether `table` has `cell`, or it is out of range of `at`.
+    fn has_cell(&self, table: &[StoredCell], cell: &Cell, at: [f64; 3]) -> bool {
+        let file = &self.file.head.cells[cell.index];
+        table[cell.index].count > 0 || distance(file, at) > self.range
     }
 
     fn set_sources(&mut self, wanted: &[(SourceKey, Wanted)]) {
@@ -202,8 +235,9 @@ impl Volume {
         self.sources = keys;
     }
 
-    /// Takes what was read. A damaged cell is left out for good, and said once.
-    fn take_reads(&mut self) {
+    /// Takes what was read. A damaged cell is left out for good, and said once; one that could not
+    /// be read is tried again later, and that is said once a file.
+    fn take_reads(&mut self, step: u64) {
         let results = self
             .results
             .get_mut()
@@ -217,7 +251,14 @@ impl Volume {
                     cell.records = records;
                     Outcome::Done { bytes }
                 }
-                (Err(error), _) => {
+                (Err(ReadError::Unread(error)), _) => {
+                    if !self.file.unread.swap(true, Ordering::Relaxed) {
+                        tracing::warn!("a cell of plants could not be read, trying again: {error}");
+                    }
+                    self.failed.push((id, step + RETRY));
+                    Outcome::Failed
+                }
+                (Err(ReadError::Damaged(error)), _) => {
                     tracing::error!("a cell of plants is left out: {error}");
                     if let Some(cell) = self.cells.remove(&id) {
                         self.file.damaged().insert(cell.index);
@@ -229,6 +270,23 @@ impl Volume {
             };
             self.grid.report(order, outcome, Duration::ZERO);
         }
+    }
+
+    /// Gives the grid the cells whose time to be read again has come.
+    fn try_again(&mut self, step: u64) {
+        let edge = f64::from(self.file.head.cell_edge);
+        let due: Vec<Chunk> = self
+            .failed
+            .iter()
+            .filter(|(_, at)| *at <= step)
+            .filter_map(|(id, _)| {
+                let cell = &self.file.head.cells[self.cells.get(id)?.index];
+                Some(chunk(*id, cell.coord, edge))
+            })
+            .collect();
+        self.failed.retain(|(_, at)| *at > step);
+        // A chunk that is added again is one the grid tries again.
+        self.grid.add_chunks(&due);
     }
 
     /// Puts a cell's records in the array; false when the array has no room for them.
@@ -254,7 +312,7 @@ impl Volume {
     }
 
     /// Lays the cells that are in out from the start, where the free slots lie too far apart.
-    fn pack(&mut self) {
+    pub(super) fn pack(&mut self) {
         let held: Vec<(usize, Vec<StoredInstance>)> = (self.table.iter().enumerate())
             .filter(|(_, cell)| cell.count > 0)
             .map(|(index, cell)| {
@@ -263,6 +321,9 @@ impl Volume {
             })
             .collect();
         self.pool.clear();
+        // Every cell moves, and the slots given up are gone with the rest.
+        self.pace.forget_given_up();
+        self.pace.force();
         for (index, records) in held {
             // They fitted before, one after another at most.
             if let Some(slot) = self.pool.alloc(records.len() as u32) {
@@ -274,7 +335,7 @@ impl Volume {
         }
     }
 
-    fn take_out(&mut self, id: ChunkId, step: u64) {
+    fn take_out(&mut self, id: ChunkId) {
         let Some(cell) = self.cells.get_mut(&id) else {
             return;
         };
@@ -282,17 +343,39 @@ impl Volume {
         if held.count > 0 {
             let len = held.count * held.form().slots();
             cell.records = self.pool.read(held.first_slot(), len);
-            self.pool.release(held.first_slot(), len, step);
+            self.pace.give_up(held.first_slot(), len);
             self.table[cell.index] = held.placed_at(0, 0);
         }
     }
 
-    /// Gives the component the cells that are in, where they changed or it lost them.
-    fn publish(&mut self, world: &mut World, entity: Entity, changed: bool) {
+    /// Whether a cell the component lacks has come within the draw distance of a viewer, or within
+    /// the reach of a body or a question.
+    fn is_waited_for(&self, wanted: &[(SourceKey, Wanted)]) -> bool {
+        self.cells.values().any(|cell| {
+            let index = cell.index;
+            let come = self.table[index].count > 0 && self.shown[index].count == 0;
+            let file = &self.file.head.cells[index];
+            come && wanted.iter().any(|(_, wanted)| {
+                distance(file, wanted.at) <= wanted.reach.unwrap_or(self.range - MARGIN)
+            })
+        })
+    }
+
+    /// Gives the component the cells that are in, when that is due or it lost them.
+    fn publish(
+        &mut self,
+        world: &mut World,
+        entity: Entity,
+        step: u64,
+        wanted: &[(SourceKey, Wanted)],
+    ) {
         let bound_anew = world
             .get::<FoliageVolume>(entity)
             .is_some_and(|component| component.key != self.published);
-        if !changed && !bound_anew {
+        if bound_anew || (self.pace.pending() && self.is_waited_for(wanted)) {
+            self.pace.force();
+        }
+        if !self.pace.is_due(step, self.reading == 0) {
             return;
         }
         if let Some(mut component) = world.get_mut::<FoliageVolume>(entity) {
@@ -300,6 +383,8 @@ impl Volume {
             component.cells = Arc::from(self.table.as_slice());
             component.key = StoredLayerKey(revised_key(self.file.key()));
             self.published = component.key;
+            self.shown.clone_from(&self.table);
+            self.pace.published(step, &mut self.pool);
         }
     }
 
@@ -311,8 +396,16 @@ impl Volume {
         }
         self.unchecked = false;
         let mut viewers = wanted.iter().filter(|(_, wanted)| wanted.reach.is_none());
+        // A cell that could not be read is not one the limit left out.
+        let failed = |index| {
+            let mut failed = self.failed.iter();
+            failed.any(|(id, _)| self.cells.get(id).is_some_and(|cell| cell.index == index))
+        };
         self.full = self.grid.memory(PLANTS) > memory / 2
-            && !viewers.all(|(_, wanted)| self.has_all_near(wanted.at));
+            && !viewers.all(|(_, wanted)| {
+                let mut cells = self.cells.values();
+                cells.all(|cell| failed(cell.index) || self.has_cell(&self.table, cell, wanted.at))
+            });
         if self.full {
             tracing::warn!(
                 "'{}': the plants in range pass the {limit} bytes a layer may hold: the furthest \
@@ -345,7 +438,7 @@ impl Volume {
                     }
                 }
                 Order::Deactivate(id) => {
-                    self.take_out(id, step);
+                    self.take_out(id);
                     changed = true;
                     let bytes = self.cells.get(&id).map_or(0, |cell| cell.records.len());
                     Outcome::Done {
@@ -374,6 +467,9 @@ impl Volume {
             return;
         }
         self.reading += asked.len();
+        // The grid asks by itself for one that nothing wanted for a while.
+        self.failed
+            .retain(|(failed, _)| asked.iter().all(|(id, _)| id != failed));
         let (file, send) = (Arc::clone(&self.file), self.send.clone());
         run(Box::new(move || {
             // In the order given: the nearest first.
@@ -387,16 +483,23 @@ impl Volume {
 }
 
 /// The verified records of cell `index`.
-fn read_cell(file: &StreamedFile, index: usize) -> Result<Vec<StoredInstance>, String> {
-    let fail = |error: &dyn std::fmt::Display| format!("'{}': {error}", file.path.display());
+fn read_cell(file: &StreamedFile, index: usize) -> Result<Vec<StoredInstance>, ReadError> {
+    let say = |error: &dyn std::fmt::Display| format!("'{}': {error}", file.path.display());
+    let damaged = |error: &dyn std::fmt::Display| ReadError::Damaged(say(error));
     let range = file.head.cell_range(index);
-    let range = range.ok_or_else(|| fail(&"no such cell"))?;
-    let mut from = engine_fs::virtual_fs::open_read(&file.path).map_err(|e| fail(&e))?;
-    from.seek(SeekFrom::Start(range.start))
-        .map_err(|e| fail(&e))?;
+    let range = range.ok_or_else(|| damaged(&"no such cell"))?;
+    let bytes = read_range(&file.path, range).map_err(|e| ReadError::Unread(say(&e)))?;
+    file.head
+        .decode_cell(index, &bytes)
+        .map_err(|e| damaged(&e))
+}
+
+fn read_range(path: &Path, range: Range<u64>) -> std::io::Result<Vec<u8>> {
+    let mut from = engine_fs::virtual_fs::open_read(path).map_err(std::io::Error::other)?;
+    from.seek(SeekFrom::Start(range.start))?;
     let mut bytes = vec![0; (range.end - range.start) as usize];
-    from.read_exact(&mut bytes).map_err(|e| fail(&e))?;
-    file.head.decode_cell(index, &bytes).map_err(|e| fail(&e))
+    from.read_exact(&mut bytes)?;
+    Ok(bytes)
 }
 
 fn config(edge: f64, range: f64, memory: u64) -> ChannelConfig {
@@ -526,11 +629,14 @@ pub fn step(world: &mut World) {
         let edge = f64::from(volume.file.head.cell_edge);
         volume.grid.set_channel(PLANTS, config(edge, range, memory));
         volume.pool.reclaim(step);
-        volume.take_reads();
+        volume.take_reads(step);
+        volume.try_again(step);
         volume.set_sources(&wanted);
-        let changed = volume.carry_out(step, run);
-        volume.unchecked |= changed;
-        volume.publish(world, entity, changed);
+        if volume.carry_out(step, run) {
+            volume.unchecked = true;
+            volume.pace.changed(step);
+        }
+        volume.publish(world, entity, step, &wanted);
         volume.check_full(limit, memory, &wanted);
     }
 }

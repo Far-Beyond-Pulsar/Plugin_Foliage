@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use engine_backend::scene::level_streaming::sources::{StreamingSource, collect};
 use engine_backend::scene::level_streaming::{StreamingBodiesRegistration, StreamingBody};
@@ -7,10 +8,13 @@ use helio_foliage_api::{PlacedInstance, StoredFoliage, StoredType, placed_instan
 use pulsar_scenedb::{Entity, World};
 use pulsar_solids::{ColumnArea, Footing, SolidColumns, SolidSource};
 
+use super::pace::{PACE, Pace};
 use super::pool::{COOLING, SlotPool};
-use super::run::{Runner, Streams, distance};
+use super::run::{RETRY, Runner, Streams, distance};
 use super::*;
+use crate::stored_host::Wants;
 use crate::stored_pick::StoredPickGrid;
+use helio_mesh_api::{CanopyVolumes, RayPlantGroup, RayPlants};
 
 /// Metres to the side of a cell, and the plants of each.
 const EDGE: f64 = 64.0;
@@ -153,7 +157,7 @@ impl Game {
                 0
             };
             key = self.layer().key;
-            if quiet == 8 {
+            if quiet == 20 {
                 return;
             }
         }
@@ -456,4 +460,342 @@ fn a_question_about_the_ground_far_away_is_read_for() {
     let there = |c: &helio_foliage_api::StoredCell| distance(c, [900.0, 0.0, 900.0]) == 0.0;
     let index = game.whole.cells.iter().position(there).unwrap();
     assert_eq!(game.held(index), game.expected(index));
+}
+
+/// A plant keeps its number and its owner whether its cell is in or out. What decides a plant's
+/// level of detail is the drawing's choice by its distance, made on the GPU from the cell and the
+/// record: it writes to neither, and there is no CPU side of it to ask here.
+#[test]
+fn a_plant_keeps_its_number_and_owner_as_its_cell_comes_and_goes() {
+    use pulsar_scene_model::attachments::{ComponentAttachments, ComponentOwner};
+    let mut game = Game::drawn("identity", 40);
+    let object = game.world.spawn();
+    game.world
+        .insert(object, ComponentAttachments(vec![game.volume]));
+    game.world
+        .insert(game.volume, ComponentOwner::new(object, true));
+    let index = game
+        .whole
+        .cells
+        .iter()
+        .position(|c| c.coord == [6, 6])
+        .unwrap();
+    let place = 3;
+    let plant = game.expected(index)[place as usize];
+    let number = u64::from(
+        StoredPickGrid::build(&game.whole.cells, &game.whole.types).first_plant(index as u32)
+            + place,
+    );
+    let count = |game: &Game| {
+        let fns = &crate::stored_instances::STORED_SUB_OBJECTS;
+        (fns.numbering.unwrap())(&game.world, object)
+    };
+    let numbering = count(&game);
+    let number_of = |game: &Game| {
+        let layer = game.layer();
+        layer.number_at(layer.pick_grid(), index as u32, place)
+    };
+    // The number a ray that comes down on the plant gives, and the volume and place it stands for.
+    let picked = |game: &Game| {
+        let fns = &crate::stored_instances::STORED_SUB_OBJECTS;
+        let [x, y, z] = plant.position.map(|v| v as f32);
+        let mut hits = Vec::new();
+        let above = glam::Vec3::new(x, y + 100.0, z);
+        (fns.pick_ray)(&game.world, object, above, glam::Vec3::NEG_Y, 8, &mut hits);
+        let handles: Vec<u64> = hits.iter().map(|hit| hit.handle.0).collect();
+        let set = pulsar_scene_model::HandleSet::from_ranges(vec![(number, 1)]);
+        let mut owners = Vec::new();
+        crate::stored_instances::selected_plants(&game.world, object, &set, 8, |entity, at| {
+            owners.push((entity, at.cell, at.place));
+        });
+        (handles, owners)
+    };
+    let here = (vec![number], vec![(game.volume, index as u32, place)]);
+
+    assert_eq!(number_of(&game), number, "before its cell comes");
+    assert_eq!(picked(&game), (Vec::new(), Vec::new()));
+
+    let there = [plant.position[0], 0.0, plant.position[2]];
+    game.viewer = there;
+    game.settle();
+    let slot = game.layer().cells[index].first_slot();
+    assert_eq!((number_of(&game), picked(&game)), (number, here.clone()));
+
+    game.viewer = [-700.0, 0.0, -700.0];
+    game.settle();
+    assert_eq!(game.layer().cells[index].count, 0);
+    assert_eq!((number_of(&game), count(&game)), (number, numbering));
+
+    game.viewer = there;
+    game.settle();
+    assert_ne!(game.layer().cells[index].first_slot(), slot, "another slot");
+    assert_eq!((number_of(&game), picked(&game)), (number, here.clone()));
+
+    let mut volume = game.world.get_mut::<FoliageVolume>(game.volume).unwrap();
+    assert!(volume.bring_all_in());
+    drop(volume);
+    assert_eq!((number_of(&game), picked(&game)), (number, here));
+    assert_eq!(count(&game), numbering);
+}
+
+/// Moves the viewer to `x` and ticks once: the reads it asked for, not run.
+fn asked(game: &mut Game, x: f64) -> Vec<Box<dyn FnOnce() + Send>> {
+    game.viewer = [x, 0.0, 0.0];
+    game.tick([0.0; 3]);
+    READS.with(RefCell::take)
+}
+
+fn run(jobs: Vec<Box<dyn FnOnce() + Send>>) {
+    jobs.into_iter().for_each(|job| job());
+}
+
+/// What comes beyond the draw distance waits for company, at most fifteen steps.
+#[test]
+fn changes_that_nobody_waits_for_are_gathered() {
+    let mut game = Game::drawn("gathered", 40);
+    game.settle();
+    game.set(hold, None);
+    let first = asked(&mut game, 20.0);
+    let second = asked(&mut game, 40.0);
+    assert!(!first.is_empty() && !second.is_empty());
+    let key = game.layer().key;
+    run(first);
+    // The second reads stay under way.
+    let mut waited = 0;
+    while game.layer().key == key {
+        game.tick([0.0; 3]);
+        waited += 1;
+        assert!(waited <= PACE + 1, "never published");
+    }
+    assert!(waited > PACE / 2, "published after {waited} steps");
+    game.assert_all_drawn_are_in();
+}
+
+#[test]
+fn publishes_that_nobody_waits_for_are_steps_apart() {
+    let mut game = Game::drawn("apart", 40);
+    game.viewer = [-400.0, 0.0, 0.0];
+    game.settle();
+    let (mut key, mut at) = (game.layer().key, Vec::new());
+    for tick in 0..300u64 {
+        game.viewer[0] += 2.0;
+        game.tick([0.0; 3]);
+        game.assert_all_drawn_are_in();
+        if game.layer().key != key {
+            key = game.layer().key;
+            at.push(tick);
+        }
+    }
+    assert!(at.len() > 3, "{at:?}");
+    assert!(
+        at.windows(2).all(|pair| pair[1] - pair[0] >= PACE),
+        "{at:?}"
+    );
+}
+
+/// Readiness is of what the component has, not of what waits to be given to it.
+#[test]
+fn an_area_is_ready_once_its_plants_are_published() {
+    let mut game = Game::drawn("ready", 40);
+    game.settle();
+    for x in [20.0, 40.0] {
+        game.viewer = [x, 0.0, 0.0];
+        game.tick([0.0; 3]);
+        game.tick([0.0; 3]);
+    }
+    let here = StreamingSource::at(game.viewer);
+    assert!(!is_ready(&game.world, &here), "in, not published");
+    for _ in 0..PACE {
+        game.tick([0.0; 3]);
+    }
+    assert!(is_ready(&game.world, &here));
+}
+
+/// A body does not wait for the pace.
+#[test]
+fn a_cell_a_body_waits_for_is_published_at_once() {
+    let mut game = Game::drawn("urgent", 40);
+    game.settle();
+    game.set(hold, None);
+    // Something stays under way.
+    let under_way = asked(&mut game, 20.0);
+    assert!(!under_way.is_empty());
+    let at = [900.0, 1.0, 900.0];
+    game.world
+        .extension::<Bodies>()
+        .0
+        .lock()
+        .unwrap()
+        .push(StreamingBody {
+            position: at,
+            velocity: [0.0; 3],
+            radius: 1.0,
+        });
+    let body = asked(&mut game, 20.0);
+    run(body);
+    game.tick([0.0; 3]);
+    let there = |c: &helio_foliage_api::StoredCell| distance(c, at) == 0.0;
+    let index = game.whole.cells.iter().position(there).unwrap();
+    assert_eq!(game.held(index), game.expected(index));
+}
+
+/// Nor does a viewer for what it would see drawn.
+#[test]
+fn a_cell_a_viewer_would_see_is_published_at_once() {
+    let mut game = Game::drawn("seen", 40);
+    game.settle();
+    game.set(hold, None);
+    let under_way = asked(&mut game, 20.0);
+    assert!(!under_way.is_empty());
+    let there = asked(&mut game, 800.0);
+    run(there);
+    game.tick([0.0; 3]);
+    let under = |c: &helio_foliage_api::StoredCell| distance(c, game.viewer) == 0.0;
+    let index = game.whole.cells.iter().position(under).unwrap();
+    assert_eq!(game.held(index), game.expected(index));
+}
+
+/// Packing moves every cell, so it cannot wait.
+#[test]
+fn a_packed_array_is_published_at_once() {
+    let mut game = Game::drawn("packed", 24);
+    game.settle();
+    for _ in 0..2 {
+        game.viewer = [20.0, 0.0, 0.0];
+        game.tick([0.0; 3]);
+    }
+    let key = game.layer().key;
+    let streams = game.streams();
+    let mut state = streams.0.lock().unwrap();
+    state.volumes.get_mut(&game.volume).unwrap().pack();
+    drop(state);
+    game.tick([0.0; 3]);
+    assert_ne!(game.layer().key, key);
+    game.assert_all_drawn_are_in();
+    game.assert_no_overlap();
+}
+
+#[test]
+fn slots_cool_from_the_publish_that_stops_naming_them() {
+    let mut pool = SlotPool::new(4096);
+    let slots = pool.alloc(4096).unwrap();
+    let mut pace = Pace::default();
+    pace.changed(1);
+    pace.give_up(slots, 4096);
+    pool.reclaim(100);
+    assert_eq!(pool.alloc(1), None, "still named");
+    pace.published(100, &mut pool);
+    pool.reclaim(100 + COOLING - 1);
+    assert_eq!(pool.alloc(1), None);
+    pool.reclaim(100 + COOLING);
+    assert_eq!(pool.alloc(4096), Some(slots));
+}
+
+/// A file that cannot be read for a while loses no cell.
+#[test]
+fn a_cell_that_could_not_be_read_is_read_again() {
+    let whole = forest(8);
+    let bytes = whole.encode();
+    let mut game = Game::on("transient", whole, &bytes, &[("", 2000.0)]);
+    let file = std::path::PathBuf::from(&game.layer().file);
+    let hidden = file.with_extension("away");
+    engine_fs::virtual_fs::rename(&file, &hidden).unwrap();
+    game.set(hold, None);
+    let mut jobs = asked(&mut game, 0.0);
+    assert!(!jobs.is_empty());
+    let mut ticks = 1;
+    // Until every cell has been tried once.
+    while !jobs.is_empty() {
+        run(jobs);
+        jobs = asked(&mut game, 0.0);
+        ticks += 1;
+    }
+    for _ in ticks..RETRY {
+        assert!(asked(&mut game, 0.0).is_empty(), "not every tick");
+    }
+    assert_eq!(game.resident(), 0);
+    assert!(!is_ready(&game.world, &StreamingSource::at(game.viewer)));
+    let layer = game.layer();
+    let streamed = layer.stream.as_ref().unwrap();
+    assert!(
+        !streamed.absent(&layer.cells).is_empty(),
+        "none is given up"
+    );
+    engine_fs::virtual_fs::rename(&hidden, &file).unwrap();
+    game.set(|job| job(), None);
+    for _ in 0..RETRY {
+        game.tick([0.0; 3]);
+    }
+    game.settle();
+    assert_eq!(game.resident(), game.whole.cells.len());
+}
+
+fn rays(game: &Game) -> Arc<dyn helio_mesh_api::RayPlantSource> {
+    game.world.get::<RayPlants>(game.volume).unwrap().0.clone()
+}
+
+fn groups(game: &Game, radius: f32) -> Vec<RayPlantGroup> {
+    let mut found = Vec::new();
+    rays(game).groups_near(game.viewer, radius, &mut found);
+    found
+}
+
+/// Cells that come and go leave the ray scene its source, so what it baked of the others stands;
+/// an edit gives it another.
+#[test]
+fn the_ray_source_stays_while_cells_come_and_go() {
+    let mut game = Game::drawn("rays", 40);
+    let mut wants = Wants::default();
+    game.settle();
+    wants.offer_to(&mut game.world);
+    let (first, seen) = (rays(&game), rays(&game).revision());
+    let near = groups(&game, 1.0e6);
+    let boxes = game
+        .world
+        .get::<CanopyVolumes>(game.volume)
+        .unwrap()
+        .0
+        .revision();
+
+    game.viewer = [100.0, 0.0, 0.0];
+    game.settle();
+    wants.offer_to(&mut game.world);
+    assert!(Arc::ptr_eq(&first, &rays(&game)));
+    assert_ne!(first.revision(), seen);
+    assert_ne!(groups(&game, 1.0e6), near);
+    let canopy = game.world.get::<CanopyVolumes>(game.volume).unwrap();
+    assert_ne!(canopy.0.revision(), boxes, "the cover is made anew");
+
+    // A cell that is in for a body alone is past the draw distance: it is not offered.
+    let at = [900.0, 1.0, 900.0];
+    game.world
+        .extension::<Bodies>()
+        .0
+        .lock()
+        .unwrap()
+        .push(StreamingBody {
+            position: at,
+            velocity: [0.0; 3],
+            radius: 1.0,
+        });
+    game.settle();
+    wants.offer_to(&mut game.world);
+    let index = game
+        .whole
+        .cells
+        .iter()
+        .position(|c| distance(c, at) == 0.0)
+        .unwrap();
+    assert!(game.layer().cells[index].count > 0);
+    let offered = groups(&game, 1.0e6);
+    assert!(!offered.is_empty() && offered.iter().all(|g| g.id as usize != index));
+
+    let number =
+        u64::from(StoredPickGrid::build(&game.whole.cells, &game.whole.types).first_plant(0));
+    let one = pulsar_scene_model::HandleSet::from_ranges(vec![(number, 1)]);
+    let mut volume = game.world.get_mut::<FoliageVolume>(game.volume).unwrap();
+    assert_eq!(volume.remove_plants(&one).len(), 1);
+    drop(volume);
+    wants.offer_to(&mut game.world);
+    assert!(!Arc::ptr_eq(&first, &rays(&game)), "an edit is baked again");
 }

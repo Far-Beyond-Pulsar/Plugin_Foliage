@@ -32,7 +32,9 @@ use helio_mesh_api::{
 use pulsar_scenedb::gpu::GpuMirrorHandle;
 use pulsar_scenedb::{Entity, World};
 
-use crate::stored::{FoliageVolume, StoredLayerKey};
+use crate::canopy::StoredCanopy;
+use crate::ray_plants::StoredRayPlants;
+use crate::stored::{FoliageVolume, StoredLayerKey, StreamedFile};
 use crate::stored_selection::{SelectionGather, SharedOutlined};
 use pulsar_scene_model::shown::is_shown;
 
@@ -428,29 +430,81 @@ struct Held {
     /// Where each type's plants stop being drawn, as the offers were made for.
     ends: Vec<u32>,
     /// What the layer offers the ray scene, kept while the layer is hidden so it is made once.
-    offers: (RayPlants, CanopyVolumes),
+    offered: Offered,
     shown: bool,
     /// The offers are made only for plants that cast shadows.
     casts: bool,
 }
 
 /// What a layer offers the ray scene: its plants and its canopy (nothing is read until it asks).
-fn offers_of(
-    cells: Arc<[helio_foliage_api::StoredCell]>,
-    plants: Arc<[helio_foliage_api::StoredInstance]>,
-    types: &[helio_foliage_api::StoredType],
-    ends: &[u32],
-    wants: &[ImpostorWant],
-) -> (RayPlants, CanopyVolumes) {
-    let rays = crate::ray_plants::StoredRayPlants::new(
-        cells.clone(),
-        plants.clone(),
-        types,
-        ends,
-        wants.to_vec(),
-    );
-    let canopy = crate::canopy::StoredCanopy::new(cells, plants, types, ends);
-    (RayPlants(Arc::new(rays)), CanopyVolumes(Arc::new(canopy)))
+struct Offered {
+    offers: (RayPlants, CanopyVolumes),
+    rays: Arc<StoredRayPlants>,
+    canopy: Arc<StoredCanopy>,
+    /// The file of a layer that loads by distance.
+    file: Option<Arc<StreamedFile>>,
+}
+
+impl Offered {
+    fn new(
+        (cells, plants, key): Arrays,
+        types: &[helio_foliage_api::StoredType],
+        ends: &[u32],
+        wants: &[ImpostorWant],
+        file: Option<Arc<StreamedFile>>,
+    ) -> Self {
+        let rays = Arc::new(StoredRayPlants::new(
+            cells.clone(),
+            plants.clone(),
+            types,
+            ends,
+            wants.to_vec(),
+        ));
+        let canopy = Arc::new(StoredCanopy::new(cells, plants, types, ends).keyed(key.0));
+        Self {
+            offers: offers(&rays, &canopy),
+            rays,
+            canopy,
+            file,
+        }
+    }
+
+    /// Other cells of the same file are in, with the types, wants and draw ends as they were: the
+    /// ray source stays, so what is baked of the cells that stay stands.
+    fn follow(
+        &mut self,
+        (cells, plants, key): Arrays,
+        types: &[helio_foliage_api::StoredType],
+        ends: &[u32],
+    ) {
+        self.rays.replace(cells.clone(), plants.clone());
+        let canopy = StoredCanopy::new(cells, plants, types, ends)
+            .keyed(key.0)
+            .following(&self.canopy);
+        self.canopy = Arc::new(canopy);
+        self.offers = offers(&self.rays, &self.canopy);
+    }
+
+    /// Whether `file` is the one this was made of, loaded by distance.
+    fn streams(&self, file: Option<&Arc<StreamedFile>>) -> bool {
+        matches!((&self.file, file), (Some(a), Some(b)) if Arc::ptr_eq(a, b))
+    }
+}
+
+/// A layer's cells, the records in them and the key of the two.
+type Arrays = (
+    Arc<[helio_foliage_api::StoredCell]>,
+    Arc<[helio_foliage_api::StoredInstance]>,
+    StoredLayerKey,
+);
+
+/// The file the layer on `entity` loads by distance, if it does.
+fn stream_of(world: &World, entity: Entity) -> Option<Arc<StreamedFile>> {
+    world.get::<FoliageVolume>(entity)?.stream.clone()
+}
+
+fn offers(rays: &Arc<StoredRayPlants>, canopy: &Arc<StoredCanopy>) -> (RayPlants, CanopyVolumes) {
+    (RayPlants(rays.clone()), CanopyVolumes(canopy.clone()))
 }
 
 /// Offers the layer's plants and canopy to the ray scene while it is shown, and takes them back while hidden.
@@ -475,7 +529,7 @@ fn take_back(world: &mut World, entity: Entity) {
 
 /// The stored layers of a scene and the wants made for them.
 #[derive(Default)]
-struct Wants {
+pub(crate) struct Wants {
     /// Each layer's entity and what is held for it.
     held: HashMap<Entity, Held>,
     /// Whether each layer's wants were made as composed plants (its `virtual_geometry`).
@@ -599,6 +653,11 @@ impl Wants {
 
     /// Makes the wants of new and changed layers, puts them on the layers' entities, and lets
     /// go of the ones of layers that are gone. The layers' wants, for the publisher.
+    #[cfg(test)]
+    pub(crate) fn offer_to(&mut self, world: &mut World) {
+        self.apply(world);
+    }
+
     fn apply(&mut self, world: &mut World) -> Vec<Layer> {
         let bound = Self::bound(world);
         let near = near_geometry_on();
@@ -648,14 +707,16 @@ impl Wants {
                 let ends = ends_of(&rows);
                 let ends_changed = held.ends != ends;
                 if ends_changed {
-                    held.offers = offers_of(cells, plants, &types, &ends, &held.wants);
+                    let file = stream_of(world, entity);
+                    held.offered =
+                        Offered::new((cells, plants, key), &types, &ends, &held.wants, file);
                     held.ends = ends;
                 }
                 let casts = casts_shadows(&rows);
                 if held.shown != shown || ends_changed || held.casts != casts {
                     held.shown = shown;
                     held.casts = casts;
-                    offer(world, entity, &held.offers, shown && casts);
+                    offer(world, entity, &held.offered.offers, shown && casts);
                 }
                 continue;
             }
@@ -668,11 +729,18 @@ impl Wants {
             {
                 let casts = casts_shadows(&rows);
                 held.key = key;
-                held.ends = ends_of(&rows);
-                held.offers = offers_of(cells, plants, &types, &held.ends, &held.wants);
+                let (ends, file) = (ends_of(&rows), stream_of(world, entity));
+                if held.ends == ends && held.offered.streams(file.as_ref()) {
+                    held.offered.follow((cells, plants, key), &types, &ends);
+                } else {
+                    // An edit: records of a cell may differ, so all of it is baked again.
+                    held.offered =
+                        Offered::new((cells, plants, key), &types, &ends, &held.wants, file);
+                    held.ends = ends;
+                }
                 held.shown = shown;
                 held.casts = casts;
-                offer(world, entity, &held.offers, shown && casts);
+                offer(world, entity, &held.offered.offers, shown && casts);
                 if near_changed || composed_changed {
                     set_near(world, entity, near.then_some(&types), composed);
                 }
@@ -696,9 +764,10 @@ impl Wants {
                 self.start_switch(world, entity);
             }
             let ends = ends_of(&rows);
-            let offers = offers_of(cells, plants, &types, &ends, &wants);
+            let file = stream_of(world, entity);
+            let offered = Offered::new((cells, plants, key), &types, &ends, &wants, file);
             let casts = casts_shadows(&rows);
-            offer(world, entity, &offers, shown && casts);
+            offer(world, entity, &offered.offers, shown && casts);
             self.held.insert(
                 entity,
                 Held {
@@ -706,7 +775,7 @@ impl Wants {
                     types: Arc::clone(&types),
                     wants,
                     ends,
-                    offers,
+                    offered,
                     shown,
                     casts,
                 },
