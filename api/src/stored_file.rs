@@ -116,6 +116,8 @@ pub struct StoredHead {
     pub record_count: u32,
     sums: Vec<u64>,
     head_bytes: usize,
+    /// The head's own checksum.
+    sum: u64,
 }
 
 /// What [`decode_head`] made of a file's first bytes.
@@ -200,6 +202,7 @@ pub fn decode_head(first: &[u8]) -> Result<StoredHeadRead, StoredError> {
         record_count,
         sums,
         head_bytes,
+        sum: fnv1a(body),
     }))
 }
 
@@ -209,6 +212,11 @@ impl StoredHead {
         let cell = self.cells.get(index)?;
         let at = |slot: u32| self.head_bytes as u64 + u64::from(slot) * RECORD_BYTES;
         Some(at(cell.first_slot())..at(cell.end_slot()?))
+    }
+
+    /// [`stored_content_key`] of the whole file, from the head alone.
+    pub fn content_key(&self) -> u128 {
+        u128::from(self.sum) << 64 | u128::from(self.file_bytes())
     }
 
     /// The length of the whole file.

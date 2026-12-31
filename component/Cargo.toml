@@ -13,6 +13,8 @@ default = ["gpu"]
 # server builds the components without it.
 gpu = [
     "dep:wgpu",
+    "dep:editor_task_queue",
+    "dep:profiling",
     "dep:helio",
     "dep:helio-feature-api",
     "dep:helio-core",
@@ -31,6 +33,9 @@ gpu = [
 
 [dependencies]
 engine_fs = { workspace = true }
+# Reads a layer's cells off the frame.
+editor_task_queue = { workspace = true, optional = true }
+profiling = { workspace = true, optional = true }
 engine_class_derive = { workspace = true }
 pulsar_reflection = { workspace = true }
 # The plant kind registration type.

@@ -423,6 +423,7 @@ fn shared_atlas_wants(
 /// What is held for one layer.
 struct Held {
     key: StoredLayerKey,
+    types: Arc<Vec<helio_foliage_api::StoredType>>,
     wants: Vec<ImpostorWant>,
     /// Where each type's plants stop being drawn, as the offers were made for.
     ends: Vec<u32>,
@@ -658,6 +659,25 @@ impl Wants {
                 }
                 continue;
             }
+            // The same types with other plants in (an edit, or cells that came or went): the
+            // wants stand, and what is offered is made of the plants there are now.
+            if let Some(held) = self
+                .held
+                .get_mut(&entity)
+                .filter(|held| Arc::ptr_eq(&held.types, &types))
+            {
+                let casts = casts_shadows(&rows);
+                held.key = key;
+                held.ends = ends_of(&rows);
+                held.offers = offers_of(cells, plants, &types, &held.ends, &held.wants);
+                held.shown = shown;
+                held.casts = casts;
+                offer(world, entity, &held.offers, shown && casts);
+                if near_changed || composed_changed {
+                    set_near(world, entity, near.then_some(&types), composed);
+                }
+                continue;
+            }
             // Another file: nothing of it was drawn before. The one it left with: it was.
             self.end_switch(world, entity);
             let resumed = self.left_classic.remove(&entity) == Some(key);
@@ -683,6 +703,7 @@ impl Wants {
                 entity,
                 Held {
                     key,
+                    types: Arc::clone(&types),
                     wants,
                     ends,
                     offers,
@@ -835,6 +856,30 @@ mod tests {
             ),
             ..Default::default()
         }
+    }
+
+    /// Cells that come and go are other plants of the same types: the wants and their atlases
+    /// stand, and the ray scene gets the plants there are now.
+    #[test]
+    fn other_plants_of_the_same_types_keep_their_wants() {
+        let mut world = World::new();
+        let entity = world.spawn();
+        world.insert(entity, layer(11, &["assets/tree.mesh"]));
+        let mut wants = Wants::default();
+        wants.apply(&mut world);
+        let held = world.get::<ImpostorWants>(entity).expect("wants").0[0].clone();
+        let offered = world.get::<RayPlants>(entity).expect("offered").0.clone();
+
+        let mut volume = world.get_mut::<FoliageVolume>(entity).expect("layer");
+        volume.key = StoredLayerKey(12);
+        drop(volume);
+        assert!(wants.differs(&world));
+        wants.apply(&mut world);
+        let now = &world.get::<ImpostorWants>(entity).expect("wants").0[0];
+        assert!(now.is(&held), "the same want");
+        let ray = &world.get::<RayPlants>(entity).expect("offered").0;
+        assert!(!Arc::ptr_eq(ray, &offered), "made of the plants there are");
+        assert!(!wants.differs(&world));
     }
 
     #[test]

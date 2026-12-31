@@ -358,3 +358,50 @@ fn a_forest_of_millions() {
     time("one tree fewer", 1, Box::new(|_| show(&solids, &same)));
     eprintln!("{hits} of 500 lines met a trunk");
 }
+
+/// A layer that loads by distance does not know what stands where its plants are not in, and says
+/// so once they are. Plants that come and go with the distance are no change of the world.
+#[test]
+fn a_square_that_is_not_in_is_loading_and_its_arrival_is_told_once_waited_for() {
+    let solids = VolumeSolids::default();
+    let absent = |squares: &[[i32; 2]]| Some(squares.iter().copied().collect());
+    let with = |plants: &[PlacedInstance], squares: &[[i32; 2]]| {
+        let layer = Arc::into_inner(layer(&shapes(), plants)).expect("one holder");
+        Arc::new(layer.lacking(absent(squares)))
+    };
+    let area = |x: f64| ColumnArea {
+        min: [x, 0.0],
+        cell: 1.0,
+        size: [4, 4],
+    };
+    let mut columns = SolidColumns::default();
+    show(&solids, &with(&[tree(10.0, 10.0)], &[[5, 0]]));
+    assert_eq!(solids.footing(&area(700.0), &mut columns), Footing::Loading);
+    assert_eq!(solids.footing(&area(8.0), &mut columns), Footing::Known);
+    let mut changed = Vec::new();
+    // The first read of a log is told of everything.
+    let cursor = solids.changes(0, &mut changed);
+    changed.clear();
+    let cursor = solids.changes(cursor, &mut changed);
+    assert!(
+        changed.is_empty(),
+        "arriving at a distance is no change: {changed:?}"
+    );
+
+    let both = [tree(10.0, 10.0), tree(702.0, 2.0)];
+    show(&solids, &with(&both, &[]));
+    let cursor = solids.changes(cursor, &mut changed);
+    assert_eq!(changed.len(), 1, "who waited is told: {changed:?}");
+    assert!(changed[0].min.x == 700.0);
+    assert_eq!(solids.footing(&area(700.0), &mut columns), Footing::Known);
+
+    changed.clear();
+    show(&solids, &with(&[tree(10.0, 10.0)], &[[5, 0]]));
+    solids.changes(cursor, &mut changed);
+    assert!(changed.is_empty(), "nor is leaving: {changed:?}");
+    let mut blocks = Vec::new();
+    assert!(
+        solids.block_changes(0, &mut blocks) > 0,
+        "physics lists its blocks anew"
+    );
+}
