@@ -193,6 +193,27 @@ fn foliage_tuft_scale(band: FoliageBand, d: f32, rank: f32) -> f32 {
     return w * fade * foliage_growth(d);
 }
 
+/// Metres from a tuft's middle to its outermost blades' roots.
+const FOLIAGE_TUFT_BASE: f32 = 0.03;
+
+/// The farthest any point of a tuft of `ty` stands from the tuft's root in still air, metres
+/// (what `tuft_blade` and `blade_spine` of the G-buffer shader make at most, grown by the
+/// bands, or a blocky blade's cubes, which step out as far and end half a cube past it).
+fn foliage_tuft_farthest(ty: FoliageType) -> f32 {
+    let scale = max(foliage_bands.growth_max, 1.0);
+    let height = 1.25 * max(ty.height_max, 0.0);
+    let curve = 1.4 * max(ty.curve, 0.0);
+    let lean = 1.25 * max(ty.lean_max, ty.lean_min);
+    let stands = length(vec2<f32>(1.0, lean + curve));
+    // A blade that lies over: shorter, and leaning much farther.
+    let lies = 0.6 * length(vec2<f32>(1.0, 2.5 * max(lean, 1.0) + curve));
+    let blade = height * select(stands, max(stands, lies), ty.fall_chance > 0.0);
+    // The far tuft as one shape is as wide as all of its blades.
+    let blades = f32(clamp(ty.blades_per_tuft >> 16u, 1u, 15u));
+    let spread = (FOLIAGE_TUFT_BASE + 0.25 * height * max(ty.lean_max, ty.lean_min)) * sqrt(blades);
+    return scale * (max(blade + FOLIAGE_TUFT_BASE, spread) + 2.0 * max(ty.width_min, ty.width_max));
+}
+
 /// A type's range end (`lod3`): a fifth of it fading out.
 fn foliage_type_reach(ty: FoliageType, d: f32) -> f32 {
     let end = select(1.0e30, ty.lod3, ty.lod3 > 0.0);

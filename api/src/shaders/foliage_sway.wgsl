@@ -279,6 +279,21 @@ fn helio_wind_offset_pair(
     return out;
 }
 
+/// The farthest [`helio_wind_offset_pair`] moves any point of any plant of this `response`
+/// from where it stands in still air (metres), in the strongest gust there is: what the
+/// bounds of a thing that sways are wider by.
+fn helio_wind_farthest(wind: FrameWind, response: vec3<f32>) -> f32 {
+    // Air that goes round what it runs into (`WIND_SIDEWAYS`) is faster than the gust itself.
+    let fastest = length(wind.velocity) * (1.0 + 1.75 * max(wind.gusts, 0.0));
+    let swing = HELIO_WIND_SWING_CALM + HELIO_WIND_SWING_GUST;
+    let sway = HELIO_WIND_LEAN_METRES_PER_MPS * length(vec2<f32>(1.0 + swing, HELIO_WIND_SWING_LATERAL * swing));
+    return fastest * dot(max(response, vec3<f32>(0.0)), vec3<f32>(
+        sway,
+        // Sideways, and up by 0.35 of it; the jitter's three axes, the middle one's half.
+        HELIO_WIND_FLUTTER_METRES_PER_MPS * 1.06,
+        HELIO_WIND_JITTER_METRES_PER_MPS * 1.5));
+}
+
 /// A `normal` at a point `along` metres up a stem that grew along `up`, once the wind has
 /// moved that point by `offset` (all in one space): turned as the stem there is. A bend that
 /// grows with the square of the height leans its stem twice as steeply as its point moved.
