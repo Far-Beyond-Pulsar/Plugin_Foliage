@@ -98,12 +98,37 @@ pub fn sources(world: &World, out: &mut Vec<PlacedSource>) {
     }
 }
 
+/// Where someone asked what stands on the ground and its plants are not in
+/// (`stored::stream`).
+#[cfg(feature = "gpu")]
+pub(crate) fn waiting(world: &World) -> Vec<pulsar_solids::Region> {
+    let scene = world.extension::<SceneSolids>();
+    let scene = scene.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut waiting = Vec::new();
+    for known in scene.values() {
+        known.solids.waiting(&mut waiting);
+    }
+    waiting
+}
+
+/// The solids of the volume `entity`, once [`sources`] has met it.
+#[cfg(all(test, feature = "gpu"))]
+pub(crate) fn solids_of(world: &World, entity: Entity) -> Option<Arc<VolumeSolids>> {
+    let scene = world.extension::<SceneSolids>();
+    let scene = scene.0.lock().unwrap_or_else(PoisonError::into_inner);
+    scene.get(&entity).map(|known| known.solids.clone())
+}
+
 /// Has `solids` answer for the volume as it is now, once its meshes and its
 /// plants were read in the background; until then it answers as before.
 fn read(volume: &FoliageVolume, allowed: &[bool], solids: &Arc<VolumeSolids>) {
     let (cells, instances) = (volume.cells.clone(), volume.instances.clone());
     let types = volume.types.clone();
     let (allowed, solids) = (allowed.to_vec(), solids.clone());
+    #[cfg(feature = "gpu")]
+    let absent = volume.stream.as_ref().map(|file| file.absent(&cells));
+    #[cfg(not(feature = "gpu"))]
+    let absent = None;
     let asked = solids.ask();
     let job = helio_tasks::JobSpec::new("Read which plants are solid").owner("foliage");
     helio_tasks::submit(job, move |_| {
@@ -118,10 +143,8 @@ fn read(volume: &FoliageVolume, allowed: &[bool], solids: &Arc<VolumeSolids>) {
             })
         });
         let shapes = shapes.collect();
-        solids.show(
-            asked,
-            &Arc::new(Layer::new(cells, instances, &types, shapes)),
-        );
+        let layer = Layer::new(cells, instances, &types, shapes).lacking(absent);
+        solids.show(asked, &Arc::new(layer));
     });
 }
 

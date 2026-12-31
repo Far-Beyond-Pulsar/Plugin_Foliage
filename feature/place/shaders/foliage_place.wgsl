@@ -35,8 +35,8 @@
 //     the slab a pure function of the candidate index.
 //
 // The packing helpers round half away from zero as `crate::packing` does (the builtins
-// round to nearest even); `pack2x16float` is used for the f16 height because both sides
-// round to nearest even there.
+// round to nearest even). The f16 height is `foliage_height_bits`: how `pack2x16float`
+// rounds is the driver's choice.
 
 const WG_SIZE: u32 = 64u;
 
@@ -169,7 +169,7 @@ fn pack_pos(u: f32, v: f32) -> u32 {
 }
 
 fn pack_height_tuft(height_offset: f32, blade: u32, blades: u32, rank: f32) -> u32 {
-    return (pack2x16float(vec2<f32>(height_offset, 0.0)) & 0xffffu)
+    return foliage_height_bits(height_offset)
         | ((blade & 15u) << 16u)
         | ((blades & 15u) << 20u)
         | (pack_unorm8_u(rank) << 24u);

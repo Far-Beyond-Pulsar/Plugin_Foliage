@@ -97,10 +97,11 @@ pub fn unpack_yaw(packed: u16) -> f32 {
 ///
 /// Hand-rolled because `f16` is not stable in this toolchain and the `half` crate is not
 /// a workspace dependency — and this crate's whole reason to exist is being buildable
-/// and testable without pulling anything heavy in. The rounding mode matters: GPUs round
-/// to nearest even in `pack2x16float`, and a truncating CPU encoder would produce blade
-/// dimensions that differ from the shader's by one ULP, which is enough to make a
-/// byte-for-byte placement determinism test fail against a CPU reference.
+/// and testable without pulling anything heavy in. The rounding mode matters: a truncating
+/// encoder's values are up to a whole ULP off instead of half of one, 4 mm at 4 m. WGSL
+/// leaves the mode of `pack2x16float` to the driver (Vulkan's round to nearest even,
+/// DirectX 12's towards zero), so placement packs with `foliage_height_bits`
+/// (`foliage_common.wgsl`), which gives these bits on both.
 ///
 /// Overflow saturates to infinity and NaN is preserved as a quiet NaN, matching the
 /// GPU. Callers that cannot tolerate infinity must range-check before encoding.
@@ -171,7 +172,8 @@ pub fn f16_bits_to_f32(bits: u16) -> f32 {
 
 /// Pack two `f32` as two `f16` into one `u32`: `low` in bits 0..16, `high` in bits 16..32.
 ///
-/// Byte-identical to WGSL's `pack2x16float(vec2(low, high))`.
+/// Byte-identical to WGSL's `pack2x16float(vec2(low, high))` where the driver rounds to
+/// nearest even (see [`f32_to_f16_bits`]).
 #[inline]
 pub fn pack_f16x2(low: f32, high: f32) -> u32 {
     (f32_to_f16_bits(low) as u32) | ((f32_to_f16_bits(high) as u32) << 16)

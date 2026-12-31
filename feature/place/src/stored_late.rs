@@ -168,6 +168,10 @@ pub const STORED_LATE_ARGS: Contract<Buffer> = Contract::buffer(
 #[derive(Clone, Copy)]
 pub struct LatePorts {
     /// Orders the pass after the expansion.
+    #[expect(
+        dead_code,
+        reason = "declared so the graph orders the pass after its writer"
+    )]
     args: Port<Buffer>,
     /// The owner's list of layers: none, nothing to draw.
     layers: Port<Buffer>,

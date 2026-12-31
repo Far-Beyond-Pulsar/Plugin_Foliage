@@ -225,6 +225,18 @@ fn foliage_blade_uv(blade: BladeInstance) -> vec2<f32> {
     return vec2<f32>(f32(blade.packed_pos & 0xffffu), f32(blade.packed_pos >> 16u)) * (1.0 / 65535.0);
 }
 
+/// A height offset as the record's f16 bits, to the nearest (ties to even), as
+/// `packing::f32_to_f16_bits`. `pack2x16float` may cut the last bits off instead, and does on
+/// DirectX 12: a blade 4 m from its tile's middle then stood up to 4 mm off the ground, not 2.
+fn foliage_height_bits(height: f32) -> u32 {
+    let bits = pack2x16float(vec2<f32>(height, 0.0)) & 0xffffu;
+    // The half-float the driver gave and the next one further from zero.
+    let under = abs(height) - abs(unpack2x16float(bits).x);
+    let over = abs(unpack2x16float(bits + 1u).x) - abs(height);
+    let next = under > over || (under == over && (bits & 1u) == 1u);
+    return select(bits, bits + 1u, next);
+}
+
 /// Its height offset from the tile's `bounds_center` (f16).
 fn foliage_blade_height(blade: BladeInstance) -> f32 {
     return unpack2x16float(blade.packed_height_tuft & 0xffffu).x;

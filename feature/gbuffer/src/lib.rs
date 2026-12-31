@@ -104,6 +104,10 @@ struct PortalPorts {
 }
 
 /// A foliage draw's ports.
+#[expect(
+    dead_code,
+    reason = "declared so the graph orders the pass after its writer"
+)]
 #[derive(Clone, Copy)]
 pub(crate) struct DrawPorts {
     types: Port<Buffer>,
@@ -151,6 +155,10 @@ impl Ports for OccurrenceDrawPorts {
 }
 
 /// What the boxes expansion reads, and the order it gives the draws.
+#[expect(
+    dead_code,
+    reason = "declared so the graph orders the pass after its writer"
+)]
 #[derive(Clone, Copy)]
 pub(crate) struct BoxesPorts {
     types: Port<Buffer>,
@@ -536,7 +544,7 @@ impl FoliageGBufferPass {
     /// * `foliage_indirect` — four `DrawIndirectArgs` at byte offsets 0/16/32/48.
     /// * `bands` — `FoliagePlacePass::bands_buffer`, the band table (a uniform).
     /// * `interactors` — `FoliagePlacePass::interactors`, the frame's interactors.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn new(
         device: &wgpu::Device,
         blade_arena: LazyBuffer,
@@ -567,7 +575,7 @@ impl FoliageGBufferPass {
     /// `occurrence_indirect`) in place of the visible list and its draws, and
     /// `occurrences`' chains. A G-buffer drawer after the portals' mask
     /// (`helio_portal_api::OCCURRENCE_ORDER`), a member while the frame has chains.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn new_portal_occurrences(
         device: &wgpu::Device,
         blade_arena: LazyBuffer,

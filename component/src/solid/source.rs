@@ -38,7 +38,13 @@ pub(super) struct Layer {
     /// One for each type.
     pub shapes: Vec<Shape>,
     grid: Grid,
+    /// Of a layer that loads by distance: the squares with plants that are not in.
+    absent: Option<HashSet<[i32; 2]>>,
 }
+
+/// Metres a plant of a square that is not in may reach out of it, at most: what is not read
+/// has no size of its own.
+const ABSENT_REACH: f64 = 16.0;
 
 /// Where the layer's cells are.
 struct Grid {
@@ -170,7 +176,26 @@ impl Layer {
             cells,
             instances,
             shapes,
+            absent: None,
         }
+    }
+
+    /// Without the plants of the squares `absent`, which are yet to be read.
+    pub fn lacking(mut self, absent: Option<HashSet<[i32; 2]>>) -> Self {
+        self.absent = absent;
+        self
+    }
+
+    /// Whether plants that may stand in `region` are yet to be read.
+    fn lacks(&self, region: &Region) -> bool {
+        let edge = self.grid.edge;
+        self.absent.iter().flatten().any(|&[x, z]| {
+            let [x, z] = [x, z].map(|v| f64::from(v) * edge);
+            region.max.x > x - ABSENT_REACH
+                && region.min.x < x + edge + ABSENT_REACH
+                && region.max.z > z - ABSENT_REACH
+                && region.min.z < z + edge + ABSENT_REACH
+        })
     }
 
     pub fn has_solids(&self) -> bool {
@@ -375,11 +400,7 @@ impl Layer {
     }
 
     fn footing(&self, area: &ColumnArea, out: &mut SolidColumns) {
-        let far = [0, 1].map(|axis| area.min[axis] + f64::from(area.size[axis]) * area.cell);
-        let over = Region {
-            min: DVec3::new(area.min[0], f64::NEG_INFINITY, area.min[1]),
-            max: DVec3::new(far[0], f64::INFINITY, far[1]),
-        };
+        let over = over(area);
         self.near(&over, |_, (_, _, plants)| {
             for standing in plants.iter().filter_map(|&plant| self.standing(plant)) {
                 if standing.bounds().meets(&over) {
@@ -387,6 +408,15 @@ impl Layer {
                 }
             }
         });
+    }
+}
+
+/// The part of the world over which `area` is.
+fn over(area: &ColumnArea) -> Region {
+    let far = [0, 1].map(|axis| area.min[axis] + f64::from(area.size[axis]) * area.cell);
+    Region {
+        min: DVec3::new(area.min[0], f64::NEG_INFINITY, area.min[1]),
+        max: DVec3::new(far[0], f64::INFINITY, far[1]),
     }
 }
 
@@ -537,11 +567,32 @@ struct State {
     /// ones, so each is one of all of them. Only those near a body are read
     /// again.
     block_changes: ChangeLog,
+    /// Where someone was told that the plants are not known yet: a change follows once they
+    /// are, and a layer that loads by distance reads them for it.
+    waiting: Vec<Region>,
 }
 
 impl VolumeSolids {
     fn state(&self) -> MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Notes that `area` was asked about and not answered.
+    fn wait(&self, area: &ColumnArea) {
+        if area.size.contains(&0) {
+            return;
+        }
+        let region = over(area);
+        let waiting = &mut self.state().waiting;
+        if !waiting.contains(&region) {
+            waiting.push(region);
+        }
+    }
+
+    /// Adds the places that are waited for.
+    #[cfg(feature = "gpu")]
+    pub(super) fn waiting(&self, out: &mut Vec<Region>) {
+        out.extend_from_slice(&self.state().waiting);
     }
 
     fn layer(&self) -> Option<Arc<Layer>> {
@@ -581,9 +632,23 @@ impl VolumeSolids {
             if !changed.is_empty() {
                 state.block_changes.push(Region::EVERYWHERE);
             }
-            for region in changed {
-                state.changes.push(region);
+            // Plants that come and go with the distance were there all along: only who was
+            // waiting for them is told.
+            if layer.absent.is_none() {
+                for region in changed {
+                    state.changes.push(region);
+                }
             }
+            let State {
+                waiting, changes, ..
+            } = state;
+            waiting.retain(|region| {
+                let is_waiting = layer.lacks(region);
+                if !is_waiting {
+                    changes.push(*region);
+                }
+                is_waiting
+            });
             state.layer = Some(layer.clone());
             return;
         }
@@ -669,10 +734,14 @@ impl SolidSource for VolumeSolids {
     }
 
     fn footing(&self, area: &ColumnArea, out: &mut SolidColumns) -> Footing {
-        let Some(layer) = self.layer() else {
-            return Footing::Loading;
-        };
-        layer.footing(area, out);
+        let layer = self.layer();
+        match layer {
+            Some(layer) if !layer.lacks(&over(area)) => layer.footing(area, out),
+            _ => {
+                self.wait(area);
+                return Footing::Loading;
+            }
+        }
         Footing::Known
     }
 
