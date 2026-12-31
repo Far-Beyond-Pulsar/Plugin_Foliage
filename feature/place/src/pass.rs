@@ -47,12 +47,14 @@ pub const INTERACTOR_SNIPPETS: [helio_core::shader::ShaderSnippet; 2] = [
     helio_foliage_api::PRESS_SNIPPET,
 ];
 /// The snippets `foliage_cull.wgsl` is compiled with.
-pub const CULL_SNIPPETS: [helio_core::shader::ShaderSnippet; 5] = [
+pub const CULL_SNIPPETS: [helio_core::shader::ShaderSnippet; 7] = [
     crate::COMMON_SNIPPET,
     helio_frame_api::sampling::HASH_SNIPPET,
     crate::VISIBILITY_SNIPPET,
     crate::GROUND_SNIPPET,
     helio_portal_api::PORTAL_CHAIN_SNIPPET,
+    frame_wind::SNIPPET,
+    helio_foliage_api::SWAY_SNIPPET,
 ];
 /// The snippets `foliage_wind_resolve.wgsl` is compiled with.
 const WIND_RESOLVE_SNIPPETS: [helio_core::shader::ShaderSnippet; 3] = [
@@ -777,6 +779,7 @@ impl FoliagePlacePass {
                 storage_entry(7, false),
                 storage_entry(8, false),
                 texture_entry(9, wgpu::TextureSampleType::Float { filterable: false }),
+                storage_entry(10, true),
                 storage_entry(11, true),
                 uniform_entry(12),
                 // The frame's named stats (`FrameStats::buffer`): the
@@ -2005,6 +2008,7 @@ impl RenderPass for FoliagePlacePass {
                     entry(7, self.foliage_indirect.as_entire_binding()),
                     entry(8, self.tile_visibility.as_entire_binding()),
                     entry(9, wgpu::BindingResource::TextureView(&hiz_view)),
+                    entry(10, self.wind.as_entire_binding()),
                     entry(11, self.tile_frames.as_entire_binding()),
                     entry(12, self.bands_buffer.as_entire_binding()),
                     entry(13, self.stats_buf.as_entire_binding()),

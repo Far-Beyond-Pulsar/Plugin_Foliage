@@ -81,7 +81,6 @@ const FOLIAGE_LATTICE_OFFSET: f32 = 0.02;
 const BLOCK_FACE_TILT: f32 = 0.4;
 
 /// A smooth tuft's base: its blades root within this many metres of its centre.
-const FOLIAGE_TUFT_BASE: f32 = 0.03;
 
 /// Grass is a dielectric; 0.04 is the standard non-metal F0, packed into the spare alpha
 /// channels exactly the way `gbuffer.wgsl` does.
