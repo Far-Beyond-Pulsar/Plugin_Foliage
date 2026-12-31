@@ -44,6 +44,10 @@ pub mod stats;
 pub mod stored;
 pub mod stored_cull;
 pub mod stored_edit;
+pub mod stored_file;
+#[cfg(test)]
+mod stored_file_tests;
+mod stored_read;
 pub mod stored_record;
 
 pub use bands::*;
@@ -55,6 +59,7 @@ pub use quality::*;
 pub use stored::*;
 pub use stored_cull::*;
 pub use stored_edit::*;
+pub use stored_file::*;
 pub use stored_record::*;
 
 pub mod components;

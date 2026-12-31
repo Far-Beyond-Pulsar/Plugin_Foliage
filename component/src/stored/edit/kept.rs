@@ -5,10 +5,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use helio_foliage_api::stored_content_key;
 use pulsar_scene_model::attachments::{instances, owner_of};
 use pulsar_scenedb::Entity;
 
-use super::super::file::content_key;
 use super::*;
 
 /// What is said of one kept layer.
@@ -128,10 +128,8 @@ pub fn restore_unsaved(scene: &SharedScene, bytes: &[u8]) {
     for (object, index, file, disk, layer) in parts {
         // Read before the lock: a large file takes a while.
         let on_disk =
-            engine_fs::virtual_fs::read_file(std::path::Path::new(&source_path(&root, &file)))
-                .ok()
-                .filter(|bytes| bytes.len() >= 8);
-        if on_disk.as_deref().map(content_key) != Some(disk) {
+            engine_fs::virtual_fs::read_file(std::path::Path::new(&source_path(&root, &file))).ok();
+        if on_disk.as_deref().and_then(stored_content_key) != Some(disk) {
             tracing::warn!("'{file}' changed since the copy: its unsaved plant edits are dropped");
             continue;
         }
