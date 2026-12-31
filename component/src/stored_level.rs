@@ -468,15 +468,15 @@ pub fn extract(
         let Some(id) = object.get("id").and_then(Value::as_str) else {
             return;
         };
-        let plain = object.get("parent").map_or(true, Value::is_null)
+        let plain = object.get("parent").is_none_or(Value::is_null)
             && object
                 .get("children")
                 .and_then(Value::as_array)
-                .map_or(true, Vec::is_empty)
+                .is_none_or(Vec::is_empty)
             && object
                 .get("props")
                 .and_then(Value::as_object)
-                .map_or(true, |p| p.is_empty())
+                .is_none_or(|p| p.is_empty())
             && object.get("visible").and_then(Value::as_bool) != Some(false);
         if !plain {
             return;
