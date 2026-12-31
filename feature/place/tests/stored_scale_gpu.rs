@@ -230,6 +230,8 @@ fn load(path: &str) -> Loaded {
             height: t.height,
             draw_ends: 0,
             flags: 0,
+            sway: 1.0,
+            options: 0,
         })
         .collect();
     let cells: Arc<[StoredCell]> = Arc::from(layer.cells);

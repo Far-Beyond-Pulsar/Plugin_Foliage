@@ -5,7 +5,8 @@
 use foliage_editor::labels;
 use foliage_editor::level_editor::{self, wind};
 use ui_level_editor::extend::{
-    CreateEntry, Interaction, LevelComponentSection, SaveHook, ToolModeRegistration,
+    CreateEntry, Interaction, KeptEdits, LevelComponentSection, SaveHook, SharedEdits,
+    ToolModeRegistration, UnsavedEdits,
 };
 
 /// Everything the plugin registers for the editor.
@@ -18,6 +19,33 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         id: "foliage.mode",
         order: 30,
         make: level_editor::foliage_mode,
+    });
+
+    // ── Assets ──────────────────────────────────────────────────────────────
+
+    // The meshes and materials of a layer's plants: a package brings them, and deleting one says
+    // who uses it.
+    p.add(pulsar_content::AssetReferenceReader {
+        origin: p.origin(),
+        extension: "foliage",
+        read: foliage_component::stored::named_assets,
+    });
+
+    // Packaging makes the impostors of the plants, with the materials they have in the layer: a
+    // game cannot, and draws no distant plant without one.
+    p.add(asset_preparation::PlacingClass {
+        origin: p.origin(),
+        class_name: foliage_component::FOLIAGE_VOLUME_CLASS_NAME,
+        places: |project, volume| {
+            let plants = foliage_component::stored::plants_as_meshes(project, volume)?;
+            Ok(plants
+                .into_iter()
+                .map(|data| asset_preparation::Placed {
+                    class_name: foliage_component::stored_level::MESH_CLASS.into(),
+                    data,
+                })
+                .collect())
+        },
     });
 
     // ── Edited plants ───────────────────────────────────────────────────────
@@ -35,6 +63,31 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         id: "foliage.plants",
         before_save: |scene, _level| foliage_component::stored::save_edits(scene),
+    });
+
+    p.add(UnsavedEdits {
+        origin: p.origin(),
+        id: "foliage.plants",
+        pending: |scene| foliage_component::stored::has_unsaved_edits(scene).then_some("foliage"),
+    });
+
+    // Autosave and the hand-over to the next editor keep them too.
+    p.add(KeptEdits {
+        origin: p.origin(),
+        id: "foliage.plants",
+        keep: foliage_component::stored::keep_unsaved,
+        restore: foliage_component::stored::restore_unsaved,
+    });
+
+    // In a shared level session, everyone's plant edits reach everyone.
+    p.add(SharedEdits {
+        origin: p.origin(),
+        id: "foliage.plants",
+        sharing: foliage_component::stored::set_shared_session,
+        take: foliage_component::stored::take_shared_changes,
+        apply: foliage_component::stored::apply_shared_change,
+        state: foliage_component::stored::shared_state,
+        sub_objects: foliage_component::stored::has_shared_sub_objects,
     });
 
     // ── The level's wind ────────────────────────────────────────────────────

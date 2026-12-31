@@ -3,6 +3,8 @@
 //!use frame_hash
 //!use helio_foliage_visibility
 //!use portal_chain
+//!use frame_wind
+//!use helio_foliage_sway
 // Foliage tile cull, cluster cull + compaction, and indirect finalize — stages 2 and 3
 // of `FoliagePlacePass`.
 //
@@ -87,6 +89,8 @@ struct DrawIndirect {
 @group(0) @binding(7)  var<storage, read_write> indirect: array<DrawIndirect>;
 @group(0) @binding(8)  var<storage, read_write> tile_visible: array<u32>;
 @group(0) @binding(9)  var hiz_tex: texture_2d<f32>;
+// The wind the foliage sways in (`FoliagePlacePass::wind`).
+@group(0) @binding(10) var<storage, read> wind: FrameWind;
 @group(0) @binding(11) var<storage, read> frames: array<TileFrame>;
 @group(0) @binding(12) var<uniform> foliage_bands: FoliageBands;
 // The frame's named stats (`helio_core::stats::FrameStats::buffer`), each
@@ -117,6 +121,8 @@ override STAT_BLADES: u32;
 @group(1) @binding(7) var<storage, read_write> occurrence_tiles: array<u32>;
 
 var<workgroup> wg_planes: array<vec4<f32>, 5>;
+// What the bounds of blades' roots are wider by ([`farthest_from_root`]).
+var<workgroup> wg_farthest: f32;
 
 // ── Shared helpers ──────────────────────────────────────────────────────────────
 
@@ -150,6 +156,20 @@ fn chain_reaches(chain: GpuPortalChain, center: vec3<f32>, radius: f32) -> bool 
     return true;
 }
 
+/// The farthest any type's blades reach from their root (metres): as tall and as far out as
+/// they are authored and grow, and as far as this frame's wind bends them, `cull`'s least
+/// extent at least. Narrower bounds are the classic wind-culling bug: blades blow out of
+/// them, and what is still on screen is culled.
+fn farthest_from_root() -> f32 {
+    var farthest = cull.max_foliage_height + cull.wpo_extent;
+    for (var t = 0u; t < min(cull.type_count, arrayLength(&types)); t++) {
+        let ty = types[t];
+        let response = vec3<f32>(ty.wind_trunk, ty.wind_branch, ty.wind_leaf);
+        farthest = max(farthest, foliage_tuft_farthest(ty) + helio_wind_farthest(wind, response));
+    }
+    return farthest;
+}
+
 // ── Stage 2a: tile cull ─────────────────────────────────────────────────────────
 
 @compute @workgroup_size(64)
@@ -159,6 +179,7 @@ fn cs_tile_cull(
 ) {
     if lane == 0u {
         publish_frustum_planes();
+        wg_farthest = farthest_from_root();
     }
     workgroupBarrier();
 
@@ -187,11 +208,8 @@ fn tile_bounds(slot: u32, eye: vec3<f32>) -> vec4<f32> {
     let frame = frames[slot];
     let band = foliage_bands.bands[foliage_band_of_slot(slot)];
     let center = frame.origin + (frame.axis_u + frame.axis_v) * 0.5 + frame.up * tile.bounds_center;
-    // Dilate by the tallest foliage plus its wind displacement before testing.
-    // Under-dilating here is the classic wind-culling bug: blades blow outside the
-    // tile bounds and the tile is culled while its geometry is still on screen.
     let radius = 0.5 * max(length(frame.axis_u + frame.axis_v), length(frame.axis_u - frame.axis_v))
-        + tile.bounds_half + cull.max_foliage_height + cull.wpo_extent;
+        + tile.bounds_half + wg_farthest;
     // Only the tiles reaching into their band's distances draw: the inner tiles of a
     // far band's ring lie under the nearer bands.
     let d = length(center - eye);
@@ -214,6 +232,7 @@ fn cs_tile_cull_chains(
     let chain = portal_chains[chain_index];
     if lane == 0u {
         publish_chain_planes(chain);
+        wg_farthest = farthest_from_root();
     }
     workgroupBarrier();
 
@@ -245,6 +264,7 @@ fn cs_cluster_cull(
 ) {
     if lane == 0u {
         publish_frustum_planes();
+        wg_farthest = farthest_from_root();
     }
     workgroupBarrier();
 
@@ -306,8 +326,7 @@ fn cluster_records(slot: u32, cluster: u32, eye: vec3<f32>, occlusion: bool) -> 
     }
 
     let center = (bounds_min + bounds_max) * 0.5;
-    let dilate = cull.max_foliage_height + cull.wpo_extent;
-    let radius = length(bounds_max - center) + dilate;
+    let radius = length(bounds_max - center) + wg_farthest;
 
     if !sphere_visible(center, radius) {
         return nothing;
@@ -366,6 +385,7 @@ fn cs_cluster_cull_chains(
     let chain = portal_chains[chain_index];
     if lane == 0u {
         publish_chain_planes(chain);
+        wg_farthest = farthest_from_root();
     }
     workgroupBarrier();
 

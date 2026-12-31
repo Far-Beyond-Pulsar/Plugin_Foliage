@@ -257,6 +257,10 @@ impl Ports for CullPorts {
 }
 
 /// What the cull's second half reads.
+#[expect(
+    dead_code,
+    reason = "declared so the graph orders the pass after its writer"
+)]
 #[derive(Clone, Copy)]
 pub struct CullLatePorts {
     visible: Port<Buffer>,
@@ -1345,7 +1349,7 @@ impl RenderPass for StoredCullPass {
         };
         // In the order of `StoredCullStages::POOLS`.
         let mut buffers = vec![ctx.camera.clone()];
-        buffers.extend(StoredCullStages::POOLS[1..].iter().map(|name| pool(*name)));
+        buffers.extend(StoredCullStages::POOLS[1..].iter().map(|name| pool(name)));
         let hiz = if self.frame_uniforms.hiz_valid != 0 {
             self.io
                 .hiz

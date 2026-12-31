@@ -6,10 +6,12 @@
 //! - the level's global wind ([`wind`]): its Create entry and World Settings
 //!   section.
 
+pub mod along_spline;
 pub mod convert;
 pub mod domain;
 pub mod panel;
 pub mod stroke;
+pub mod types;
 pub mod wind;
 
 use std::sync::{Arc, LazyLock};
@@ -153,7 +155,7 @@ pub(crate) mod kit {
         panel_kit::tool_grid(theme, state, tools)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn stepper_row<V, F>(
         state: SharedState,
         cx: &mut Context<V>,

@@ -23,7 +23,7 @@ use serde_json::{Value, value::RawValue};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// What the level's `StaticMeshComponent` class is called.
-const MESH_CLASS: &str = "StaticMeshComponent";
+pub const MESH_CLASS: &str = "StaticMeshComponent";
 
 /// One category of plant: it becomes one stored layer.
 #[derive(Clone, Debug, Deserialize)]
@@ -166,6 +166,15 @@ pub fn gltf_size(json: &Value) -> Option<(f32, f32)> {
     if !any {
         return None;
     }
+    size_of_bounds(lo, hi)
+}
+
+/// (radius, height) of a plant mesh whose local bounds are `lo` to `hi`, as a stored type holds
+/// them; `None` for a mesh with no height. The radius is the widest distance of the bounds from
+/// the vertical axis through the origin, the height the top above it. A mesh that hangs from its
+/// origin gets the radius of the sphere that holds it below too: a type's sphere is centred half
+/// its height up.
+pub fn size_of_bounds(lo: [f32; 3], hi: [f32; 3]) -> Option<(f32, f32)> {
     let wide = lo[0]
         .abs()
         .max(hi[0].abs())
@@ -459,15 +468,15 @@ pub fn extract(
         let Some(id) = object.get("id").and_then(Value::as_str) else {
             return;
         };
-        let plain = object.get("parent").map_or(true, Value::is_null)
+        let plain = object.get("parent").is_none_or(Value::is_null)
             && object
                 .get("children")
                 .and_then(Value::as_array)
-                .map_or(true, Vec::is_empty)
+                .is_none_or(Vec::is_empty)
             && object
                 .get("props")
                 .and_then(Value::as_object)
-                .map_or(true, |p| p.is_empty())
+                .is_none_or(|p| p.is_empty())
             && object.get("visible").and_then(Value::as_bool) != Some(false);
         if !plain {
             return;

@@ -7,21 +7,9 @@ use engine_backend::subsystems::render::helio_renderer::{
 };
 use engine_backend::subsystems::render::{AnimatedContentRegistration, RenderFeatureRegistration};
 use foliage_component::{FoliageVolume, WindComponent};
-use helio_component::asset_component::AssetLoaderRegistration;
 use pulsar_settings::project::rendering::SettingsGroupRegistration;
 
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
-    // A stored layer's file decodes on a SceneDB worker; the binding hands the
-    // finished layer to the component on the frame thread.
-    foliage_component::stored::register_binding();
-    p.add(AssetLoaderRegistration {
-        origin: p.origin(),
-        kind: foliage_component::STORED_FOLIAGE_ASSET_KIND,
-        load: foliage_component::stored::load,
-        size: Some(foliage_component::stored::payload_size),
-        compose: None,
-    });
-
     // A stored layer is clickable in the viewport: its cells are its pick shape.
     p.add(PickRegistration {
         origin: p.origin(),

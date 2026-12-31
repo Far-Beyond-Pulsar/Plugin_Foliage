@@ -1,8 +1,9 @@
-//! A stored layer's file: decoded on a SceneDB worker and handed to the component. Only what draws the plants reads it.
+//! A stored layer's file: decoded on a SceneDB worker and handed to the component. A dedicated server reads it
+//! too: it draws no plant, and they are in the way of its players.
 
 use super::*;
 
-use helio_foliage_api::{StoredError, StoredFoliage};
+use helio_foliage_api::{StoredError, StoredFoliage, stored_content_key};
 use pulsar_scenedb::{AssetPayload, AssetView};
 
 /// A decoded stored file as SceneDB keeps it: the arrays a component holds are
@@ -22,24 +23,15 @@ pub(crate) struct LoadedFoliage {
 pub fn load(source: &str) -> Result<AssetPayload, String> {
     let bytes = engine_fs::virtual_fs::read_file(std::path::Path::new(source))
         .map_err(|e| format!("reading '{source}': {e}"))?;
-    let layer =
-        StoredFoliage::decode(&bytes).map_err(|e: StoredError| format!("'{source}': {e}"))?;
+    // The counts come with the layer, so neither this worker nor the frame thread walks the
+    // plants again for them.
+    let (layer, kind_counts) = StoredFoliage::decode_counted(&bytes)
+        .map_err(|e: StoredError| format!("'{source}': {e}"))?;
     check_cells(source, &layer)?;
-    let key = content_key(&bytes);
+    let key = content_key(source, &bytes)?;
     // The file's bytes go before the arrays are moved into their shared form, so
     // the load never holds three copies.
     drop(bytes);
-    // Counted here, on the worker, so the frame thread never walks the plants.
-    let mut kind_counts = vec![0u32; layer.types.len()];
-    for plant in layer
-        .cells
-        .iter()
-        .flat_map(|cell| cell.records(&layer.instances))
-    {
-        if let Some(count) = kind_counts.get_mut(usize::from(plant.kind)) {
-            *count += 1;
-        }
-    }
     Ok(Arc::new(LoadedFoliage {
         cell_edge: layer.cell_edge,
         types: Arc::new(layer.types),
@@ -53,12 +45,14 @@ pub fn load(source: &str) -> Result<AssetPayload, String> {
 /// Writes `layer` over the stored file at `source`, or leaves the file as it was: the bytes go to
 /// a staging file that takes its place only once whole. A layer a volume could not load is refused
 /// before anything is written. Returns the content key the written file loads as.
+#[cfg(feature = "gpu")]
 pub fn save(source: &str, layer: &StoredFoliage) -> Result<u128, String> {
     save_announced(source, layer, |_| {})
 }
 
 /// [`save`], telling `about_to_write` the content key before the file is touched: a watcher may
 /// load the new file before this returns.
+#[cfg(feature = "gpu")]
 pub(super) fn save_announced(
     source: &str,
     layer: &StoredFoliage,
@@ -66,7 +60,7 @@ pub(super) fn save_announced(
 ) -> Result<u128, String> {
     check_cells(source, layer)?;
     let bytes = layer.encode();
-    let key = content_key(&bytes);
+    let key = content_key(source, &bytes)?;
     about_to_write(key);
     engine_fs::virtual_fs::write_file_atomically(std::path::Path::new(source), &bytes)
         .map_err(|e| format!("writing '{source}': {e}"))?;
@@ -87,6 +81,10 @@ fn check_cells(source: &str, layer: &StoredFoliage) -> Result<(), String> {
 
 /// Bytes a decoded layer holds, for the cache budget.
 pub fn payload_size(payload: &AssetPayload) -> usize {
+    #[cfg(feature = "gpu")]
+    if let Some(bytes) = super::head_size(payload) {
+        return bytes;
+    }
     payload.downcast_ref::<LoadedFoliage>().map_or(0, |layer| {
         layer.instances.len() * std::mem::size_of::<helio_foliage_api::StoredInstance>()
             + layer.cells.len() * helio_foliage_api::STORED_CELL_BYTES
@@ -96,6 +94,12 @@ pub fn payload_size(payload: &AssetPayload) -> usize {
 /// Takes in the loaded (or failed) file.
 pub fn bind(component: &mut FoliageVolume, view: &AssetView) {
     if view.id != component.asset {
+        return;
+    }
+    component.stream = None;
+    #[cfg(feature = "gpu")]
+    if super::bind_head(component, view) {
+        component.replay_shared();
         return;
     }
     let Some(layer) = view.payload::<LoadedFoliage>() else {
@@ -108,17 +112,24 @@ pub fn bind(component: &mut FoliageVolume, view: &AssetView) {
         component.instances = Arc::from([]);
         component.cells = Arc::from([]);
         component.types = Arc::default();
+        #[cfg(feature = "gpu")]
         component.lay_out_types();
         component.kind_counts = Arc::from([]);
         component.pick = Arc::default();
         return;
     };
+    #[cfg(feature = "gpu")]
     if component.keeps_edits(layer.key) {
+        component.replay_shared();
         return;
     }
     take(component, &layer);
+    // Changes of a shared session that came before the file did.
+    #[cfg(feature = "gpu")]
+    component.replay_shared();
 }
 
+#[cfg(feature = "gpu")]
 impl FoliageVolume {
     /// Lays out the types' GPU tables from `types`, `key` and what the volume chose for its plants.
     pub(crate) fn lay_out_types(&mut self) {
@@ -126,6 +137,17 @@ impl FoliageVolume {
             0
         } else {
             helio_mesh_api::INSTANCE_FLAG_NO_DECALS
+        };
+        let options = if self.casts_shadows {
+            0
+        } else {
+            helio_foliage_api::STORED_TYPE_NO_SHADOW
+        };
+        // A level's file may hold anything.
+        let sway = if self.wind_strength.is_finite() {
+            self.wind_strength.clamp(0.0, crate::MAX_WIND_STRENGTH)
+        } else {
+            1.0
         };
         self.type_params = self
             .types
@@ -135,6 +157,8 @@ impl FoliageVolume {
                 height: t.height,
                 draw_ends: self.draw_ends_of(&t.mesh),
                 flags,
+                sway,
+                options,
             })
             .collect();
         self.type_geometry = self
@@ -149,12 +173,19 @@ impl FoliageVolume {
         } else {
             // The rows' own choices, over the file's key: the same choices are the same table.
             let ends = self.type_params.iter().map(|row| row.draw_ends);
-            self.key.0 ^ u128::from(flags) ^ u128::from(ends_id(ends)) << 32
+            // Nothing for the plain choices, so such a table is the file's own.
+            let lean = sway.to_bits() ^ 1.0f32.to_bits();
+            self.key.0
+                ^ u128::from(flags)
+                ^ u128::from(ends_id(ends)) << 32
+                ^ u128::from(lean) << 96
+                ^ u128::from(options) << 30
         });
     }
 }
 
 /// What a type table's draw distances add to its key: 0 without any, so such a table is the file's own.
+#[cfg(feature = "gpu")]
 pub(crate) fn ends_id(ends: impl Iterator<Item = u32> + Clone) -> u64 {
     if ends.clone().all(|ends| ends == 0) {
         return 0;
@@ -174,17 +205,16 @@ fn take(component: &mut FoliageVolume, layer: &LoadedFoliage) {
     component.cells = Arc::clone(&layer.cells);
     component.types = Arc::clone(&layer.types);
     component.kind_counts = Arc::clone(&layer.kind_counts);
+    #[cfg(feature = "gpu")]
     component.lay_out_types();
     component.cell_edge = layer.cell_edge;
     component.pick = Arc::default();
     component.bound_file.clone_from(&component.file);
 }
 
-/// The content id of a decoded file: its stored checksum (its last eight bytes,
-/// which the decode verified against the contents) and its length.
-fn content_key(file: &[u8]) -> u128 {
-    let tail = &file[file.len() - 8..];
-    (u64::from_le_bytes(tail.try_into().expect("eight bytes")) as u128) << 64 | file.len() as u128
+/// The content id of a file just decoded or encoded, which always has one.
+fn content_key(source: &str, file: &[u8]) -> Result<u128, String> {
+    stored_content_key(file).ok_or_else(|| format!("'{source}': no checksum"))
 }
 
 /// Registers the asset kind's binding with SceneDB. The loader is the plugin
@@ -193,7 +223,7 @@ pub fn register_binding() {
     pulsar_scenedb::register_binding::<FoliageVolume>(STORED_FOLIAGE_ASSET_KIND, bind);
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu"))]
 mod tests {
     use super::*;
     use helio_foliage_api::{PlacedInstance, StoredType};
@@ -268,7 +298,7 @@ mod tests {
         assert_eq!(loaded.cells[..], layer.cells[..]);
         assert_eq!(loaded.instances[..], layer.instances[..]);
         assert_eq!(loaded.kind_counts[..], [1]);
-        assert_eq!(loaded.key, content_key(&layer.encode()));
+        assert_eq!(Some(loaded.key), stored_content_key(&layer.encode()));
         assert_eq!(payload_size(&payload), 16 + 32);
 
         let bad = dir.join("bad.foliage");
@@ -394,7 +424,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "gpu"))]
 mod save_tests {
     use super::*;
     use helio_foliage_api::{PlacedInstance, PlantEdits, PlantId, StoredType};
@@ -429,5 +459,34 @@ mod save_tests {
             .collect();
         assert_eq!(entries, vec![std::ffi::OsString::from("forest.foliage")]);
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn an_old_file_is_written_as_the_new_version_at_the_next_save() {
+        const OLD: &[u8] = include_bytes!("../../../tests/fixtures/v1_layer.foliage");
+        let folder =
+            std::env::temp_dir().join(format!("pulsar_foliage_convert_{}", std::process::id()));
+        engine_fs::virtual_fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("old.foliage");
+        let source = file.to_string_lossy().into_owned();
+        std::fs::write(&file, OLD).unwrap();
+        let before = load(&source).unwrap();
+        let before = before.downcast_ref::<LoadedFoliage>().unwrap();
+
+        let key = save(&source, &StoredFoliage::decode(OLD).unwrap()).unwrap();
+        let written = engine_fs::virtual_fs::read_file(&file).unwrap();
+        assert_eq!(
+            written[8..12],
+            helio_foliage_api::STORED_VERSION_CELLS.to_le_bytes()
+        );
+        let after = load(&source).unwrap();
+        let after = after.downcast_ref::<LoadedFoliage>().unwrap();
+        assert_eq!(after.types, before.types);
+        assert_eq!(after.cells, before.cells);
+        assert_eq!(after.instances, before.instances);
+        assert_eq!(after.kind_counts, before.kind_counts);
+        assert_eq!(after.key, key, "a watcher knows the file it was told of");
+        assert_ne!(after.key, before.key);
+        engine_fs::virtual_fs::delete_path(&folder).unwrap();
     }
 }

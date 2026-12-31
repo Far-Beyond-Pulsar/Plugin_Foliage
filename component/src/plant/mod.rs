@@ -44,7 +44,7 @@ pub const MAX_PLANT_TYPES: usize = helio_foliage_api::FOLIAGE_VOLUME_PLANT_TYPES
 #[category("Rendering", category_color = "#FB7185", default_collapsed = true)]
 // Two categories collapse by default: the lint reads the repeated `default_collapsed` key of
 // two different `category` attributes as one attribute written twice.
-#[allow(clippy::duplicated_attributes)]
+#[expect(clippy::duplicated_attributes)]
 #[serde(default)]
 pub struct PlantType {
     /// What the type is called in the list.

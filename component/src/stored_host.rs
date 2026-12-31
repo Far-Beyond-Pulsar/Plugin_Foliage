@@ -24,7 +24,7 @@ use engine_backend::subsystems::render::helio_renderer::RenderHostPart;
 use helio_core::{BufferHandle, SceneDerivation, SceneDerivationContext, SceneDerivationOutput};
 use helio_foliage_api::{
     LAYER_KEEP_CLASSIC, LAYER_VIRTUAL_GEOMETRY, MAX_LAYERS, STORED_LAYER_ROWS, STORED_LIMITED_ROWS,
-    STORED_TYPE_ATLAS, StoredTypeAtlas, StoredTypeGpu,
+    STORED_SELECTED, STORED_SELECTED_DRAWS, STORED_TYPE_ATLAS, StoredTypeAtlas, StoredTypeGpu,
 };
 use helio_mesh_api::{
     CanopyVolumes, ImpostorWant, ImpostorWants, OwnedGeometryWant, OwnedGeometryWants, RayPlants,
@@ -32,7 +32,10 @@ use helio_mesh_api::{
 use pulsar_scenedb::gpu::GpuMirrorHandle;
 use pulsar_scenedb::{Entity, World};
 
-use crate::stored::{FoliageVolume, StoredLayerKey};
+use crate::canopy::StoredCanopy;
+use crate::ray_plants::StoredRayPlants;
+use crate::stored::{FoliageVolume, StoredLayerKey, StreamedFile};
+use crate::stored_selection::{SelectionGather, SharedOutlined};
 use pulsar_scene_model::shown::is_shown;
 
 /// What the type table's pool holds of one layer, and the wants of its types.
@@ -50,6 +53,13 @@ struct Layer {
 /// Whether a shown layer has a plant with a draw distance.
 fn any_limited(layers: &[Layer]) -> bool {
     layers.iter().any(|layer| layer.shown && layer.limited)
+}
+
+/// Whether the volume's plants cast shadows: one choice for all its types.
+fn casts_shadows(types: &[StoredTypeGpu]) -> bool {
+    types
+        .iter()
+        .all(|row| row.options & helio_foliage_api::STORED_TYPE_NO_SHADOW == 0)
 }
 
 /// Where each type's plants stop being drawn.
@@ -107,6 +117,89 @@ pub fn layer_row_words(rows: &[u32]) -> Vec<u32> {
     words.extend_from_slice(rows);
     words.resize(words.len().next_power_of_two().max(2), 0);
     words
+}
+
+/// Publishes the selected plants and their draws, while any is selected.
+struct SelectedPublisher {
+    selected: SharedOutlined,
+    plants: wgpu::Buffer,
+    draws: wgpu::Buffer,
+    epoch: u64,
+    written: u64,
+}
+
+fn allocate_selected(device: &wgpu::Device, bytes: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Selected Foliage Plants"),
+        size: bytes.next_power_of_two().max(64),
+        usage: usage | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+impl SelectedPublisher {
+    fn new(device: &wgpu::Device, selected: SharedOutlined) -> Self {
+        Self {
+            selected,
+            plants: allocate_selected(device, 64, wgpu::BufferUsages::STORAGE),
+            draws: allocate_selected(device, 64, wgpu::BufferUsages::INDIRECT),
+            epoch: 1,
+            written: 0,
+        }
+    }
+}
+
+impl SceneDerivation for SelectedPublisher {
+    fn name(&self) -> &'static str {
+        "StoredFoliageSelected"
+    }
+
+    fn derive(
+        &mut self,
+        ctx: &SceneDerivationContext<'_>,
+        _encoder: &mut wgpu::CommandEncoder,
+    ) -> SceneDerivationOutput {
+        let selected = self.selected.lock().unwrap_or_else(|p| p.into_inner());
+        let mut buffers = Vec::new();
+        if !selected.draws.is_empty() {
+            if self.written != selected.generation {
+                let plants: &[u8] = bytemuck::cast_slice(&selected.plants);
+                if plants.len() as u64 > self.plants.size() {
+                    self.plants = allocate_selected(
+                        ctx.device,
+                        plants.len() as u64,
+                        wgpu::BufferUsages::STORAGE,
+                    );
+                    self.epoch += 1;
+                }
+                ctx.queue.write_buffer(&self.plants, 0, plants);
+                // Zeros past the last draw: a row of zeros draws nothing.
+                let mut draws = selected.draws.clone();
+                let bytes = (draws.len() * 20) as u64;
+                if bytes > self.draws.size() {
+                    self.draws = allocate_selected(ctx.device, bytes, wgpu::BufferUsages::INDIRECT);
+                    self.epoch += 1;
+                }
+                draws.resize((self.draws.size() / 20) as usize, [0; 5]);
+                ctx.queue
+                    .write_buffer(&self.draws, 0, bytemuck::cast_slice(&draws));
+                self.written = selected.generation;
+            }
+            let handle = |buffer: &wgpu::Buffer, row_bytes| BufferHandle {
+                buffer: buffer.clone(),
+                epoch: self.epoch,
+                row_bytes,
+                content_generation: self.written,
+            };
+            buffers.push((STORED_SELECTED.key(), handle(&self.plants, 16)));
+            buffers.push((STORED_SELECTED_DRAWS.key(), handle(&self.draws, 20)));
+        }
+        SceneDerivationOutput {
+            buffers,
+            flushed: Vec::new(),
+            recorded: false,
+        }
+    }
 }
 
 /// Publishes the types' atlas keys. A scene derivation: it writes the buffer when something
@@ -332,31 +425,86 @@ fn shared_atlas_wants(
 /// What is held for one layer.
 struct Held {
     key: StoredLayerKey,
+    types: Arc<Vec<helio_foliage_api::StoredType>>,
     wants: Vec<ImpostorWant>,
     /// Where each type's plants stop being drawn, as the offers were made for.
     ends: Vec<u32>,
     /// What the layer offers the ray scene, kept while the layer is hidden so it is made once.
-    offers: (RayPlants, CanopyVolumes),
+    offered: Offered,
     shown: bool,
+    /// The offers are made only for plants that cast shadows.
+    casts: bool,
 }
 
 /// What a layer offers the ray scene: its plants and its canopy (nothing is read until it asks).
-fn offers_of(
-    cells: Arc<[helio_foliage_api::StoredCell]>,
-    plants: Arc<[helio_foliage_api::StoredInstance]>,
-    types: &[helio_foliage_api::StoredType],
-    ends: &[u32],
-    wants: &[ImpostorWant],
-) -> (RayPlants, CanopyVolumes) {
-    let rays = crate::ray_plants::StoredRayPlants::new(
-        cells.clone(),
-        plants.clone(),
-        types,
-        ends,
-        wants.to_vec(),
-    );
-    let canopy = crate::canopy::StoredCanopy::new(cells, plants, types, ends);
-    (RayPlants(Arc::new(rays)), CanopyVolumes(Arc::new(canopy)))
+struct Offered {
+    offers: (RayPlants, CanopyVolumes),
+    rays: Arc<StoredRayPlants>,
+    canopy: Arc<StoredCanopy>,
+    /// The file of a layer that loads by distance.
+    file: Option<Arc<StreamedFile>>,
+}
+
+impl Offered {
+    fn new(
+        (cells, plants, key): Arrays,
+        types: &[helio_foliage_api::StoredType],
+        ends: &[u32],
+        wants: &[ImpostorWant],
+        file: Option<Arc<StreamedFile>>,
+    ) -> Self {
+        let rays = Arc::new(StoredRayPlants::new(
+            cells.clone(),
+            plants.clone(),
+            types,
+            ends,
+            wants.to_vec(),
+        ));
+        let canopy = Arc::new(StoredCanopy::new(cells, plants, types, ends).keyed(key.0));
+        Self {
+            offers: offers(&rays, &canopy),
+            rays,
+            canopy,
+            file,
+        }
+    }
+
+    /// Other cells of the same file are in, with the types, wants and draw ends as they were: the
+    /// ray source stays, so what is baked of the cells that stay stands.
+    fn follow(
+        &mut self,
+        (cells, plants, key): Arrays,
+        types: &[helio_foliage_api::StoredType],
+        ends: &[u32],
+    ) {
+        self.rays.replace(cells.clone(), plants.clone());
+        let canopy = StoredCanopy::new(cells, plants, types, ends)
+            .keyed(key.0)
+            .following(&self.canopy);
+        self.canopy = Arc::new(canopy);
+        self.offers = offers(&self.rays, &self.canopy);
+    }
+
+    /// Whether `file` is the one this was made of, loaded by distance.
+    fn streams(&self, file: Option<&Arc<StreamedFile>>) -> bool {
+        matches!((&self.file, file), (Some(a), Some(b)) if Arc::ptr_eq(a, b))
+    }
+}
+
+/// A layer's cells, the records in them and the key of the two.
+type Arrays = (
+    Arc<[helio_foliage_api::StoredCell]>,
+    Arc<[helio_foliage_api::StoredInstance]>,
+    StoredLayerKey,
+);
+
+/// The file the layer on `entity` loads by distance, if it does.
+fn stream_of(world: &World, entity: Entity) -> Option<Arc<StreamedFile>> {
+    world.get::<FoliageVolume>(entity)?.stream.clone()
+}
+
+fn offers(rays: &Arc<StoredRayPlants>, canopy: &Arc<StoredCanopy>) -> (RayPlants, CanopyVolumes) {
+    (RayPlants(rays.clone()), CanopyVolumes(canopy.clone()))
 }
 
 /// Offers the layer's plants and canopy to the ray scene while it is shown, and takes them back while hidden.
@@ -381,7 +529,7 @@ fn take_back(world: &mut World, entity: Entity) {
 
 /// The stored layers of a scene and the wants made for them.
 #[derive(Default)]
-struct Wants {
+pub(crate) struct Wants {
     /// Each layer's entity and what is held for it.
     held: HashMap<Entity, Held>,
     /// Whether each layer's wants were made as composed plants (its `virtual_geometry`).
@@ -458,6 +606,7 @@ impl Wants {
                 self.held.get(entity).is_none_or(|held| {
                     held.key != *key
                         || held.shown != is_shown(world, *entity)
+                        || held.casts != casts_shadows(rows)
                         || !held
                             .ends
                             .iter()
@@ -504,6 +653,11 @@ impl Wants {
 
     /// Makes the wants of new and changed layers, puts them on the layers' entities, and lets
     /// go of the ones of layers that are gone. The layers' wants, for the publisher.
+    #[cfg(test)]
+    pub(crate) fn offer_to(&mut self, world: &mut World) {
+        self.apply(world);
+    }
+
     fn apply(&mut self, world: &mut World) -> Vec<Layer> {
         let bound = Self::bound(world);
         let near = near_geometry_on();
@@ -553,12 +707,42 @@ impl Wants {
                 let ends = ends_of(&rows);
                 let ends_changed = held.ends != ends;
                 if ends_changed {
-                    held.offers = offers_of(cells, plants, &types, &ends, &held.wants);
+                    let file = stream_of(world, entity);
+                    held.offered =
+                        Offered::new((cells, plants, key), &types, &ends, &held.wants, file);
                     held.ends = ends;
                 }
-                if held.shown != shown || ends_changed {
+                let casts = casts_shadows(&rows);
+                if held.shown != shown || ends_changed || held.casts != casts {
                     held.shown = shown;
-                    offer(world, entity, &held.offers, shown);
+                    held.casts = casts;
+                    offer(world, entity, &held.offered.offers, shown && casts);
+                }
+                continue;
+            }
+            // The same types with other plants in (an edit, or cells that came or went): the
+            // wants stand, and what is offered is made of the plants there are now.
+            if let Some(held) = self
+                .held
+                .get_mut(&entity)
+                .filter(|held| Arc::ptr_eq(&held.types, &types))
+            {
+                let casts = casts_shadows(&rows);
+                held.key = key;
+                let (ends, file) = (ends_of(&rows), stream_of(world, entity));
+                if held.ends == ends && held.offered.streams(file.as_ref()) {
+                    held.offered.follow((cells, plants, key), &types, &ends);
+                } else {
+                    // An edit: records of a cell may differ, so all of it is baked again.
+                    held.offered =
+                        Offered::new((cells, plants, key), &types, &ends, &held.wants, file);
+                    held.ends = ends;
+                }
+                held.shown = shown;
+                held.casts = casts;
+                offer(world, entity, &held.offered.offers, shown && casts);
+                if near_changed || composed_changed {
+                    set_near(world, entity, near.then_some(&types), composed);
                 }
                 continue;
             }
@@ -580,16 +764,20 @@ impl Wants {
                 self.start_switch(world, entity);
             }
             let ends = ends_of(&rows);
-            let offers = offers_of(cells, plants, &types, &ends, &wants);
-            offer(world, entity, &offers, shown);
+            let file = stream_of(world, entity);
+            let offered = Offered::new((cells, plants, key), &types, &ends, &wants, file);
+            let casts = casts_shadows(&rows);
+            offer(world, entity, &offered.offers, shown && casts);
             self.held.insert(
                 entity,
                 Held {
                     key,
+                    types: Arc::clone(&types),
                     wants,
                     ends,
-                    offers,
+                    offered,
                     shown,
+                    casts,
                 },
             );
         }
@@ -619,6 +807,8 @@ pub struct FoliageHostPart {
     findings: crate::settings_findings::SettingsFindings,
     /// What the Problems panel says about layers of many small virtual-geometry plants.
     small_vg: crate::small_vg_findings::SmallVgLayers,
+    /// The selected plants, for the editor's selection mask.
+    selection: SelectionGather,
 }
 
 impl FoliageHostPart {
@@ -633,22 +823,26 @@ impl RenderHostPart for FoliageHostPart {
         device: &Arc<wgpu::Device>,
         mirror: &GpuMirrorHandle,
     ) -> Vec<Box<dyn SceneDerivation>> {
-        vec![Box::new(TypeAtlasPublisher {
-            layers: Arc::clone(&self.layers),
-            mirror: mirror.clone(),
-            buffer: allocate(device, 1),
-            rows: 1,
-            epoch: 1,
-            generation: 1,
-            written: None,
-            layer_rows: LayerRows {
-                buffer: allocate_words(device, 2),
-                words: 2,
+        let selected = SelectedPublisher::new(device, Arc::clone(&self.selection.shared));
+        vec![
+            Box::new(selected),
+            Box::new(TypeAtlasPublisher {
+                layers: Arc::clone(&self.layers),
+                mirror: mirror.clone(),
+                buffer: allocate(device, 1),
+                rows: 1,
                 epoch: 1,
                 generation: 1,
                 written: None,
-            },
-        })]
+                layer_rows: LayerRows {
+                    buffer: allocate_words(device, 2),
+                    words: 2,
+                    epoch: 1,
+                    generation: 1,
+                    written: None,
+                },
+            }),
+        ]
     }
 
     fn prepare_frame(&mut self, scene: &SharedScene) {
@@ -665,6 +859,7 @@ impl RenderHostPart for FoliageHostPart {
             let store = scene.read();
             // Before the early return: it has its own, which also sees a Clade become resident.
             self.small_vg.update(&store.world);
+            self.selection.update(&store.world);
             // A world with no change tracker reads revision 0: always compare.
             let now = (store.world.revision(), near_geometry_on());
             let unchanged =
@@ -730,6 +925,30 @@ mod tests {
             ),
             ..Default::default()
         }
+    }
+
+    /// Cells that come and go are other plants of the same types: the wants and their atlases
+    /// stand, and the ray scene gets the plants there are now.
+    #[test]
+    fn other_plants_of_the_same_types_keep_their_wants() {
+        let mut world = World::new();
+        let entity = world.spawn();
+        world.insert(entity, layer(11, &["assets/tree.mesh"]));
+        let mut wants = Wants::default();
+        wants.apply(&mut world);
+        let held = world.get::<ImpostorWants>(entity).expect("wants").0[0].clone();
+        let offered = world.get::<RayPlants>(entity).expect("offered").0.clone();
+
+        let mut volume = world.get_mut::<FoliageVolume>(entity).expect("layer");
+        volume.key = StoredLayerKey(12);
+        drop(volume);
+        assert!(wants.differs(&world));
+        wants.apply(&mut world);
+        let now = &world.get::<ImpostorWants>(entity).expect("wants").0[0];
+        assert!(now.is(&held), "the same want");
+        let ray = &world.get::<RayPlants>(entity).expect("offered").0;
+        assert!(!Arc::ptr_eq(ray, &offered), "made of the plants there are");
+        assert!(!wants.differs(&world));
     }
 
     #[test]

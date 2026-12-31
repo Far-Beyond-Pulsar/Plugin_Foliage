@@ -31,7 +31,7 @@ impl Squall {
 
 /// `seconds` later for the gust on `instance`.
 pub(crate) fn go_on(world: &mut World, instance: Entity, seconds: f32) {
-    let Some(mut squall) = world.get::<Squall>(instance).map(|squall| *squall) else {
+    let Some(mut squall) = world.get::<Squall>(instance).copied() else {
         return;
     };
     if squall.go_on(seconds) {

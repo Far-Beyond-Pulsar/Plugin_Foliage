@@ -1,12 +1,20 @@
 //! What the foliage plugin registers for a game (and the editor): every
 //! runtime contribution, grouped by the engine seam it plugs into.
 
+#[cfg(feature = "gpu")]
+use std::ops::ControlFlow;
+
+#[cfg(feature = "gpu")]
+use engine_backend::scene::game_hooks::TickPhaseRegistration;
 use engine_backend::scene::level_rules::LevelSingletonRegistration;
+#[cfg(feature = "gpu")]
+use engine_backend::scene::level_streaming::sources::AreaReadyRegistration;
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
 use foliage_component::{
     BLADES_PLANT_KIND, BLOCKS_PLANT_KIND, FoliageVolume, MESH_PLANT_KIND, PlantKindRegistration,
     WIND_CLASS_NAME, WindComponent,
 };
+use helio_component::asset_component::AssetLoaderRegistration;
 use helio_foliage_api::FoliageKind;
 use pulsar_world_registry::{System, systems::COMPONENTS};
 
@@ -20,6 +28,13 @@ const WIND: System = System::new("pulsar.foliage.wind", foliage_component::step)
 #[cfg(feature = "gpu")]
 const TRODDEN: System =
     System::new("pulsar.foliage.trodden", foliage_component::trodden::step).after(&[COMPONENTS]);
+
+#[cfg(not(all(feature = "gpu", not(feature = "editor"))))]
+use foliage_component::stored::load as STORED_LOADER;
+/// A game reads a layer by distance. The editor, which edits every plant, reads it whole, and so
+/// does a server, which draws none.
+#[cfg(all(feature = "gpu", not(feature = "editor")))]
+use foliage_component::stored::load_by_distance as STORED_LOADER;
 
 /// Everything the plugin registers for a game (and the editor).
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
@@ -43,6 +58,49 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
             systems: &[TRODDEN],
             ..ClassSpec::default()
         });
+
+    // ── Stored plants ───────────────────────────────────────────────────────
+
+    // A stored layer's file decodes on a SceneDB worker; the binding hands the
+    // finished layer to the component on the frame thread.
+    foliage_component::stored::register_binding();
+    p.add(AssetLoaderRegistration {
+        origin: p.origin(),
+        kind: foliage_component::STORED_FOLIAGE_ASSET_KIND,
+        // A game reads a layer by distance; the editor, which edits every plant, reads it whole.
+        load: STORED_LOADER,
+        size: Some(foliage_component::stored::payload_size),
+        compose: None,
+    });
+
+    // A game reads the cells near its viewers and bodies, before anything asks
+    // what stands on the ground, and a teleport waits for them.
+    #[cfg(feature = "gpu")]
+    {
+        p.add(TickPhaseRegistration {
+            origin: p.origin(),
+            name: "foliage.stored",
+            before_systems: Some(|_delta_seconds| {
+                Box::new(|world| {
+                    foliage_component::stored::step(world);
+                    ControlFlow::Break(())
+                })
+            }),
+            after_scripts: None,
+        });
+        p.add(AreaReadyRegistration {
+            origin: p.origin(),
+            name: "foliage.stored",
+            is_ready: foliage_component::stored::is_ready,
+        });
+    }
+
+    // Its trunks and rocks, for what collides and what walks.
+    p.add(pulsar_solids::SolidsRegistration {
+        origin: p.origin(),
+        name: "foliage.stored",
+        sources: foliage_component::solid::sources,
+    });
 
     // ── Plant kinds ─────────────────────────────────────────────────────────
 

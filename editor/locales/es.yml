@@ -1,7 +1,11 @@
 # foliage plugin, level editor UI - es
 
 LevelEditor.Create.Wind: "Viento"
-LevelEditor.FoliagePanel.NoTypes: "Todavía no hay plantas que pintar. Convierte árboles o añade un volumen de vegetación con archivo."
+LevelEditor.FoliagePanel.NoTypes: "Aún no hay plantas que pintar. Añade un volumen de vegetación y una malla, o convierte árboles."
+LevelEditor.FoliagePanel.HostOnly: "Otro equipo escribe los archivos de este proyecto compartido y este nivel no está aquí en una sesión de edición compartida, así que su vegetación no se puede editar."
+LevelEditor.FoliagePanel.NewVolume: "Nuevo volumen de vegetación"
+LevelEditor.FoliagePanel.NewVolumeTip: "Añade un volumen con un archivo de vegetación vacío junto al nivel. Al deshacer, el archivo se conserva."
+LevelEditor.FoliagePanel.AddMesh: "Añadir malla…"
 LevelEditor.FoliagePanel.Section.Meshes: "Mallas"
 LevelEditor.FoliagePanel.Search: "Buscar mallas…"
 LevelEditor.FoliagePanel.NoSearchResults: "Ninguna malla coincide con la búsqueda."
@@ -9,6 +13,12 @@ LevelEditor.FoliagePanel.Convert: "Convertir árboles en volúmenes de vegetaci�
 LevelEditor.FoliagePanel.ConvertTip: "Convierte los objetos de plantas seleccionados (todos, si no hay selección) en volúmenes de vegetación almacenados. Se puede deshacer; los archivos se conservan."
 LevelEditor.FoliagePanel.EraseDensity: "Densidad de borrado"
 LevelEditor.FoliagePanel.PaintDensity: "Densidad de pintura"
+LevelEditor.FoliagePanel.Section.AlongSpline: "A lo largo de spline"
+LevelEditor.FoliagePanel.AlongSpline.Place: "Colocar en la spline"
+LevelEditor.FoliagePanel.AlongSpline.PlaceTip: "Coloca las mallas elegidas cada pocos metros sobre el suelo, a lo largo de la spline del objeto seleccionado. Un paso de deshacer."
+LevelEditor.FoliagePanel.AlongSpline.Spacing: "Separación"
+LevelEditor.FoliagePanel.AlongSpline.Offset: "Desplazamiento lateral"
+LevelEditor.FoliagePanel.AlongSpline.Jitter: "Variación lateral"
 LevelEditor.FoliagePanel.Section.BrushOptions: "Opciones del pincel"
 LevelEditor.FoliagePanel.Title: "Vegetación"
 LevelEditor.FoliagePanel.Tool.Erase: "Borrar"
@@ -25,6 +35,7 @@ Foliage.Wind.Disabled: "El WindComponent de %{object} está desactivado, así qu
 LevelEditor.Undo.ConvertFoliage: "Convertir árboles en vegetación"
 LevelEditor.Undo.EraseFoliage: "Borrar vegetación"
 LevelEditor.Undo.PaintFoliage: "Pintar vegetación"
+LevelEditor.Undo.AddFoliageMesh: "Añadir malla de vegetación"
 
 LevelEditor.Terrain.NavigationHint: "Esculpe el terreno de vóxeles con la herramienta Esculpir vóxeles. Los botones derecho y central navegan por el visor."
 LevelEditor.Terrain.Status: "Terreno · crea un mundo de vóxeles o gestiona la vegetación"

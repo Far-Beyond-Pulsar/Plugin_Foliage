@@ -11,44 +11,13 @@
 //! Grass and other ground cover are not stored: they are placed on the GPU
 //! around the camera (`helio-pass-foliage-place`).
 //!
-//! # File layout
-//!
-//! Little endian, in order: the header ([`HEADER_BYTES`]), the type table,
-//! zero padding to a multiple of 16, the cell table ([`STORED_CELL_BYTES`]
-//! each), the instance records (16 bytes each, so a reader can hand them to
-//! the GPU as they are), and an FNV-1a 64 checksum of everything before it.
-//! Instances of a cell are contiguous and sorted by type.
-//!
-//! # Versions
-//!
-//! A type table entry of version 1 is a mesh plant: mesh, materials, radius, height.
-//! Version 2 ([`STORED_VERSION_KINDS`]) names the plant's kind and gives that kind's
-//! parameters as a sized blob: kind id (text), blob length, blob. The one kind read
-//! today is [`MESH_KIND`], whose blob is a version 1 entry, so a version 1 file reads
-//! as mesh plants. An unknown kind refuses the file. Everything else is the same in
-//! both.
-//!
-//! Version 3 ([`STORED_VERSION_FORMS`]) is version 2 whose cells may hold plants of another
-//! [`StoredForm`](crate::StoredForm) than the old one. [`StoredFoliage::encode`] writes it
-//! only for a layer with such a cell, else version 1.
+//! The file's layout and versions are in [`crate::stored_file`].
 
 use bytemuck::{Pod, Zeroable};
 
 use crate::stored_record::pack;
 use crate::{placed_instance, PlacedInstance, StoredForm, StoredInstance};
 
-/// First eight bytes of a stored foliage file.
-pub const STORED_MAGIC: [u8; 8] = *b"PULFOLI\0";
-/// The file format of a layer whose plants all stand upright.
-pub const STORED_VERSION: u32 = 1;
-/// The newer format this crate also reads: a type table of plant kinds.
-pub const STORED_VERSION_KINDS: u32 = 2;
-/// The format of a layer with plants of other forms.
-pub const STORED_VERSION_FORMS: u32 = 3;
-/// The kind id of a mesh plant, the only kind a version 1 file holds.
-pub const MESH_KIND: &str = "mesh";
-/// Bytes before the type table.
-pub const HEADER_BYTES: usize = 32;
 /// Bytes of one cell in the file and on the GPU.
 pub const STORED_CELL_BYTES: usize = 32;
 /// Edge of a cell in metres, unless a writer picks another.
@@ -102,37 +71,6 @@ pub struct StoredFoliage {
     pub cells: Vec<StoredCell>,
     pub instances: Vec<StoredInstance>,
 }
-
-/// Why a file was refused.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum StoredError {
-    NotStoredFoliage,
-    Version(u32),
-    Truncated,
-    Checksum,
-    /// A count or index that points outside the file.
-    Corrupt(&'static str),
-    /// A type of a plant kind this build does not know.
-    Kind(String),
-}
-
-impl std::fmt::Display for StoredError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NotStoredFoliage => write!(f, "not a stored foliage file"),
-            Self::Version(v) => write!(
-                f,
-                "stored foliage version {v} is not supported (this reads {STORED_VERSION} to {STORED_VERSION_FORMS})"
-            ),
-            Self::Truncated => write!(f, "the stored foliage file ends early"),
-            Self::Checksum => write!(f, "the stored foliage file is damaged (checksum)"),
-            Self::Corrupt(what) => write!(f, "the stored foliage file is damaged: {what}"),
-            Self::Kind(kind) => write!(f, "the stored foliage file has plants of a kind this build does not know: '{kind}'"),
-        }
-    }
-}
-
-impl std::error::Error for StoredError {}
 
 impl StoredFoliage {
     /// Groups `placed` into cells of `cell_edge` metres and packs them.
@@ -247,225 +185,22 @@ impl StoredFoliage {
         self.cells.iter().map(|cell| cell.count as usize).sum()
     }
 
-    /// The file's bytes.
-    pub fn encode(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(
-            HEADER_BYTES + self.cells.len() * STORED_CELL_BYTES + self.instances.len() * 16 + 64,
-        );
-        bytes.extend_from_slice(&STORED_MAGIC);
-        let forms = self
-            .cells
-            .iter()
-            .any(|cell| cell.form() != StoredForm::Tilted);
-        let version = if forms {
-            STORED_VERSION_FORMS
-        } else {
-            STORED_VERSION
-        };
-        bytes.extend_from_slice(&version.to_le_bytes());
-        bytes.extend_from_slice(&self.cell_edge.to_le_bytes());
-        bytes.extend_from_slice(&(self.types.len() as u32).to_le_bytes());
-        bytes.extend_from_slice(&(self.cells.len() as u32).to_le_bytes());
-        bytes.extend_from_slice(&(self.instances.len() as u32).to_le_bytes());
-        bytes.extend_from_slice(&0u32.to_le_bytes());
-        debug_assert_eq!(bytes.len(), HEADER_BYTES);
-        for t in &self.types {
-            if forms {
-                write_text(&mut bytes, MESH_KIND);
-                bytes.extend_from_slice(
-                    &((t.mesh.len() + t.materials.len() + 16) as u32).to_le_bytes(),
-                );
+    /// How many plants there are of each type, in the types' order. A plant of a type the layer
+    /// lacks is not counted.
+    pub fn kind_counts(&self) -> Vec<u32> {
+        let mut counts = vec![0u32; self.types.len()];
+        let records = self.cells.iter().flat_map(|c| c.records(&self.instances));
+        for plant in records {
+            if let Some(count) = counts.get_mut(usize::from(plant.kind)) {
+                *count += 1;
             }
-            write_text(&mut bytes, &t.mesh);
-            write_text(&mut bytes, &t.materials);
-            bytes.extend_from_slice(&t.radius.to_le_bytes());
-            bytes.extend_from_slice(&t.height.to_le_bytes());
         }
-        bytes.resize(bytes.len().next_multiple_of(16), 0);
-        bytes.extend_from_slice(bytemuck::cast_slice(&self.cells));
-        bytes.extend_from_slice(bytemuck::cast_slice(&self.instances));
-        let sum = fnv1a(&bytes);
-        bytes.extend_from_slice(&sum.to_le_bytes());
-        bytes
+        counts
     }
-
-    /// Reads a file, refusing anything damaged.
-    pub fn decode(bytes: &[u8]) -> Result<Self, StoredError> {
-        if bytes.len() < HEADER_BYTES + 8 {
-            return Err(if bytes.starts_with(&STORED_MAGIC) {
-                StoredError::Truncated
-            } else {
-                StoredError::NotStoredFoliage
-            });
-        }
-        if bytes[..8] != STORED_MAGIC {
-            return Err(StoredError::NotStoredFoliage);
-        }
-        let mut at = Reader { bytes, at: 8 };
-        let version = at.u32()?;
-        if !(STORED_VERSION..=STORED_VERSION_FORMS).contains(&version) {
-            return Err(StoredError::Version(version));
-        }
-        let cell_edge = f32::from_bits(at.u32()?);
-        let type_count = at.u32()? as usize;
-        let cell_count = at.u32()? as usize;
-        let instance_count = at.u32()? as usize;
-        at.u32()?;
-        if !(cell_edge.is_finite() && cell_edge > 0.0) {
-            return Err(StoredError::Corrupt("cell edge"));
-        }
-        let (body, sum) = bytes.split_at(bytes.len() - 8);
-        if fnv1a(body).to_le_bytes() != sum {
-            return Err(StoredError::Checksum);
-        }
-        let mut at = Reader {
-            bytes: body,
-            at: HEADER_BYTES,
-        };
-        let mut types = Vec::with_capacity(type_count.min(4096));
-        for _ in 0..type_count {
-            types.push(if version == STORED_VERSION {
-                at.mesh_type()?
-            } else {
-                at.kind_type()?
-            });
-        }
-        at.at = at.at.next_multiple_of(16);
-        let cells_end = at
-            .at
-            .checked_add(
-                cell_count
-                    .checked_mul(STORED_CELL_BYTES)
-                    .ok_or(StoredError::Truncated)?,
-            )
-            .ok_or(StoredError::Truncated)?;
-        let instances_end = cells_end
-            .checked_add(
-                instance_count
-                    .checked_mul(16)
-                    .ok_or(StoredError::Truncated)?,
-            )
-            .ok_or(StoredError::Truncated)?;
-        if instances_end != body.len() {
-            return Err(StoredError::Truncated);
-        }
-        let cells: Vec<StoredCell> = copy_pod(&body[at.at..cells_end]);
-        let instances: Vec<StoredInstance> = copy_pod(&body[cells_end..instances_end]);
-        let newest = if version == STORED_VERSION_FORMS {
-            StoredForm::Free
-        } else {
-            StoredForm::Tilted
-        };
-        let mut next = 0u32;
-        for cell in &cells {
-            if cell.form_bits() > newest as u32 {
-                return Err(StoredError::Corrupt(
-                    "a cell's plants are of a form this version lacks",
-                ));
-            }
-            if cell.first_slot() != next {
-                return Err(StoredError::Corrupt("cells are not contiguous"));
-            }
-            next = cell.end_slot().ok_or(StoredError::Corrupt("cell count"))?;
-        }
-        if next as usize != instances.len() {
-            return Err(StoredError::Corrupt("cells do not cover the instances"));
-        }
-        if cells
-            .iter()
-            .flat_map(|cell| cell.records(&instances))
-            .any(|i| i.kind as usize >= types.len())
-        {
-            return Err(StoredError::Corrupt(
-                "an instance names a type the file lacks",
-            ));
-        }
-        Ok(Self {
-            cell_edge,
-            types,
-            cells,
-            instances,
-        })
-    }
-}
-
-fn write_text(bytes: &mut Vec<u8>, text: &str) {
-    bytes.extend_from_slice(&(text.len() as u32).to_le_bytes());
-    bytes.extend_from_slice(text.as_bytes());
-}
-
-/// Copies `bytes` into a vector of `T` (the source may not be aligned).
-fn copy_pod<T: Pod>(bytes: &[u8]) -> Vec<T> {
-    let mut out = vec![T::zeroed(); bytes.len() / std::mem::size_of::<T>()];
-    bytemuck::cast_slice_mut::<T, u8>(&mut out).copy_from_slice(bytes);
-    out
-}
-
-struct Reader<'a> {
-    bytes: &'a [u8],
-    at: usize,
-}
-
-impl Reader<'_> {
-    fn u32(&mut self) -> Result<u32, StoredError> {
-        let end = self.at.checked_add(4).ok_or(StoredError::Truncated)?;
-        let word = self.bytes.get(self.at..end).ok_or(StoredError::Truncated)?;
-        self.at = end;
-        Ok(u32::from_le_bytes(word.try_into().expect("four bytes")))
-    }
-
-    /// A mesh plant's parameters.
-    fn mesh_type(&mut self) -> Result<StoredType, StoredError> {
-        let mesh = self.text()?;
-        let materials = self.text()?;
-        let radius = f32::from_bits(self.u32()?);
-        let height = f32::from_bits(self.u32()?);
-        Ok(StoredType {
-            mesh,
-            materials,
-            radius,
-            height,
-        })
-    }
-
-    /// A version 2 or 3 type: kind id, blob length, the kind's parameters.
-    fn kind_type(&mut self) -> Result<StoredType, StoredError> {
-        let kind = self.text()?;
-        let len = self.u32()? as usize;
-        let end = self.at.checked_add(len).ok_or(StoredError::Truncated)?;
-        let blob = self.bytes.get(self.at..end).ok_or(StoredError::Truncated)?;
-        self.at = end;
-        if kind != MESH_KIND {
-            return Err(StoredError::Kind(kind));
-        }
-        let mut params = Reader { bytes: blob, at: 0 };
-        let mesh = params.mesh_type()?;
-        if params.at != blob.len() {
-            return Err(StoredError::Corrupt("mesh type parameters"));
-        }
-        Ok(mesh)
-    }
-
-    fn text(&mut self) -> Result<String, StoredError> {
-        let len = self.u32()? as usize;
-        let end = self.at.checked_add(len).ok_or(StoredError::Truncated)?;
-        let text = self.bytes.get(self.at..end).ok_or(StoredError::Truncated)?;
-        self.at = end;
-        String::from_utf8(text.to_vec()).map_err(|_| StoredError::Corrupt("text is not UTF-8"))
-    }
-}
-
-fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf29ce484222325u64;
-    for &byte in bytes {
-        hash ^= byte as u64;
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    hash
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::SCALE_STEPS;
 
@@ -493,7 +228,7 @@ mod tests {
         ]
     }
 
-    fn forest() -> StoredFoliage {
+    pub(crate) fn forest() -> StoredFoliage {
         let mut placed = Vec::new();
         for i in 0..500 {
             let f = i as f64;
@@ -505,13 +240,6 @@ mod tests {
             ));
         }
         StoredFoliage::build(128.0, types(), placed)
-    }
-
-    #[test]
-    fn a_file_reads_back_as_written() {
-        let forest = forest();
-        let read = StoredFoliage::decode(&forest.encode()).unwrap();
-        assert_eq!(read, forest);
     }
 
     #[test]
@@ -567,150 +295,5 @@ mod tests {
             assert!(kinds.windows(2).all(|k| k[0] <= k[1]), "sorted by type");
             assert!(cell.top_y >= cell.max_y);
         }
-    }
-
-    #[test]
-    fn the_same_input_gives_the_same_file() {
-        assert_eq!(forest().encode(), forest().encode());
-    }
-
-    #[test]
-    fn records_start_on_sixteen_bytes() {
-        let bytes = forest().encode();
-        let cells = forest().cells.len();
-        let records_at = bytes.len() - 8 - forest().instances.len() * 16;
-        assert_eq!(records_at % 16, 0);
-        assert_eq!((records_at - cells * STORED_CELL_BYTES) % 16, 0);
-    }
-
-    #[test]
-    fn damage_is_refused() {
-        let good = forest().encode();
-        assert_eq!(
-            StoredFoliage::decode(b"nope"),
-            Err(StoredError::NotStoredFoliage)
-        );
-        assert_eq!(
-            StoredFoliage::decode(&good[..good.len() - 20]),
-            Err(StoredError::Checksum)
-        );
-        let mut flipped = good.clone();
-        let middle = flipped.len() / 2;
-        flipped[middle] ^= 0x40;
-        assert_eq!(StoredFoliage::decode(&flipped), Err(StoredError::Checksum));
-        let mut other = good.clone();
-        other[8] = 9;
-        assert_eq!(StoredFoliage::decode(&other), Err(StoredError::Version(9)));
-        assert_eq!(
-            StoredFoliage::decode(&good[..20]),
-            Err(StoredError::Truncated)
-        );
-    }
-
-    #[test]
-    fn an_empty_layer_is_a_valid_file() {
-        let empty = StoredFoliage::build(128.0, types(), []);
-        assert_eq!(StoredFoliage::decode(&empty.encode()).unwrap(), empty);
-    }
-
-    /// `forest` as a version 2 file whose types are of `kind`, with `extra` bytes after each
-    /// mesh type's parameters.
-    fn as_version_2(forest: &StoredFoliage, kind: &str, extra: &[u8]) -> Vec<u8> {
-        let v1 = forest.encode();
-        let mut bytes = v1[..HEADER_BYTES].to_vec();
-        bytes[8..12].copy_from_slice(&STORED_VERSION_KINDS.to_le_bytes());
-        for t in &forest.types {
-            let mut params = Vec::new();
-            write_text(&mut params, &t.mesh);
-            write_text(&mut params, &t.materials);
-            params.extend_from_slice(&t.radius.to_le_bytes());
-            params.extend_from_slice(&t.height.to_le_bytes());
-            params.extend_from_slice(extra);
-            write_text(&mut bytes, kind);
-            bytes.extend_from_slice(&(params.len() as u32).to_le_bytes());
-            bytes.extend_from_slice(&params);
-        }
-        bytes.resize(bytes.len().next_multiple_of(16), 0);
-        bytes.extend_from_slice(bytemuck::cast_slice(&forest.cells));
-        bytes.extend_from_slice(bytemuck::cast_slice(&forest.instances));
-        let sum = fnv1a(&bytes);
-        bytes.extend_from_slice(&sum.to_le_bytes());
-        bytes
-    }
-
-    #[test]
-    fn a_version_2_file_of_mesh_plants_reads_like_its_version_1() {
-        let forest = forest();
-        assert_eq!(
-            StoredFoliage::decode(&as_version_2(&forest, MESH_KIND, &[])),
-            Ok(forest)
-        );
-    }
-
-    #[test]
-    fn a_version_2_file_of_an_unknown_kind_or_blob_is_refused() {
-        let forest = forest();
-        assert_eq!(
-            StoredFoliage::decode(&as_version_2(&forest, "blades", &[])),
-            Err(StoredError::Kind("blades".into()))
-        );
-        assert_eq!(
-            StoredFoliage::decode(&as_version_2(&forest, MESH_KIND, &[0; 4])),
-            Err(StoredError::Corrupt("mesh type parameters"))
-        );
-    }
-
-    /// A file from before the forms, leaning plants included: the bytes read as they always did, and
-    /// each plant is posed by the old order.
-    #[test]
-    fn an_old_files_leaning_plants_read_as_they_were_written() {
-        let mut forest = forest();
-        for (i, record) in forest.instances.iter_mut().enumerate() {
-            record.tilt = [(i % 255) as u8 as i8, (i * 7 % 255) as u8 as i8];
-        }
-        let bytes = forest.encode();
-        assert_eq!(bytes[8..12], STORED_VERSION.to_le_bytes());
-        let read = StoredFoliage::decode(&bytes).unwrap();
-        assert_eq!(read, forest);
-        assert_eq!(read.encode(), bytes);
-        for (record, placed) in read.instances.iter().zip(read.iter_placed()) {
-            let tilt = record
-                .tilt
-                .map(|t| (f32::from(t) / 127.0 * 30.0).to_radians());
-            let yaw = f32::from(record.yaw) / 65536.0 * std::f32::consts::TAU;
-            let turn = glam::Quat::from_euler(glam::EulerRot::XYZ, tilt[0], yaw, tilt[1]);
-            let want = glam::Mat3::from_quat(turn) * (f32::from(record.scale) / SCALE_STEPS);
-            assert!(placed.matrix().abs_diff_eq(want, 1e-5));
-        }
-    }
-
-    #[test]
-    fn an_old_version_with_a_newer_form_is_refused() {
-        let mut forest = forest();
-        forest.cells[0].first = StoredCell::pack_first(StoredForm::Slope, 0);
-        let mut bytes = forest.encode();
-        assert!(StoredFoliage::decode(&bytes).is_ok());
-        bytes[8..12].copy_from_slice(&STORED_VERSION_KINDS.to_le_bytes());
-        let end = bytes.len() - 8;
-        let sum = fnv1a(&bytes[..end]);
-        bytes[end..].copy_from_slice(&sum.to_le_bytes());
-        assert_eq!(
-            StoredFoliage::decode(&bytes),
-            Err(StoredError::Corrupt(
-                "a cell's plants are of a form this version lacks"
-            ))
-        );
-    }
-
-    #[test]
-    fn a_type_the_file_lacks_is_refused() {
-        let mut forest = forest();
-        forest.instances[3].kind = 9;
-        assert_eq!(
-            StoredFoliage::decode(&forest.encode()),
-            Err(StoredError::Corrupt(
-                "an instance names a type the file lacks"
-            ))
-        );
     }
 }

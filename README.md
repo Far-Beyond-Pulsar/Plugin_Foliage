@@ -66,6 +66,14 @@ procedural types down that have `receives_interaction` on. No component is neede
 - Not done: stored plants (ferns, bushes) are not pressed, trails are not saved with the game, and on ground that itself
   moves (a turning planet) a trail stays behind.
 
+## Solid plants
+
+- Stored trees and rocks are solid (`component/src/solid`): the volume is a `pulsar_solids` source, so physics, shots and
+  NPCs meet its trunks and rocks, and this plugin knows no physics.
+- What of a mesh is solid is worked out from the mesh itself: closed outlines 8 cm thick or more, never leaves.
+- `solid` switches it for the volume, `solid_kinds` for single kinds.
+- Not done: a game cannot cut a tree down, a hit names no surface type, and NPCs on planets do not know the trees.
+
 ## Editing stored plants
 
 New, not yet verified by a build or run (design and limits: Pulsar-Native's `.agents/FOLIAGE_VOLUME_PLAN.md`, V4).
@@ -81,6 +89,9 @@ New, not yet verified by a build or run (design and limits: Pulsar-Native's `.ag
   hold (a volume takes only the types its file already has, so one with no file cannot be painted), and how each is
   scattered is the volume's `brush_rules`. A box select takes the plants inside it, and the gizmo moves, turns and
   scales them as one group.
+- "Place Along Spline" sets one of the chosen meshes down every **Spacing** metres of the selected object's spline
+  (`splines_api`, an optional requirement), moved sideways by **Side Offset** and a random **Side Jitter**, on the
+  ground under it. It uses the brush's rules and is one undo step. It compiles; its tests and the editor flow have not been run.
 - "Convert trees to foliage volumes" turns the selected plant objects (all, with nothing selected) into one file
   and one volume per category. Undoing it leaves the files.
 

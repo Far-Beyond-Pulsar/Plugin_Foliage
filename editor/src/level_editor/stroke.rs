@@ -15,6 +15,10 @@ use super::{FoliageDomain, FoliageTool, domain};
 
 /// The brush's ray while the pointer moves over the viewport; anything else passes through.
 pub fn on_pointer(event: &ToolPointerEvent, ctx: &mut ToolModeContext) -> ToolPointerResult {
+    // The panel says why.
+    if !foliage_component::stored::plants_editable() {
+        return ToolPointerResult::PassThrough;
+    }
     let gesture = gesture_of(
         event,
         domain(ctx.state).stroking,
@@ -76,22 +80,7 @@ fn action_of(domain: &FoliageDomain, world: &World) -> Option<BrushAction> {
     match domain.tool {
         FoliageTool::Erase => Some(BrushAction::Erase(domain.erase_density.0)),
         FoliageTool::Paint | FoliageTool::Scatter => {
-            let strength = domain.paint_density.0;
-            let plants: Vec<BrushPlant> = foliage_component::stored::plant_meshes(world)
-                .into_iter()
-                .filter(|mesh| !domain.skipped.contains(mesh))
-                .map(|mesh| {
-                    let rule = foliage_component::stored::brush_rule(world, &mesh);
-                    BrushPlant {
-                        per_square_metre: rule.per_100_m2 * strength / 100.0,
-                        scale: (rule.scale_min.min(rule.scale_max), rule.scale_max),
-                        random_yaw: rule.random_yaw,
-                        align_to_normal: rule.align_to_normal,
-                        ground_offset: rule.ground_offset,
-                        mesh,
-                    }
-                })
-                .collect();
+            let plants = brush_plants(domain, world);
             (!plants.is_empty()).then(|| {
                 if domain.tool == FoliageTool::Scatter {
                     BrushAction::Scatter(plants)
@@ -102,6 +91,26 @@ fn action_of(domain: &FoliageDomain, world: &World) -> Option<BrushAction> {
         }
         FoliageTool::Replace => domain.selected.clone().map(BrushAction::Replace),
     }
+}
+
+/// The chosen meshes, each with its volume's brush rule at the panel's density.
+pub(super) fn brush_plants(domain: &FoliageDomain, world: &World) -> Vec<BrushPlant> {
+    let strength = domain.paint_density.0;
+    foliage_component::stored::plant_meshes(world)
+        .into_iter()
+        .filter(|mesh| !domain.skipped.contains(mesh))
+        .map(|mesh| {
+            let rule = foliage_component::stored::brush_rule(world, &mesh);
+            BrushPlant {
+                per_square_metre: rule.per_100_m2 * strength / 100.0,
+                scale: (rule.scale_min.min(rule.scale_max), rule.scale_max),
+                random_yaw: rule.random_yaw,
+                align_to_normal: rule.align_to_normal,
+                ground_offset: rule.ground_offset,
+                mesh,
+            }
+        })
+        .collect()
 }
 
 /// Whether a stroke is down, or has changed plants no undo step holds yet.

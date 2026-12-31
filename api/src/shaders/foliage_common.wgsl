@@ -55,7 +55,7 @@ struct FoliageTile {
     bounds_center: f32,
     bounds_half:   f32,
     state:         u32,
-    generation:    u32,
+    _pad:          u32,
 }
 
 /// Mirrors `GpuTileFrame` (Rust, 64 bytes): where a tile's blades stand.
@@ -193,6 +193,27 @@ fn foliage_tuft_scale(band: FoliageBand, d: f32, rank: f32) -> f32 {
     return w * fade * foliage_growth(d);
 }
 
+/// Metres from a tuft's middle to its outermost blades' roots.
+const FOLIAGE_TUFT_BASE: f32 = 0.03;
+
+/// The farthest any point of a tuft of `ty` stands from the tuft's root in still air, metres
+/// (what `tuft_blade` and `blade_spine` of the G-buffer shader make at most, grown by the
+/// bands, or a blocky blade's cubes, which step out as far and end half a cube past it).
+fn foliage_tuft_farthest(ty: FoliageType) -> f32 {
+    let scale = max(foliage_bands.growth_max, 1.0);
+    let height = 1.25 * max(ty.height_max, 0.0);
+    let curve = 1.4 * max(ty.curve, 0.0);
+    let lean = 1.25 * max(ty.lean_max, ty.lean_min);
+    let stands = length(vec2<f32>(1.0, lean + curve));
+    // A blade that lies over: shorter, and leaning much farther.
+    let lies = 0.6 * length(vec2<f32>(1.0, 2.5 * max(lean, 1.0) + curve));
+    let blade = height * select(stands, max(stands, lies), ty.fall_chance > 0.0);
+    // The far tuft as one shape is as wide as all of its blades.
+    let blades = f32(clamp(ty.blades_per_tuft >> 16u, 1u, 15u));
+    let spread = (FOLIAGE_TUFT_BASE + 0.25 * height * max(ty.lean_max, ty.lean_min)) * sqrt(blades);
+    return scale * (max(blade + FOLIAGE_TUFT_BASE, spread) + 2.0 * max(ty.width_min, ty.width_max));
+}
+
 /// A type's range end (`lod3`): a fifth of it fading out.
 fn foliage_type_reach(ty: FoliageType, d: f32) -> f32 {
     let end = select(1.0e30, ty.lod3, ty.lod3 > 0.0);
@@ -202,6 +223,18 @@ fn foliage_type_reach(ty: FoliageType, d: f32) -> f32 {
 /// The record's tile-local `(u, v)` (unorm16 each).
 fn foliage_blade_uv(blade: BladeInstance) -> vec2<f32> {
     return vec2<f32>(f32(blade.packed_pos & 0xffffu), f32(blade.packed_pos >> 16u)) * (1.0 / 65535.0);
+}
+
+/// A height offset as the record's f16 bits, to the nearest (ties to even), as
+/// `packing::f32_to_f16_bits`. `pack2x16float` may cut the last bits off instead, and does on
+/// DirectX 12: a blade 4 m from its tile's middle then stood up to 4 mm off the ground, not 2.
+fn foliage_height_bits(height: f32) -> u32 {
+    let bits = pack2x16float(vec2<f32>(height, 0.0)) & 0xffffu;
+    // The half-float the driver gave and the next one further from zero.
+    let under = abs(height) - abs(unpack2x16float(bits).x);
+    let over = abs(unpack2x16float(bits + 1u).x) - abs(height);
+    let next = under > over || (under == over && (bits & 1u) == 1u);
+    return select(bits, bits + 1u, next);
 }
 
 /// Its height offset from the tile's `bounds_center` (f16).

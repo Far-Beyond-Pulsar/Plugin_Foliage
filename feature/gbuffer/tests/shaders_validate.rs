@@ -273,6 +273,11 @@ fn the_foliage_shaders_validate() {
             &helio_pass_foliage_place::STORED_POINTS_SNIPPETS[..],
         ),
         (
+            "stored_selection.wgsl",
+            helio_pass_foliage_place::STORED_SELECTION_SOURCE,
+            &helio_pass_foliage_place::STORED_SELECTION_SNIPPETS[..],
+        ),
+        (
             "stored_near.wgsl",
             helio_pass_foliage_place::STORED_NEAR_SOURCE,
             &helio_pass_foliage_place::STORED_NEAR_SNIPPETS[..],

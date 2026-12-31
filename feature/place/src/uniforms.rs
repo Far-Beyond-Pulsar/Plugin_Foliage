@@ -115,9 +115,10 @@ pub struct FoliageCullUniforms {
     /// device's single-dimension limit.
     pub cluster_dispatch_width: u32,
 
-    /// Tallest `height_range[1]` over the registered types, in metres.
+    /// The height the cull's bounds allow for at least, in metres. The shader widens them for types
+    /// that are taller, lean farther or are bent farther by the frame's wind (`farthest_from_root`).
     pub max_foliage_height: f32,
-    /// Wind displacement extent used to dilate cull bounds — [`crate::DEFAULT_WPO_EXTENT_METERS`].
+    /// The wind displacement they allow for at least — [`crate::DEFAULT_WPO_EXTENT_METERS`].
     pub wpo_extent: f32,
 
     /// Reserved. Must be written as zero.
