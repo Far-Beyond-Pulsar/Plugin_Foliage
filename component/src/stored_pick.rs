@@ -210,10 +210,10 @@ impl StoredPickGrid {
         let mut t_in = t0;
         loop {
             let t_out = t_next[0].min(t_next[1]).min(t1);
-            if let Some(&i) = self.index.get(&cell) {
-                if let ControlFlow::Break(b) = visit(i, t_in, t_out) {
-                    return Some(b);
-                }
+            if let Some(&i) = self.index.get(&cell)
+                && let ControlFlow::Break(b) = visit(i, t_in, t_out)
+            {
+                return Some(b);
             }
             if t_out >= t1 {
                 return None;
@@ -236,13 +236,12 @@ impl StoredPickGrid {
         volume: &SelectionVolume,
         visit: &mut dyn FnMut(u32) -> ControlFlow<()>,
     ) {
-        if let Some((low, high)) = self.squares {
-            if self
+        if let Some((low, high)) = self.squares
+            && self
                 .query_block(volume, self.lo, self.hi, (low.y, high.y), visit)
                 .is_break()
-            {
-                return;
-            }
+        {
+            return;
         }
         for &(cell, low, high) in &self.leaning {
             if volume.relation(low, high) != VolumeRelation::Outside && visit(cell).is_break() {

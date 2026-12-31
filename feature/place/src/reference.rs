@@ -244,7 +244,7 @@ fn flat_point(band: &GpuFoliageBand, coord: [i32; 2], uv: [f32; 2], h: f32) -> [
 
 /// Evaluate candidate `index` of band `band_index`'s tile `coord` over `ground` (a
 /// tile-local `(u, v)` to its answer, `None` where there is no ground).
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub fn reference_candidate(
     uniforms: &PlaceUniforms,
     band: &GpuFoliageBand,
@@ -338,7 +338,7 @@ pub fn reference_candidate(
 ///
 /// Heights are stored as f16 offsets from the centre of the tile's ground range (every
 /// candidate's ground, accepted or not), so the reference takes the same centre.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 pub fn place_tile_reference(
     uniforms: &PlaceUniforms,
     band: &GpuFoliageBand,

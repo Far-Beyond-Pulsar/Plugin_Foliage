@@ -277,7 +277,7 @@ impl RenderPass for StoredSelectionPass {
             .pools
             .buffer(ctx, STORED_SELECTED.name())
             .map_or(1, |buffer| (buffer.size() / 16) as u32);
-        let slots = self.draw_slots.buffer(&ctx.device, rows).clone();
+        let slots = self.draw_slots.buffer(ctx.device, rows).clone();
         let count = draws.size() / DRAW_BYTES;
         let Some(mut pass) = ctx.render_cmds() else {
             return Ok(());
