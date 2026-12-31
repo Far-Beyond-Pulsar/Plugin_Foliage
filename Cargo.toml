@@ -24,7 +24,7 @@ dll = ["editor", "dep:plugin_editor_api", "plugin_editor_api/editor", "plugin_ed
 # The editor's registrations (the Foliage tool mode, the level wind's Create entry and World Settings section) and the
 # crates they need. A game links the root without it, so it takes no editor
 # dependency.
-editor = ["gpu", "dep:foliage_editor", "dep:pulsar_content", "dep:ui_level_editor", "dep:rust-i18n"]
+editor = ["gpu", "dep:foliage_editor", "dep:pulsar_content", "dep:asset_preparation", "dep:ui_level_editor", "dep:rust-i18n"]
 
 [dependencies]
 rust-i18n = { workspace = true, optional = true }
@@ -48,6 +48,8 @@ pulsar_settings = { workspace = true }
 helio-pass-foliage-place = { workspace = true, optional = true }
 # The reader of what a foliage file names.
 pulsar_content = { workspace = true, optional = true }
+# What packaging prepares for a layer's plants.
+asset_preparation = { workspace = true, optional = true }
 # The editor's extension points.
 ui_level_editor = { workspace = true, optional = true }
 
@@ -68,7 +70,7 @@ pulsar_events = { workspace = true }
 helio-scene-join = { workspace = true }
 wgpu = { workspace = true }
 bytemuck = { workspace = true }
-pollster = "=0.4.0"
+pollster = { workspace = true }
 glam = { workspace = true }
 # The render graph node tests (`tests/graph_node.rs`).
 helio-graph-asset = { workspace = true }

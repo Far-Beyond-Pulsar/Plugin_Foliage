@@ -28,11 +28,10 @@ helio-portal-api = { workspace = true }
 wgpu               = { workspace = true }
 bytemuck           = { workspace = true, features = ["derive"] }
 log                = { workspace = true }
-pulsar_scenedb = { workspace = true }
 
 [dev-dependencies]
 # The shaders validate without a GPU (tests/shaders_validate.rs).
-naga = { version = "31", features = ["wgsl-in"] }
+naga = { workspace = true, features = ["wgsl-in"] }
 helio-mats = { workspace = true, features = ["host-rows"] }
 helio-pass-foliage-place = { workspace = true, features = ["host-rows"] }
 # The pictures `tests/like_deferred_gpu.rs` compares.
@@ -41,4 +40,8 @@ helio-presets = { workspace = true }
 helio-mesh-host = { workspace = true }
 helio-light-host = { workspace = true }
 glam = { workspace = true }
-pollster = "0.4"
+pollster = { workspace = true }
+pulsar_scenedb = { workspace = true }
+
+[lints]
+workspace = true
