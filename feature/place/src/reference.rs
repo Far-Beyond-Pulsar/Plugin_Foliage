@@ -759,7 +759,8 @@ mod tests {
         };
         let table = bands();
         let records = |ty: GpuFoliageType| {
-            (0..24)
+            // Tiles spread over a square: many noise cells, not a line of a few.
+            (0..256)
                 .flat_map(|tile| {
                     let types = [ty];
                     place_tile_reference(
@@ -768,7 +769,7 @@ mod tests {
                         0,
                         &types,
                         &[],
-                        [tile, 3],
+                        [tile % 16 * 5, tile / 16 * 5],
                         &ground,
                     )
                     .blades
