@@ -1,4 +1,5 @@
 //!use gbuffer_output
+//!use frame_motion
 //!use frame_surface
 //!use helio_prelude
 //!use frame_wind
@@ -994,15 +995,6 @@ fn foliage_box_vertex(vertex_index: u32, instance_index: u32, eye_at: vec3<f32>,
 // the deferred pass leaves screen-space AO off it (dense blades overwhelm the kernel;
 // they carry their own height AO).
 
-fn foliage_velocity(clip_position: vec2<f32>, prev_clip: vec4<f32>) -> vec2<f32> {
-    let prev_ndc = prev_clip.xy / prev_clip.w;
-    let prev_pixel = vec2<f32>(
-        (prev_ndc.x * 0.5 + 0.5) * globals.screen_size.x,
-        (0.5 - prev_ndc.y * 0.5) * globals.screen_size.y,
-    );
-    return clip_position - prev_pixel;
-}
-
 @fragment
 fn fs_main(input: VertexOutput, @builtin(front_facing) front_facing: bool) -> GBufferOutput {
     if HELIO_VIEW_CLIP && helio_view_clipped(cameras[0].view_info.y, cameras[0].clip_plane, input.world_position) { discard; }
@@ -1093,9 +1085,9 @@ fn foliage_fragment(input: VertexOutput, front_facing: bool) -> GBufferOutput {
     if input.blocky == 0u {
         surface = surface_with_transmission(surface, albedo * globals.clock.z);
     }
-    // w: 1 where the blade moved by itself, in the wind or pushed aside
+    // Moving where the blade moved by itself, in the wind or pushed aside
     // (helio-pass-tsr MOTION_VECTORS); still, it moves with the camera.
-    let velocity = vec4<f32>(foliage_velocity(input.clip_position.xy, input.prev_clip_position), 0.0,
-        select(0.0, 1.0, input.moved > 0.0));
-    return gbuffer_output(surface, GBUFFER_TAG_OWN_OCCLUSION, velocity);
+    let motion = gbuffer_motion(cameras[0].proj, input.clip_position.xy, input.clip_position.z,
+        input.prev_clip_position, vec2<f32>(globals.screen_size), select(0u, 1u, input.moved > 0.0));
+    return gbuffer_output(surface, GBUFFER_TAG_OWN_OCCLUSION, motion);
 }
