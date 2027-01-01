@@ -102,7 +102,7 @@ pub struct StoredCullUniforms {
     /// pixels under which a Clade may draw as its proxy ([`crate::PROXY_MAX_ERROR_PIXELS`]).
     pub clade_eye: [f32; 4],
     /// The atlas slots the impostors draw from, while plants whose type has no resident atlas are drawn as
-    /// their Clade at any size (`foliage.fill_missing_stand_ins`); 0: they are listed far and draw nothing.
+    /// geometry at any size (`foliage.fill_missing_stand_ins`); 0: they are listed far and draw nothing.
     pub stand_in_slots: u32,
     pub _pad: [u32; 3],
 }
@@ -257,6 +257,10 @@ impl Ports for CullPorts {
 }
 
 /// What the cull's second half reads.
+#[expect(
+    dead_code,
+    reason = "declared so the graph orders the pass after its writer"
+)]
 #[derive(Clone, Copy)]
 pub struct CullLatePorts {
     visible: Port<Buffer>,
@@ -660,7 +664,7 @@ impl StoredCullStages {
     /// Word of the dispatch of the stage that settles the Clades listed near.
     pub const W_SETTLE_DISPATCH: u32 = 16;
     /// Word counting the plants in view that nothing draws (no resident atlas, no Clade in the budget), and
-    /// word counting those drawn as their Clade past the switch size for want of an atlas.
+    /// word counting those drawn as geometry past the switch size for want of an atlas.
     pub const W_MISSING: u32 = 19;
     pub const W_FILLED: u32 = 20;
     /// Word counting the plants in view past the distance their kind is drawn to.
@@ -1345,7 +1349,7 @@ impl RenderPass for StoredCullPass {
         };
         // In the order of `StoredCullStages::POOLS`.
         let mut buffers = vec![ctx.camera.clone()];
-        buffers.extend(StoredCullStages::POOLS[1..].iter().map(|name| pool(*name)));
+        buffers.extend(StoredCullStages::POOLS[1..].iter().map(|name| pool(name)));
         let hiz = if self.frame_uniforms.hiz_valid != 0 {
             self.io
                 .hiz
@@ -1440,7 +1444,7 @@ impl RenderPass for StoredCullPass {
 struct StandIns {
     /// Nothing draws them.
     missing: u32,
-    /// Drawn as their Clade instead.
+    /// Drawn as geometry instead.
     filled: u32,
 }
 
@@ -1451,9 +1455,10 @@ fn stand_in_warning(plants: StandIns, most: u32) -> Option<String> {
         let most = if most == 0 { "0, as many as the renderer has room for".to_string() } else { most.to_string() };
         format!(
             "WARNING: Plants in view are missing. {} plants are small enough for their stand-in, but it is not in video \
-             memory, and {} more are drawn leaf by leaf meanwhile. They appear once their stand-ins are made or loaded. If \
-             they stay away, raise Stand-In Memory (Project Settings, Mesh Impostors, Memory) or Most Leaf-by-Leaf Detail \
-             (Project Settings, Foliage, Near Trees; now {most}).",
+             memory, and {} more are drawn in full meanwhile. They appear once their stand-ins are made or loaded. If \
+             they stay away, raise Stand-In Memory (Project Settings, Mesh Impostors, Memory), or for plants drawn in \
+             full meanwhile Most Full Plants, and in Virtual Geometry layers Most Leaf-by-Leaf Detail (Project Settings, \
+             Foliage, Near Trees; now {most}).",
             plants.missing, plants.filled
         )
     })

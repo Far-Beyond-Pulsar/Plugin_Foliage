@@ -233,7 +233,7 @@ impl RenderPass for StoredPointsResolvePass {
         let Some(mut pass) = ctx.render_cmds() else {
             return Ok(());
         };
-        pass.set_pipeline(&*self.pipeline);
+        pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..3, 0..1);
         Ok(())

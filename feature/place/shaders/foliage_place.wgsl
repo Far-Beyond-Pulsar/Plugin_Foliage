@@ -22,20 +22,21 @@
 //
 // ── Determinism is the contract, not a nice-to-have ─────────────────────────────
 //
-// The same (band, tile_coord, generation, lane) over the same ground must produce a
+// The same (band, tile_coord, lane) over the same ground must produce a
 // byte-identical record list on every GPU, in every build. Residency caching, the stable
 // per-tuft seed that wind phase and the dithered fades key off, and the CPU reference all
 // rest on it:
 //
-//  1. **Nothing frame-dependent may enter the hash.** No frame index, no time, no
-//     `atomicAdd` result.
+//  1. **Nothing but the candidate may enter the hash.** No frame index, no time, no
+//     `atomicAdd` result, no count of edits: grass turned off and on, or edited and
+//     undone, stands where it stood.
 //  2. **Compaction is a workgroup prefix sum, not `atomicAdd`.** Atomic ordering is
 //     unspecified; a 64-lane Hillis-Steele scan of the records each candidate writes makes
 //     the slab a pure function of the candidate index.
 //
 // The packing helpers round half away from zero as `crate::packing` does (the builtins
-// round to nearest even); `pack2x16float` is used for the f16 height because both sides
-// round to nearest even there.
+// round to nearest even). The f16 height is `foliage_height_bits`: how `pack2x16float`
+// rounds is the driver's choice.
 
 const WG_SIZE: u32 = 64u;
 
@@ -132,11 +133,11 @@ fn rotl(value: u32, amount: u32) -> u32 {
 /// `bitcast<u32>` on the coordinates matches Rust's `i32 as u32`, i.e. two's-complement
 /// reinterpretation. Do not "fix" this with `abs()`: that aliases tiles across the chart
 /// origin, and grass west of it becomes a mirror image of grass east of it.
-fn blade_seed(coord_x: i32, coord_z: i32, lane: u32, generation: u32) -> u32 {
+fn blade_seed(coord_x: i32, coord_z: i32, lane: u32, salt: u32) -> u32 {
     var h = bitcast<u32>(coord_x) * 374761393u
         + bitcast<u32>(coord_z) * 668265263u
         + lane * 2654435761u
-        + generation * 2246822519u;
+        + salt * 2246822519u;
     h = (h ^ (h >> 15u)) * 2246822519u;
     h = (h ^ (h >> 13u)) * 3266489917u;
     h = h ^ (h >> 16u);
@@ -148,9 +149,9 @@ fn hash_to_unit(hash: u32) -> f32 {
     return frame_unit(hash);
 }
 
-/// The seed generation of band `band`'s tiles: the bands' tiles are distinct draws.
-fn band_generation(generation: u32, band: u32) -> u32 {
-    return generation ^ (band * 0x9e3779b9u);
+/// The seed salt of band `band`'s tiles: the bands' tiles are distinct draws.
+fn band_salt(band: u32) -> u32 {
+    return band * 0x9e3779b9u;
 }
 
 // ── Packing, matching crate::packing exactly ───────────────────────
@@ -168,7 +169,7 @@ fn pack_pos(u: f32, v: f32) -> u32 {
 }
 
 fn pack_height_tuft(height_offset: f32, blade: u32, blades: u32, rank: f32) -> u32 {
-    return (pack2x16float(vec2<f32>(height_offset, 0.0)) & 0xffffu)
+    return foliage_height_bits(height_offset)
         | ((blade & 15u) << 16u)
         | ((blades & 15u) << 20u)
         | (pack_unorm8_u(rank) << 24u);
@@ -385,14 +386,14 @@ fn cs_query(
     let frame = frames[entry.slot];
     let band_index = foliage_band_of_slot(entry.slot);
     let band = foliage_bands.bands[band_index];
-    let generation = band_generation(tile.generation, band_index);
+    let salt = band_salt(band_index);
     // Every query of the tile starts the same height over its datum: the eye's, raised.
     let eye_h = dot(set_eye(entry.slot) - frame.origin, frame.up);
     let start_h = eye_h + place.search_above;
     let length = place.search_above + place.search_below;
     let cubes = cube_cells(frame);
     for (var candidate = part.y + lane; candidate < part.z; candidate += WG_SIZE) {
-        let seed = blade_seed(tile.tile_coord_x, tile.tile_coord_z, candidate, generation);
+        let seed = blade_seed(tile.tile_coord_x, tile.tile_coord_z, candidate, salt);
         let uv = max(candidate_uv(candidate, seed, cubes, band), vec2<f32>(0.0));
         let at = entry.first + candidate;
         if at < arrayLength(&queries) {
@@ -588,7 +589,7 @@ fn cs_place(
     }
     let band_index = foliage_band_of_slot(slot);
     let band = foliage_bands.bands[band_index];
-    let generation = band_generation(tile.generation, band_index);
+    let salt = band_salt(band_index);
     let eye_h = dot(set_eye(slot) - frame.origin, frame.up);
     let start_h = eye_h + place.search_above;
     let length = place.search_above + place.search_below;
@@ -621,7 +622,7 @@ fn cs_place(
         var record = BladeInstance(0u, 0u, 0u, 0u);
 
         if valid && candidate < part.z {
-            let seed = blade_seed(coord.x, coord.y, candidate, generation);
+            let seed = blade_seed(coord.x, coord.y, candidate, salt);
             let uv = candidate_uv(candidate, seed, cubes, band);
             let g = answered_ground(entry.first + candidate, frame, start_h, length);
             if g.ok && uv.x >= 0.0 && within_any_layer(frame_point(frame, uv, g.h)) {

@@ -447,9 +447,7 @@ impl StoredFoliage {
 
     /// Appends `cell` of `from` with its records as they are.
     fn copy_cell(&mut self, cell: &StoredCell, from: &StoredFoliage) {
-        let start = cell.first_slot() as usize;
-        let end = cell.end_slot().map_or(start, |end| end as usize);
-        let records = from.instances.get(start..end).unwrap_or_default();
+        let records = cell.held(&from.instances);
         let first = StoredCell::pack_first(cell.form(), self.instances.len() as u32);
         self.instances.extend_from_slice(records);
         self.cells.push(StoredCell { first, ..*cell });

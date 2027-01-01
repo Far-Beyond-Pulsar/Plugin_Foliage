@@ -120,7 +120,7 @@ pub const MAX_LAYERS: u32 = 64;
 pub const MAX_CELLS_PER_LAYER: u32 = 32768;
 
 /// One type of plant, as the cull needs it: the size to test, and where the drawers find its
-/// geometry. 16 bytes.
+/// geometry. 24 bytes.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct StoredTypeGpu {
@@ -133,10 +133,17 @@ pub struct StoredTypeGpu {
     /// `helio_mesh_api::INSTANCE_FLAG_*` bits every row drawn for a plant of the type carries
     /// (`INSTANCE_FLAG_NO_DECALS` of a volume that takes none).
     pub flags: u32,
+    /// How much its plants lean in the level's wind, times `foliage.stored_sway` (1: as authored, 0: still).
+    pub sway: f32,
+    /// `STORED_TYPE_*` bits: what the volume chose for the plants, never carried by a drawn row.
+    pub options: u32,
 }
 
-const _: () = assert!(std::mem::size_of::<StoredTypeGpu>() == 16);
-// SAFETY: four plain words, no padding (the size assert above), every bit pattern valid.
+/// [`StoredTypeGpu::options`]: its plants cast no shadow.
+pub const STORED_TYPE_NO_SHADOW: u32 = 1;
+
+const _: () = assert!(std::mem::size_of::<StoredTypeGpu>() == 24);
+// SAFETY: six plain words, no padding (the size assert above), every bit pattern valid.
 unsafe impl pulsar_scenedb::Pod for StoredTypeGpu {}
 
 /// The farthest draw distance a type can have, metres.
@@ -161,7 +168,7 @@ pub fn pack_draw_ends(fade_start: f32, draw_distance: f32) -> u32 {
 
 /// What [`pack_draw_ends`] packed: where the first plant leaves and where all have, `None` without a limit.
 pub fn draw_ends(packed: u32) -> Option<[f32; 2]> {
-    (packed != 0).then(|| [(packed & 0xffff) as f32, (packed >> 16) as f32])
+    (packed != 0).then_some([(packed & 0xffff) as f32, (packed >> 16) as f32])
 }
 
 /// A plant's rank in 0..65536: a hash of its first slot in the instances pool. Twin of `stored_rank` in
@@ -249,7 +256,7 @@ impl StoredVisible {
     }
     /// The [`CLASS_NEAR`] and [`CLASS_FAR`] bits.
     pub fn class(&self) -> u32 {
-        (self.kind_class >> 16) & 0xf
+        (self.kind_class >> 16) & (CLASS_NEAR | CLASS_FAR)
     }
     /// The depth bin ([`depth_bin_of_distance`]).
     pub fn depth_bin(&self) -> u32 {
@@ -388,6 +395,28 @@ pub mod far_debug_views {
     /// Far plants listed and plants without an atlas (the `W_LISTED` / `W_NO_ATLAS` counters).
     pub const FAR_COUNTS: u32 = 165;
 }
+
+/// A selected plant, as the editor's selection mask draws it: the layer's row, the cell among the
+/// layer's cells, the plant among the cell's, and its type among the layer's types.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod, Zeroable)]
+pub struct StoredSelected {
+    pub layer: u32,
+    pub cell: u32,
+    pub place: u32,
+    pub kind: u32,
+}
+
+/// The selected plants ([`StoredSelected`]), those of one draw together. Published by the layers'
+/// owner only while a plant is selected.
+#[cfg(feature = "gpu")]
+pub const STORED_SELECTED: helio_core::BufferContract<StoredSelected> =
+    helio_core::BufferContract::new("foliage_stored_selected");
+/// One `DrawIndexedIndirect` a type of a layer with selected plants, its instances the
+/// [`STORED_SELECTED`] rows from its first instance; unused rows at the end are zero.
+#[cfg(feature = "gpu")]
+pub const STORED_SELECTED_DRAWS: helio_core::BufferContract<[u32; 5]> =
+    helio_core::BufferContract::new("foliage_stored_selected_draws");
 
 /// Marker opting a shader into [`STORED_VISIBLE_SNIPPET`].
 pub const STORED_VISIBLE_MARKER: &str = "//!use helio_foliage_stored_visible";

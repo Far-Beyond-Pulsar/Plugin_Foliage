@@ -12,6 +12,7 @@
 //! Sizes on screen are in display pixels; the passes convert them each frame ([`crate::StoredLiveValues`]).
 
 use helio_mesh_api::quality;
+use helio_settings::quality_preset;
 use helio_settings::{
     advanced, choice, display_pixels, following, integer, live, metres, number, only_when, pick,
     replaces, toggle, Choice, Fixed, Follows, Group, Resolved, WasUnit, CUSTOM,
@@ -120,8 +121,9 @@ pub struct FoliageSettings {
     /// drawn a frame late. Off: every placement in view is written and the virtual-geometry run's own
     /// two-pass depth test decides (last frame's depth, then this frame's), so none is late.
     pub clade_placement_depth_cull: bool,
-    /// Plants of virtual-geometry layers past the switch size whose impostor atlas is not resident draw as
-    /// their Clade, within `clade_max_clusters`, until it is. Off: nothing is drawn of them meanwhile.
+    /// Plants past the switch size whose impostor atlas is not resident draw as geometry until it is: in a
+    /// virtual-geometry layer as their Clade, within `clade_max_clusters`; else by the classic near drawer, in
+    /// the rows of `near_max_plants` the near plants leave. Off: nothing is drawn of them meanwhile.
     pub fill_missing_stand_ins: bool,
     /// Stored plants inside the impostor switch draw as real geometry from their records (the
     /// classic G-buffer drawer), dissolving into their impostors over the switch's band. Off: they
@@ -301,14 +303,14 @@ pub static FOLIAGE: Group = Group {
     title: "Foliage",
     description: "How grass, plants and trees look and what they cost",
     settings: &[
-        live(pick(
+        following(quality_preset!(Text: "low", "medium", "high", "ultra"), live(pick(
             OVERALL,
             "Overall Quality",
             FRONT,
             DETAILS,
             "medium",
             "One choice for everything below: how close trees are drawn in full, how fine they are, and how thick the grass is. Low is for modest graphics cards, Ultra for screenshots. Changing any setting below by hand turns this to Custom",
-        )),
+        ))),
         following(overall(SAME_LEVEL), live(pick(
             quality::NEAR_DETAIL,
             "Near Tree Detail",
@@ -440,7 +442,7 @@ pub static FOLIAGE: Group = Group {
             "Show Plants While Stand-Ins Load",
             NEAR,
             true,
-            "Draw a far tree leaf by leaf while its stand-in is still being made or loaded, within Most Leaf-by-Leaf Detail. Costs time in the first seconds of a level; off: such trees are missing until their stand-in is there",
+            "Draw a far tree in full while its stand-in is still being made or loaded: as its mesh within Most Full Plants, or in a Virtual Geometry layer leaf by leaf within Most Leaf-by-Leaf Detail. Costs time in the first seconds of a level; off: such trees are missing until their stand-in is there",
         ))),
         advanced(live(toggle(
             "clade_placement_depth_cull",
@@ -739,7 +741,7 @@ mod tests {
     #[test]
     fn the_choices_lead_what_follows_them_without_a_fault() {
         let host = helio_settings::HostValues {
-            groups: &[&FOLIAGE],
+            groups: &[&helio_settings::RENDERER, &FOLIAGE],
             stored: &|_, _| None,
         };
         assert_eq!(host.faults(), Vec::<String>::new());

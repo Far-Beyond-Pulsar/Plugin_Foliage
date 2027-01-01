@@ -69,7 +69,9 @@ struct NearUniforms {
 @group(0) @binding(13) var<storage, read> ready: array<ImpostorReady>;
 // The stage's words: the next dispatch, then counters (the W_* below).
 @group(0) @binding(14) var<storage, read_write> work: array<atomic<u32>>;
-// Four words a draw: instances asked for, first row, room, instances written.
+// `TABLE_WORDS` a draw. For the plants near by size: instances asked for, first row, room, instances
+// written; for the stand-in fill (`STORED_STAND_IN_FILL`), which takes the rows they leave and lies after
+// them: instances asked for, room, instances written.
 @group(0) @binding(15) var<storage, read_write> table: array<atomic<u32>>;
 // Five words a draw (`DrawIndexedIndirect`): index count, instance count, first index, base vertex,
 // first instance.
@@ -82,6 +84,7 @@ struct NearUniforms {
 @group(0) @binding(20) var<storage, read> level_wind: FrameWind;
 
 const LANES: u32 = 64u;
+const TABLE_WORDS: u32 = 7u;
 const GROUPS_X: u32 = 65535u;
 const NO_SLOT: u32 = 0xffffffffu;
 
@@ -228,23 +231,34 @@ fn cs_count(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocati
         let row = geometry.section_first + s;
         if row < near.draw_count && row < arrayLength(&section_rows) && section_rows[row].index_count != 0u
             && section_visible(at, section_rows[row].bounds) {
-            atomicAdd(&table[row * 4u], 1u);
+            let asked = select(0u, 4u, (plant.kind_class & STORED_STAND_IN_FILL) != 0u);
+            atomicAdd(&table[row * TABLE_WORDS + asked], 1u);
         }
     }
 }
 
 // One lane over the draws: the sections' rows laid end to end, each with the room the capacity
-// leaves it, and its draw with no instances yet.
+// leaves it, and its draw with no instances yet. The plants near by size are given their rows first, over
+// all draws; the stand-in fill shares what is left.
 @compute @workgroup_size(1)
 fn cs_layout() {
+    var total = 0u;
+    for (var row = 0u; row < near.draw_count; row++) {
+        let asked = atomicLoad(&table[row * TABLE_WORDS]);
+        let room = min(asked, near.row_capacity - total);
+        atomicStore(&table[row * TABLE_WORDS + 2u], room);
+        total += room;
+    }
+    var left = near.row_capacity - total;
     var next = 0u;
     for (var row = 0u; row < near.draw_count; row++) {
-        let asked = atomicLoad(&table[row * 4u]);
-        let room = min(asked, near.row_capacity - min(next, near.row_capacity));
-        atomicStore(&table[row * 4u + 1u], next);
-        atomicStore(&table[row * 4u + 2u], room);
-        next += room;
-        atomicAdd(&work[W_ROWS_ASKED], asked);
+        let fill_asked = atomicLoad(&table[row * TABLE_WORDS + 4u]);
+        let fill_room = min(fill_asked, left);
+        left -= fill_room;
+        atomicStore(&table[row * TABLE_WORDS + 1u], next);
+        atomicStore(&table[row * TABLE_WORDS + 5u], fill_room);
+        next += atomicLoad(&table[row * TABLE_WORDS + 2u]) + fill_room;
+        atomicAdd(&work[W_ROWS_ASKED], atomicLoad(&table[row * TABLE_WORDS]) + fill_asked);
         var index_count = 0u;
         var first_index = 0u;
         var base_vertex = 0u;
@@ -258,7 +272,7 @@ fn cs_layout() {
         atomicStore(&draws[row * 5u + 1u], 0u);
         atomicStore(&draws[row * 5u + 2u], first_index);
         atomicStore(&draws[row * 5u + 3u], base_vertex);
-        atomicStore(&draws[row * 5u + 4u], atomicLoad(&table[row * 4u + 1u]));
+        atomicStore(&draws[row * 5u + 4u], atomicLoad(&table[row * TABLE_WORDS + 1u]));
     }
 }
 
@@ -276,7 +290,7 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
     let info = types[type_handles[v.layer].x + kind];
     let still = placed(v);
     // The plant tier of the wind: the same lean as its impostor's (`stored_expand.wgsl`).
-    let lean = stored_lean(level_wind, still.rooted, near.origin.xyz, still.up, near.sway);
+    let lean = stored_lean(level_wind, still.rooted, near.origin.xyz, still.up, stored_type_clock(near.sway, info));
     let model = stored_lean_model(still.model, lean.now, lean.up);
     let previous_model = stored_lean_model(still.model, lean.prev, lean.up);
     let normals = stored_lean_normals(stored_normals(cell, still.model, still.scale), lean.now, lean.up);
@@ -287,6 +301,8 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
     if atlas_resident(v.layer, kind) {
         flags = flags | INSTANCE_FLAG_IMPOSTOR_READY;
     }
+    // The stand-in fill has its own counter and room, after the other plants' rows of the same draw.
+    let filler = (v.kind_class & STORED_STAND_IN_FILL) != 0u;
     var written = 0u;
     for (var s = 0u; s < min(geometry.section_count, near.draw_count); s++) {
         let row = geometry.section_first + s;
@@ -298,12 +314,17 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
         if part.index_count == 0u || !section_visible(still, part.bounds) {
             continue;
         }
-        let rank = atomicAdd(&table[row * 4u + 3u], 1u);
-        if rank >= atomicLoad(&table[row * 4u + 2u]) {
+        let rank = atomicAdd(&table[row * TABLE_WORDS + select(3u, 6u, filler)], 1u);
+        if rank >= atomicLoad(&table[row * TABLE_WORDS + select(2u, 5u, filler)]) {
             atomicAdd(&work[W_OVERFLOW], 1u);
             continue;
         }
-        let at = atomicLoad(&table[row * 4u + 1u]) + rank;
+        // The fill lies after the others, whose room is all written whenever the fill has any.
+        var place = rank;
+        if filler {
+            place += atomicLoad(&table[row * TABLE_WORDS + 2u]);
+        }
+        let at = atomicLoad(&table[row * TABLE_WORDS + 1u]) + place;
         out_instances[at] = GpuInstanceData(
             model,
             vec4<f32>(normals[0], 0.0),
@@ -317,7 +338,7 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
             0xffffffffu,
         );
         out_visible[at] = at;
-        atomicMax(&draws[row * 5u + 1u], rank + 1u);
+        atomicMax(&draws[row * 5u + 1u], place + 1u);
         atomicAdd(&work[W_TRIANGLES], part.index_count / 3u);
         written += 1u;
     }

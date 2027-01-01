@@ -273,9 +273,8 @@ impl TileRing {
     /// [`TileRing::max_tiles_per_frame`] pending tiles into the place queue.
     ///
     /// Residency is keyed on `(tile_coord, generation)` — a density or terrain edit bumps
-    /// the generation, which both invalidates the cached blades and feeds
-    /// [`crate::blade_seed`] so the re-placed blades are a *different*
-    /// deterministic set rather than the same one.
+    /// the generation, which invalidates the cached blades. It counts what happened in this
+    /// run, so it never reaches [`crate::blade_seed`]: the tufts an edit leaves stay put.
     pub fn update(&mut self, camera_xz: [f32; 2], generation: u32) -> RingUpdate {
         self.place_queue.clear();
         self.dirty.clear();

@@ -12,7 +12,7 @@ enable wgpu_ray_query;
 // keeps its authored depth), into the row's `prev_model` with `INSTANCE_FLAG_GROUND_CONFORM`; the classic vertex
 // stage lifts each vertex by them (`mesh_ground_conform`).
 //
-// One workgroup a section's draw (`table`: four words a draw, its first row, room and rows written), its lanes over
+// One workgroup a section's draw (`table`: its first row and the rooms and rows written), its lanes over
 // the draw's rows. Nine short rays a row, for the near plants only.
 
 struct GroundUniforms {
@@ -48,11 +48,12 @@ fn ground_height(xz: vec2<f32>, y: f32) -> vec2<f32> {
 @compute @workgroup_size(64)
 fn cs_ground(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
     let draw = workgroup.x;
-    if draw >= ground.draw_count || draw * 4u + 3u >= arrayLength(&table) {
+    // Seven words a draw, as `stored_near.wgsl` lays them out (its `TABLE_WORDS`).
+    if draw >= ground.draw_count || draw * 7u + 6u >= arrayLength(&table) {
         return;
     }
-    let first = table[draw * 4u + 1u];
-    let rows = min(table[draw * 4u + 3u], table[draw * 4u + 2u]);
+    let first = table[draw * 7u + 1u];
+    let rows = min(table[draw * 7u + 3u], table[draw * 7u + 2u]) + min(table[draw * 7u + 6u], table[draw * 7u + 5u]);
     for (var k = lane; k < rows; k += LANES) {
         let at = first + k;
         if at >= arrayLength(&out_instances) {

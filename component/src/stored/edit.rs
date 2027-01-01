@@ -49,6 +49,12 @@ const STROKE_PUBLISH: Duration = Duration::from_millis(100);
 /// Makes the content key of an edited layer differ from the file's and every other edit's.
 static REVISION: AtomicU64 = AtomicU64::new(1);
 
+/// A content key that is `base`'s plants with other contents than any given before.
+pub(super) fn revised_key(base: u128) -> u128 {
+    let revision = u128::from(REVISION.fetch_add(1, Ordering::Relaxed));
+    base ^ revision.wrapping_mul(0x9E37_79B9_7F4A_7C15_F39C_C060_5CED_C835)
+}
+
 /// An erase stroke has removed plants no undo step holds yet: asked every frame, so it is a flag
 /// and not a look at the scene.
 static STROKES: AtomicBool = AtomicBool::new(false);
@@ -149,7 +155,8 @@ impl FoliageVolume {
 
     /// The edits, begun from the bound file when there are none; `None` without a file.
     fn edit_mut(&mut self) -> Option<&mut VolumeEdit> {
-        if !plants_editable() {
+        // An edit goes over every plant of the file, not only those that are in.
+        if !plants_editable() || !self.bring_all_in() {
             return None;
         }
         // The arrays (and edits) are still another file's: edits begun or grown now would be
@@ -219,24 +226,17 @@ impl FoliageVolume {
         self.key = StoredLayerKey(if as_loaded {
             edit.base_key
         } else {
-            let revision = u128::from(REVISION.fetch_add(1, Ordering::Relaxed));
-            edit.base_key ^ revision.wrapping_mul(0x9E37_79B9_7F4A_7C15_F39C_C060_5CED_C835)
+            revised_key(edit.base_key)
         });
-        let mut counts = vec![0u32; layer.types.len()];
-        for plant in layer
-            .cells
-            .iter()
-            .flat_map(|cell| cell.records(&layer.instances))
-        {
-            if let Some(count) = counts.get_mut(usize::from(plant.kind)) {
-                *count += 1;
-            }
-        }
-        self.kind_counts = Arc::from(counts);
+        self.kind_counts = Arc::from(layer.kind_counts());
         self.cells = Arc::from(layer.cells);
         self.instances = Arc::from(layer.instances);
         self.lay_out_types();
         self.pick = Arc::default();
+        // An edit that reaches a volume switched off is taken in, and drawn when it is on again.
+        if !self.enabled {
+            self.unload();
+        }
     }
 
     /// Takes over the plant edits of `previous`, the value this one replaces: an undo step, an
@@ -261,10 +261,7 @@ impl FoliageVolume {
         self.pick = Arc::default();
         // Off: nothing is drawn; turning it on binds the file and shows the edits.
         if !self.enabled || previous.key == StoredLayerKey::default() {
-            self.key = StoredLayerKey::default();
-            self.instances = Arc::from([]);
-            self.cells = Arc::from([]);
-            self.lay_out_types();
+            self.unload();
             if self.enabled {
                 self.publish();
                 self.replay_shared();
@@ -285,7 +282,8 @@ impl FoliageVolume {
 
     /// The content key of the file the plants' numbers are counted over.
     pub(crate) fn base_key(&self) -> u128 {
-        self.edit.as_ref().map_or(self.key.0, |edit| edit.base_key)
+        let held = self.stream.as_ref().map_or(self.key.0, |file| file.key());
+        self.edit.as_ref().map_or(held, |edit| edit.base_key)
     }
 
     /// Puts changes that are still waiting on the screen.
@@ -570,7 +568,7 @@ impl FoliageVolume {
         if self.edit.as_ref().is_some_and(|edit| edit.file == file) {
             change(self);
         } else if let Some(at) = self.aside.iter().position(|edit| edit.file == file) {
-            let held = std::mem::replace(&mut self.edit, Some(self.aside.remove(at)));
+            let held = self.edit.replace(self.aside.remove(at));
             change(self);
             let done = std::mem::replace(&mut self.edit, held);
             self.aside.extend(done);
@@ -652,11 +650,11 @@ pub fn has_unsaved_edits(scene: &SharedScene) -> bool {
         return false;
     }
     let scene = scene.write();
-    let unsaved = scene.world.query::<&FoliageVolume>().any(|(_, volume)| {
+
+    scene.world.query::<&FoliageVolume>().any(|(_, volume)| {
         let mut edits = volume.edit.iter().chain(&volume.aside);
         edits.any(|edit| edit.unsaved)
-    });
-    unsaved
+    })
 }
 
 /// Writes every edited volume's plants back to its file (a level's save hook). Where volumes of
@@ -1158,6 +1156,17 @@ mod tests {
         on.take_edits(&off);
         assert_eq!(held(&on), 19);
         assert_eq!(on.types.len(), 1);
+    }
+
+    #[test]
+    fn switching_a_volume_off_unloads_its_plants_and_keeps_its_edits() {
+        let mut volume = volume(20);
+        volume.remove_plants(&HandleSet::from_ranges(vec![(0, 1)]));
+        volume.enabled = false;
+        crate::stored::property_written(&mut volume, Some("enabled"));
+        assert_eq!((held(&volume), volume.key), (0, StoredLayerKey::default()));
+        assert_eq!(volume.types.len(), 1);
+        assert!(volume.unsaved_layer().is_some());
     }
 
     #[test]

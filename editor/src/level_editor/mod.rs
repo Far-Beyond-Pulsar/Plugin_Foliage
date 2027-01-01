@@ -155,7 +155,7 @@ pub(crate) mod kit {
         panel_kit::tool_grid(theme, state, tools)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub fn stepper_row<V, F>(
         state: SharedState,
         cx: &mut Context<V>,

@@ -220,6 +220,8 @@ pub struct StoredCanopy {
     /// Where each type's plants end, and the distinct ends of them.
     ends: Vec<u32>,
     parts: Vec<Part>,
+    /// Stands for the contents (`keyed`).
+    key: u128,
 }
 
 /// The kinds that end at one distance.
@@ -228,13 +230,35 @@ struct Part {
     ends: u32,
     /// Their crowns' mean radius.
     radius: f32,
-    volumes: OnceLock<Summary>,
+    volumes: OnceLock<Arc<Summary>>,
+    /// The summary of the source before this one, for the cells both have in.
+    before: Option<Before>,
 }
 
-/// Each cell with a canopy: its box, and which of `fine` are its own.
+/// A summary and the cells it was made of.
+#[derive(Clone)]
+struct Before {
+    cells: Arc<[StoredCell]>,
+    summary: Arc<Summary>,
+}
+
+/// Each cell with a canopy, in the cells' order: its index, its box, and which of `fine` are its own.
 struct Summary {
-    cells: Vec<(CanopyVolume, std::ops::Range<usize>)>,
+    cells: Vec<(usize, CanopyVolume, std::ops::Range<usize>)>,
     fine: Vec<CanopyVolume>,
+}
+
+impl Summary {
+    /// Takes over cell `index` of `other`, if it has a canopy there.
+    fn take_over(&mut self, other: &Summary, index: usize) {
+        let Ok(at) = other.cells.binary_search_by_key(&index, |(at, ..)| *at) else {
+            return;
+        };
+        let (_, volume, fine) = &other.cells[at];
+        let start = self.fine.len();
+        self.fine.extend_from_slice(&other.fine[fine.clone()]);
+        self.cells.push((index, *volume, start..self.fine.len()));
+    }
 }
 
 /// `volume` with the share of its plants still drawn where it stands from `eye`; none when too few are left.
@@ -282,6 +306,7 @@ impl StoredCanopy {
                     ends: at,
                     radius: mean_radius(&of),
                     volumes: OnceLock::new(),
+                    before: None,
                 }
             })
             .collect();
@@ -291,7 +316,30 @@ impl StoredCanopy {
             types: types.to_vec(),
             ends,
             parts,
+            key: 0,
         }
+    }
+
+    /// Takes over what `before` summed of the cells that stay in: for the same layer with other cells
+    /// in, never after an edit or with other types or draw distances.
+    pub fn following(mut self, before: &StoredCanopy) -> Self {
+        for (part, was) in self.parts.iter_mut().zip(&before.parts) {
+            // One that was never asked passes on what it was given.
+            part.before = match was.volumes.get() {
+                Some(summary) => Some(Before {
+                    cells: Arc::clone(&before.cells),
+                    summary: Arc::clone(summary),
+                }),
+                None => was.before.clone(),
+            };
+        }
+        self
+    }
+
+    /// Moves the revision when the contents are others: the ray scene keeps its boxes until then.
+    pub fn keyed(mut self, key: u128) -> Self {
+        self.key = key;
+        self
     }
 
     fn summary<'a>(&self, part: &'a Part) -> &'a Summary {
@@ -310,7 +358,15 @@ impl StoredCanopy {
             // no look at its plants for a cell's count.
             let tall =
                 self.parts.len() == 1 && self.types.iter().all(|t| type_share(t, 0.25) >= 1.0);
-            for cell in self.cells.iter() {
+            for (index, cell) in self.cells.iter().enumerate() {
+                let before = part.before.as_ref().filter(|before| {
+                    let was_in = before.cells.get(index).is_some_and(|was| was.count > 0);
+                    was_in && cell.count > 0
+                });
+                if let Some(before) = before {
+                    summary.take_over(&before.summary, index);
+                    continue;
+                }
                 let count = if tall {
                     cell.count as f32
                 } else {
@@ -321,7 +377,8 @@ impl StoredCanopy {
                 if let Some(volume) = cell_volume(cell, count, part.radius) {
                     let start = summary.fine.len();
                     fine_volumes(cell, &self.plants, kinds, part.radius, &mut summary.fine);
-                    summary.cells.push((volume, start..summary.fine.len()));
+                    let range = start..summary.fine.len();
+                    summary.cells.push((index, volume, range));
                 }
             }
             tracing::info!(
@@ -331,7 +388,7 @@ impl StoredCanopy {
                 ms = started.elapsed().as_secs_f64() * 1000.0,
                 "stored canopy summary built"
             );
-            summary
+            Arc::new(summary)
         })
     }
 
@@ -341,7 +398,7 @@ impl StoredCanopy {
         self.parts
             .iter()
             .flat_map(|part| &self.summary(part).cells)
-            .map(|(volume, _)| *volume)
+            .map(|(_, volume, _)| *volume)
             .collect()
     }
 
@@ -353,15 +410,16 @@ impl StoredCanopy {
 
 impl CanopyVolumeSource for StoredCanopy {
     fn revision(&self) -> u64 {
-        // A layer's cells are fixed for the component's life: a new file is a new source. So are other draw
-        // distances, and they differ here, or the ray scene would keep the old boxes until the eye moves.
-        crate::stored::ends_id(self.ends.iter().copied())
+        // The contents (their key) and the draw distances: the ray scene keeps the old boxes until this
+        // differs or the eye moves.
+        let ends = crate::stored::ends_id(self.ends.iter().copied());
+        ends ^ (self.key as u64) ^ (self.key >> 64) as u64
     }
 
     fn volumes_near(&self, eye: [f64; 3], radius: f32, out: &mut Vec<CanopyVolume>) {
         for part in &self.parts {
             let summary = self.summary(part);
-            for (volume, fine) in &summary.cells {
+            for (_, volume, fine) in &summary.cells {
                 if volume_within(volume, eye, radius) {
                     let fine = &summary.fine[fine.clone()];
                     out.extend(fine.iter().filter_map(|v| still_drawn(v, part.ends, eye)));
@@ -749,5 +807,45 @@ mod tests {
         let unlimited = StoredCanopy::new(cells, plants, &types, &[]);
         assert_eq!(unlimited.revision(), 0);
         assert_ne!(canopy.revision(), 0, "the grid is made anew");
+    }
+
+    /// Cells that stay in are not summed again when others come.
+    #[test]
+    fn volumes_of_cells_that_stay_in_are_taken_over() {
+        let types = vec![StoredType {
+            radius: 3.0,
+            height: 30.0,
+            ..Default::default()
+        }];
+        let trees = (0..4000).map(|i| {
+            let at = [
+                f64::from(i % 100) + 0.5 + f64::from(i / 2000) * 128.0,
+                1.0,
+                f64::from(i / 100 % 20) * 6.0 + 0.5,
+            ];
+            helio_foliage_api::PlacedInstance::upright(0, at, 0.0, 1.0)
+        });
+        let file = helio_foliage_api::StoredFoliage::build(128.0, types.clone(), trees);
+        assert_eq!(file.cells.len(), 2);
+        let of = |cells: &[StoredCell]| {
+            let plants: Arc<[StoredInstance]> = file.instances.clone().into();
+            StoredCanopy::new(cells.to_vec().into(), plants, &types, &[])
+        };
+        let one_in = [file.cells[0], file.cells[1].placed_at(0, 0)];
+        let before = of(&one_in).keyed(1);
+        let first = before.volumes();
+        assert_eq!(first.len(), 1);
+        // A table that would sum the first cell otherwise: taken over, it is not looked at.
+        let mut cells = file.cells.clone();
+        cells[0].count /= 2;
+        let after = of(&cells).keyed(2).following(&before);
+        let both = after.volumes();
+        assert_eq!((both.len(), both[0]), (2, first[0]));
+        assert_ne!(of(&cells).volumes()[0], first[0]);
+        assert_ne!(after.revision(), before.revision());
+        // One that was not asked passes on what it was given.
+        let unasked = of(&cells).following(&before);
+        let last = of(&cells).following(&unasked);
+        assert_eq!(last.volumes()[0], first[0]);
     }
 }

@@ -74,16 +74,25 @@ impl FoliageSourceRow {
         }
         let plants = volume.plants.iter().filter(|plant| plant.general.enabled);
         for (record, plant) in row.records.iter_mut().zip(plants) {
-            let Some(foliage_type) = plant.type_row() else {
+            let Some(mut foliage_type) = plant.type_row() else {
                 continue;
             };
+            // The volume's wind strength scales every band; a level's file may hold anything.
+            if volume.wind_strength.is_finite() {
+                let strength = volume.wind_strength.clamp(0.0, crate::MAX_WIND_STRENGTH);
+                foliage_type.wind_response = foliage_type.wind_response.map(|band| band * strength);
+            }
+            // The volume's bounds hold the layer in: the smaller square of the two.
+            let bounds = volume.bounds_half_extent;
+            let bounded = bounds > 0.0;
+            let infinite = plant.placement.has_infinite_extent;
             let layer = [
-                plant.placement.layer_extent,
-                if plant.placement.has_infinite_extent {
-                    1.0
-                } else {
-                    0.0
+                match (bounded, infinite) {
+                    (true, true) => bounds,
+                    (true, false) => plant.placement.layer_extent.min(bounds),
+                    (false, _) => plant.placement.layer_extent,
                 },
+                if infinite && !bounded { 1.0 } else { 0.0 },
                 plant.placement.altitude_min,
                 plant.placement.altitude_max,
             ];

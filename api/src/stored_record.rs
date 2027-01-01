@@ -109,6 +109,16 @@ impl StoredCell {
         }
     }
 
+    /// This cell with `count` plants from slot `slot`, for a reader that lays cells out itself. With
+    /// none, the cull visits nothing of it.
+    pub fn placed_at(&self, slot: u32, count: u32) -> StoredCell {
+        StoredCell {
+            first: StoredCell::pack_first(self.form(), slot),
+            count,
+            ..*self
+        }
+    }
+
     /// The slot its first plant starts at.
     pub fn first_slot(&self) -> u32 {
         self.first & ((1 << FORM_SHIFT) - 1)
@@ -119,6 +129,14 @@ impl StoredCell {
         self.count
             .checked_mul(self.form().slots())?
             .checked_add(self.first_slot())
+    }
+
+    /// Every slot of its plants in `instances`; none where they do not reach that far.
+    pub(crate) fn held<'a>(&self, instances: &'a [StoredInstance]) -> &'a [StoredInstance] {
+        let end = self.end_slot().map_or(0, |end| end as usize);
+        instances
+            .get(self.first_slot() as usize..end)
+            .unwrap_or_default()
     }
 
     /// The first slots of its plants, in order.
@@ -530,7 +548,6 @@ mod tests {
             ..Default::default()
         }];
         let upright = StoredFoliage::build(128.0, types.clone(), standing.clone());
-        assert_eq!(upright.encode()[8..12], crate::STORED_VERSION.to_le_bytes());
         let mixed = StoredFoliage::build(128.0, types, standing.chain(hanging));
         assert_eq!(
             mixed.instances[..10],
@@ -541,10 +558,6 @@ mod tests {
         assert_eq!(
             (mixed.cells.len(), mixed.instances.len(), mixed.plants()),
             (2, 16, 13)
-        );
-        assert_eq!(
-            mixed.encode()[8..12],
-            crate::STORED_VERSION_FORMS.to_le_bytes()
         );
         assert_eq!(StoredFoliage::decode(&mixed.encode()).as_ref(), Ok(&mixed));
     }

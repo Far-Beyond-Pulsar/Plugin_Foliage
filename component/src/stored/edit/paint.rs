@@ -344,6 +344,9 @@ fn propose<'a>(
                 let distance = radius * unit(bits).sqrt();
                 let angle = TAU * unit(bits.rotate_left(24));
                 let at = middle + distance * Vec2::from_angle(angle);
+                if !volume.holds(at.x, at.y) {
+                    continue;
+                }
                 let bits = mix(bits, 1, 2);
                 out.push(Proposed {
                     at: Vec3::new(at.x, centre.y, at.y),
@@ -368,6 +371,7 @@ fn propose<'a>(
                     (j as f32 + unit(bits.rotate_left(24))) * spacing,
                 );
                 if at.distance(middle) > radius
+                    || !volume.holds(at.x, at.y)
                     || near.crowds(at)
                     || !with_pending(|pending| pending.filled.insert((entity, kind, i, j)))
                         .unwrap_or(false)

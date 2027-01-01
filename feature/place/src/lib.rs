@@ -88,6 +88,7 @@ mod stored_live;
 mod stored_near;
 mod stored_pass;
 mod stored_points;
+mod stored_selection;
 mod stored_shadow;
 mod stored_traced;
 mod stored_vg;
@@ -129,6 +130,9 @@ pub use stored_points::{
     points_layout, points_pipelines, record_points, StoredPointsBuffers, StoredPointsInputs,
     StoredPointsPass, StoredPointsStages, StoredPointsUniforms, STORED_POINTS_SNIPPETS,
     STORED_POINTS_SOURCE,
+};
+pub use stored_selection::{
+    StoredSelectionPass, StoredSelectionPorts, STORED_SELECTION_SNIPPETS, STORED_SELECTION_SOURCE,
 };
 pub use stored_shadow::{
     shadow_cull_layout, shadow_cull_pipelines, stored_sun_shadows, StoredShadowParams,
@@ -301,12 +305,12 @@ pub const COUNTER_RESERVED: usize = 7;
 /// Number of `u32` slots in the counters buffer.
 pub const FOLIAGE_COUNTER_COUNT: usize = 8;
 
-/// Default wind displacement extent used to dilate cull bounds, in metres.
+/// The wind displacement cull bounds allow for at least, in metres.
 ///
 /// Foliage bounds must be dilated by however far wind can push a vertex, or blades blow
-/// outside their tile and get culled while still on screen — the failure other engines paper
-/// over with a manual bounds scale. This is a conservative global default until
-/// `wpo_extent` lands per type in `InstanceCullData` (plan §7.2, phase 4).
+/// outside their tile and get culled while still on screen. The cull works that out from the
+/// frame's wind and the types (`farthest_from_root` in `foliage_cull.wgsl`), and this is the
+/// least it takes.
 pub const DEFAULT_WPO_EXTENT_METERS: f32 = 0.5;
 
 /// Whether this frame has any foliage work at all.

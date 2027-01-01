@@ -7,18 +7,24 @@
 //! only takes the finished `Arc` ([`bind`] runs during `World::pump_assets`),
 //! so a level's trees never cost a frame.
 
+mod assets;
 mod brush_rule;
 mod draw_distance;
 #[cfg(feature = "gpu")]
 mod edit;
-#[cfg(feature = "gpu")]
 mod file;
+mod solid_kind;
+#[cfg(feature = "gpu")]
+mod stream;
+pub use assets::*;
 pub use brush_rule::*;
 pub use draw_distance::*;
 #[cfg(feature = "gpu")]
 pub use edit::*;
-#[cfg(feature = "gpu")]
 pub use file::*;
+pub use solid_kind::*;
+#[cfg(feature = "gpu")]
+pub use stream::*;
 
 use engine_class_derive::{engine_class, world_component};
 use helio_foliage_api::{
@@ -37,6 +43,11 @@ pub enum VolumeEdit {}
 #[cfg(not(feature = "gpu"))]
 #[derive(Clone, Debug, Default)]
 pub struct SharedPlants;
+
+/// A build that draws nothing loads every layer whole.
+#[cfg(not(feature = "gpu"))]
+#[derive(Debug)]
+pub enum StreamedFile {}
 
 /// The class name level files use.
 pub const FOLIAGE_VOLUME_CLASS_NAME: &str = "FoliageVolume";
@@ -84,6 +95,25 @@ pub struct FoliageVolume {
     #[serde(default = "enabled")]
     pub receives_decals: bool,
 
+    /// The volume's plants cast shadows. Off: the sun's shadow maps and tracer, the canopy's cover
+    /// and the ray-traced scene leave them out, so they are also missing from traced reflections.
+    #[property]
+    #[serde(default = "enabled")]
+    pub casts_shadows: bool,
+
+    /// How much the volume's plants move in the level's wind: 1 as authored, 0 still. The file's
+    /// plants also need the project setting `foliage.stored_sway` above 0.
+    #[property(min = 0.0, max = 4.0, step = 0.05)]
+    #[serde(default = "one")]
+    pub wind_strength: f32,
+
+    /// Half the side, in metres, of the square around the object that holds the volume's plants;
+    /// 0: no bounds of its own. Procedural plant types grow no farther, and the brush puts no plant
+    /// outside it. The object's X and Z scale apply. Plants already in the file outside it stay.
+    #[property(min = 0.0, max = 100000.0, step = 1.0)]
+    #[serde(default)]
+    pub bounds_half_extent: f32,
+
     /// The procedural plant types grown around the camera (blades, blocky grass), at most
     /// [`crate::MAX_PLANT_TYPES`]. A volume with none draws only its file.
     #[property]
@@ -101,6 +131,17 @@ pub struct FoliageVolume {
     #[property]
     #[serde(default)]
     pub draw_distances: Vec<PlantDrawDistance>,
+
+    /// Trunks and rocks are in the way of players, vehicles, shots and NPCs. Leaves, grass and
+    /// thin twigs never are, nor is what `plants` grows. Off: nothing of the volume is.
+    #[property]
+    #[serde(default = "enabled")]
+    pub solid: bool,
+
+    /// Which kinds are solid, where not all of them are to be.
+    #[property]
+    #[serde(default)]
+    pub solid_kinds: Vec<PlantSolidity>,
 
     /// The file as the world resolves it: set from `file`, never saved.
     #[serde(skip)]
@@ -174,6 +215,11 @@ pub struct FoliageVolume {
     #[serde(skip)]
     pub bound_file: String,
 
+    /// The file of a layer whose cells are loaded by distance (`stored::stream`): `instances`
+    /// and `cells` then hold only the plants that are in.
+    #[serde(skip)]
+    pub stream: Option<Arc<StreamedFile>>,
+
     /// The cell table the viewport pick walks, built on the first pick (stored_pick); a new file resets it.
     #[serde(skip)]
     pub pick: crate::stored_pick::LazyPickGrid,
@@ -183,6 +229,13 @@ fn enabled() -> bool {
     true
 }
 
+fn one() -> f32 {
+    1.0
+}
+
+/// The most a volume scales its plants' movement in the wind.
+pub const MAX_WIND_STRENGTH: f32 = 4.0;
+
 impl Default for FoliageVolume {
     /// A volume with no file, switched off.
     fn default() -> Self {
@@ -191,9 +244,14 @@ impl Default for FoliageVolume {
             enabled: false,
             virtual_geometry: false,
             receives_decals: true,
+            casts_shadows: true,
+            wind_strength: 1.0,
+            bounds_half_extent: 0.0,
             plants: Vec::new(),
             brush_rules: Vec::new(),
             draw_distances: Vec::new(),
+            solid: true,
+            solid_kinds: Vec::new(),
             asset: AssetId::ZERO,
             key: StoredLayerKey::default(),
             type_key: StoredLayerKey::default(),
@@ -209,6 +267,7 @@ impl Default for FoliageVolume {
             aside: Vec::new(),
             shared: SharedPlants::default(),
             bound_file: String::new(),
+            stream: None,
             pick: Default::default(),
         }
     }
@@ -247,7 +306,30 @@ impl FoliageVolume {
     }
 }
 
-/// Points the component at the file `file` names; the world loads and binds it.
+impl FoliageVolume {
+    /// Whether the brush may put a plant at `x`, `z` of the volume's space ([`Self::bounds_half_extent`]).
+    pub(crate) fn holds(&self, x: f32, z: f32) -> bool {
+        let half = self.bounds_half_extent;
+        !(half > 0.0) || (x.abs() <= half && z.abs() <= half)
+    }
+}
+
+impl FoliageVolume {
+    /// Takes the plants out of the arrays, so nothing draws, picks or collides with them: a volume
+    /// switched off, or naming no file. Its types and plant edits are kept.
+    pub(crate) fn unload(&mut self) {
+        self.stream = None;
+        self.key = StoredLayerKey::default();
+        self.instances = Arc::from([]);
+        self.cells = Arc::from([]);
+        self.pick = Default::default();
+        #[cfg(feature = "gpu")]
+        self.lay_out_types();
+    }
+}
+
+/// Points the component at the file `file` names; the world loads and binds it. Without one (no
+/// file, or switched off) its plants are unloaded.
 fn attach(component: &mut FoliageVolume) {
     component.layer_flags = vec![if component.virtual_geometry {
         LAYER_VIRTUAL_GEOMETRY
@@ -268,6 +350,10 @@ fn attach(component: &mut FoliageVolume) {
     } else {
         AssetId::ZERO
     };
+    // Nothing binds a volume that names no asset: what an earlier one bound goes here.
+    if component.asset == AssetId::ZERO {
+        component.unload();
+    }
 }
 
 /// The absolute path of a project-relative file (an absolute one stays).
@@ -297,7 +383,10 @@ fn property_written(component: &mut FoliageVolume, property: Option<&str>) {
     }
     // Without a renderer there are no tables to lay out.
     #[cfg(feature = "gpu")]
-    if matches!(property, Some("receives_decals" | "draw_distances")) {
+    if matches!(
+        property,
+        Some("receives_decals" | "casts_shadows" | "wind_strength" | "draw_distances")
+    ) {
         component.lay_out_types();
     }
 }

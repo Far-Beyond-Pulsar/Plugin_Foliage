@@ -29,6 +29,8 @@ pub use rows::*;
 
 #[cfg(feature = "gpu")]
 pub mod canopy;
+#[cfg(feature = "gpu")]
+mod moved_findings;
 pub mod plant;
 #[cfg(feature = "gpu")]
 pub mod ray_plants;
@@ -36,6 +38,8 @@ pub mod ray_plants;
 mod settings_findings;
 #[cfg(feature = "gpu")]
 mod small_vg_findings;
+/// What of the stored plants is solid.
+pub mod solid;
 pub mod stored;
 #[cfg(feature = "gpu")]
 pub mod stored_host;
@@ -44,6 +48,8 @@ pub mod stored_instances;
 #[cfg(feature = "gpu")]
 pub mod stored_level;
 pub mod stored_pick;
+#[cfg(feature = "gpu")]
+mod stored_selection;
 /// What feet and wheels do to grass.
 #[cfg(feature = "gpu")]
 pub mod trodden;
@@ -55,7 +61,8 @@ pub use plant::{
     RegisteredPlantType, RenderingFoliageProps, TuftFoliageProps, WindFoliageProps, plant_kind,
 };
 pub use stored::{
-    FOLIAGE_VOLUME_CLASS_NAME, FoliageVolume, STORED_FOLIAGE_ASSET_KIND, StoredLayerKey,
+    FOLIAGE_VOLUME_CLASS_NAME, FoliageVolume, MAX_WIND_STRENGTH, STORED_FOLIAGE_ASSET_KIND,
+    StoredLayerKey,
 };
 #[cfg(feature = "gpu")]
 pub use stored_instances::STORED_SUB_OBJECTS;

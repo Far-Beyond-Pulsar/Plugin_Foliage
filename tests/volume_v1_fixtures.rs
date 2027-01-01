@@ -156,6 +156,8 @@ fn a_version_1_level_and_file_load_as_a_volume_with_the_same_rows() {
         height,
         draw_ends: 0,
         flags: 0,
+        sway: 1.0,
+        options: 0,
     });
     let type_geometry = types.map(|(mesh, materials, _, _)| {
         StoredTypeGeometry::new(helio_mesh_api::owned_geometry_key(mesh, materials))

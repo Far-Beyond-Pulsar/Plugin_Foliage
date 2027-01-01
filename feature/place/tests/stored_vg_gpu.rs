@@ -330,12 +330,16 @@ impl<'a> Rig<'a> {
                 height: 6.0,
                 draw_ends: 0,
                 flags: helio_mesh_api::INSTANCE_FLAG_NO_DECALS,
+                sway: 1.0,
+                options: 0,
             },
             StoredTypeGpu {
                 radius: 1.0,
                 height: 3.0,
                 draw_ends: 0,
                 flags: 0,
+                sway: 1.0,
+                options: 0,
             },
         ];
         let key = |mesh: &str| owned_geometry_key(mesh, "");
