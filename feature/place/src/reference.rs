@@ -20,7 +20,8 @@
 
 use crate::{
     blade_seed, hash_to_unit, pack_blade, BladeParams, FoliageKind, GpuBladeInstance,
-    GpuFoliageBand, GpuFoliageLayer, GpuFoliageType, BAND_LOD_BLADES,
+    GpuFoliageBand, GpuFoliageLayer, GpuFoliageType, BAND_LOD_BLADES, FOLIAGE_FLAG_PATCH_GROWTH,
+    FOLIAGE_VIGOUR_HEIGHT,
 };
 
 use crate::uniforms::PlaceUniforms;
@@ -220,6 +221,29 @@ pub fn patch_weight(ty: &GpuFoliageType, coord: [i32; 2], uv: [f32; 2], span: u3
     (1.0 - strength) + strength * f
 }
 
+/// How rich the ground is at a candidate (`ground_vigour`): `0..1`, half on average.
+pub fn ground_vigour(coord: [i32; 2], uv: [f32; 2], span: u32) -> f32 {
+    let n = 0.7 * chart_noise(coord, uv, span, 1, 0x5f35_6495)
+        + 0.3 * chart_noise(coord, uv, span, -1, 0x2545_f491);
+    let x = ((n - 0.3) / 0.4).clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// A ground colour on ground of `vigour` (`vigour_tint`).
+fn vigour_tint(rgba8: u32, vigour: f32) -> u32 {
+    if rgba8 == 0 {
+        return 0;
+    }
+    let (poor, rich) = ([1.12, 1.04, 0.92], [0.88, 0.96, 1.08]);
+    let mut out = rgba8 & 0xff00_0000;
+    for (a, (poor, rich)) in poor.into_iter().zip(rich).enumerate() {
+        let c = ((rgba8 >> (8 * a)) & 0xff) as f32 / 255.0;
+        let tinted = (c * (poor + (rich - poor) * vigour)).clamp(0.0, 1.0);
+        out |= ((tinted * 255.0 + 0.5) as u32) << (8 * a);
+    }
+    out
+}
+
 /// The blades a tuft of `ty` holds, by `pick` in 0..1 (`tuft_blades`).
 pub fn tuft_blades(ty: &GpuFoliageType, pick: f32) -> u32 {
     let lo = (ty.blades_per_tuft & 0xffff).clamp(1, 15);
@@ -373,14 +397,20 @@ pub fn place_tile_reference(
         }
         placement.tufts += 1;
         let seed = candidate.seed;
-        let colour = g.map_or(0, |g| g.colour);
+        let mut colour = g.map_or(0, |g| g.colour);
+        let mut height_scale = hash_to_unit(seed.rotate_left(29));
+        if types[usize::from(candidate.type_id)].flags() & FOLIAGE_FLAG_PATCH_GROWTH != 0 {
+            let vigour = ground_vigour(coord, candidate.tile_uv, band.tile_span);
+            height_scale += (vigour - height_scale) * FOLIAGE_VIGOUR_HEIGHT;
+            colour = vigour_tint(colour, vigour);
+        }
         let tuft = BladeParams {
             tile_uv: candidate.tile_uv,
             height_offset: g.map_or(0.0, |g| g.height) - center,
             blade: 0,
             blades: candidate.blades,
             rank: hash_to_unit(seed.rotate_left(23)),
-            height_scale: hash_to_unit(seed.rotate_left(29)),
+            height_scale,
             aux: ((seed >> 9) & 0xff) as u8,
             type_id: candidate.type_id,
             variant: ((seed >> 30) & 3) as u8,
@@ -710,6 +740,62 @@ mod tests {
                 "{c:?}"
             );
         }
+    }
+
+    /// Types of `FOLIAGE_FLAG_PATCH_GROWTH` stand tall and dark on rich ground, short
+    /// and pale on poor, and no taller on average.
+    #[test]
+    fn patch_growth_follows_the_ground_and_keeps_the_mean_height() {
+        let plain = grass(6.0, [1, 1]);
+        let mut growing = plain;
+        growing.kind_and_flags |= FOLIAGE_FLAG_PATCH_GROWTH;
+        let ground = |_: [f32; 2]| {
+            Some(ReferenceGround {
+                height: 0.0,
+                slope_cos: 1.0,
+                ground: 0,
+                colour: 0xff_80_80_80,
+            })
+        };
+        let table = bands();
+        let records = |ty: GpuFoliageType| {
+            // Tiles spread over a square: many noise cells, not a line of a few.
+            (0..256)
+                .flat_map(|tile| {
+                    let types = [ty];
+                    place_tile_reference(
+                        &uniforms(&types),
+                        &table.bands[0],
+                        0,
+                        &types,
+                        &[],
+                        [tile % 16 * 5, tile / 16 * 5],
+                        &ground,
+                    )
+                    .blades
+                })
+                .map(|b| unpack_blade(&b))
+                .collect::<Vec<_>>()
+        };
+        let (a, b) = (records(plain), records(growing));
+        assert_eq!(a.len(), b.len(), "the same tufts");
+        let mean =
+            |r: &[BladeParams]| r.iter().map(|r| r.height_scale).sum::<f32>() / r.len() as f32;
+        assert!(
+            (mean(&a) - mean(&b)).abs() < 0.06,
+            "{} and {}",
+            mean(&a),
+            mean(&b)
+        );
+        let green = |r: &BladeParams| r.colour.expect("the ground's colour")[1];
+        let (tall, short): (Vec<_>, Vec<_>) = b.iter().partition(|r| r.height_scale > 0.75);
+        assert!(!tall.is_empty() && !short.is_empty());
+        let mean_green =
+            |r: &[&BladeParams]| r.iter().map(|r| green(r)).sum::<f32>() / r.len() as f32;
+        assert!(
+            mean_green(&tall) < mean_green(&short),
+            "rich ground is darker"
+        );
     }
 
     #[test]

@@ -36,6 +36,11 @@ pub struct TuftFoliageProps {
     pub patch_scale: f32,
     #[property(min = 0.0, max = 1.0, step = 0.01, category = "Tufts")]
     pub patch_strength: f32,
+    /// Whether the tufts grow as their ground does: taller and greener where
+    /// it is rich, shorter and paler where it is poor, the same places for
+    /// every type that asks. The tint needs "Ground colour".
+    #[property(category = "Tufts")]
+    pub patch_growth: bool,
 }
 
 impl Default for TuftFoliageProps {
@@ -51,6 +56,7 @@ impl Default for TuftFoliageProps {
             tip_color: [1.0; 3],
             patch_scale: 0.0,
             patch_strength: 0.0,
+            patch_growth: false,
         }
     }
 }

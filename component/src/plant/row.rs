@@ -15,7 +15,9 @@ pub(crate) fn gpu_type(
         | (u32::from(component.interaction.receives_interaction)
             * helio_pass_foliage_place::FOLIAGE_FLAG_RECEIVES_INTERACTION)
         | (u32::from(component.rendering.ground_colour)
-            * helio_pass_foliage_place::FOLIAGE_FLAG_GROUND_COLOUR);
+            * helio_pass_foliage_place::FOLIAGE_FLAG_GROUND_COLOUR)
+        | (u32::from(component.tufts.patch_growth)
+            * helio_pass_foliage_place::FOLIAGE_FLAG_PATCH_GROWTH);
     // A bit per ground id below 32; 0 grows on any.
     let ground_mask = component
         .placement
@@ -123,8 +125,8 @@ impl PlantType {
     /// default colour.
     pub fn from_type(row: &helio_pass_foliage_place::GpuFoliageType) -> Self {
         use helio_pass_foliage_place::{
-            FOLIAGE_FLAG_CASTS_SHADOW, FOLIAGE_FLAG_GROUND_COLOUR,
-            FOLIAGE_FLAG_RECEIVES_INTERACTION, FOLIAGE_FLAG_TWO_SIDED, FoliageKind, unpack_unorm8,
+            unpack_unorm8, FoliageKind, FOLIAGE_FLAG_CASTS_SHADOW, FOLIAGE_FLAG_GROUND_COLOUR,
+            FOLIAGE_FLAG_PATCH_GROWTH, FOLIAGE_FLAG_RECEIVES_INTERACTION, FOLIAGE_FLAG_TWO_SIDED,
         };
         let mut component = Self::default();
         let flags = row.flags();
@@ -159,6 +161,7 @@ impl PlantType {
             tip_color: [0, 8, 16].map(|shift| unpack_unorm8((row.tip_color >> shift) as u8)),
             patch_scale: row.patch_scale,
             patch_strength: row.patch_strength,
+            patch_growth: flags & FOLIAGE_FLAG_PATCH_GROWTH != 0,
         };
         let rendering = &mut component.rendering;
         rendering.two_sided = flags & FOLIAGE_FLAG_TWO_SIDED != 0;

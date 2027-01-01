@@ -50,6 +50,10 @@ class: an old record is kept in the level but draws nothing until it is rewritte
 under `plants[0]`. The `convert_level` example of `foliage_component` rewrites those records, and the
 `StoredFoliageComponent` ones, when it converts a level. Opening a level in the editor does not.
 
+A type with `patch_growth` grows as its ground does: taller and greener where the ground is rich, shorter and paler
+where it is poor (the tint needs `ground_colour`). One noise, 16 m and 4 m across, serves every type that asks, so
+they agree, and the mean height stays that of the type.
+
 ## Grass under feet and wheels
 
 Whatever walks or drives and says so (`pulsar_treads`: the physics plugin's character, wheels, bodies) presses the
