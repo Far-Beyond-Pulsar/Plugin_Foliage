@@ -308,3 +308,20 @@ fn the_content_key_stands_for_every_plant() {
     );
     assert_eq!(stored_content_key(&[0; 7]), None);
 }
+
+#[test]
+fn damaged_copies_of_a_foliage_file_never_crash_the_reader() {
+    let valid = forest().encode();
+    assert!(StoredFoliage::decode(&valid).is_ok());
+    pulsar_fuzz::survives(&pulsar_fuzz::bytes(&valid, 500), |file| {
+        let _ = decode_head(file);
+        let _ = StoredFoliage::decode_counted(file);
+        // The checksum refuses most damage before the fields are read: make it
+        // right for the damaged bytes, so they are.
+        if let Some(body) = file.len().checked_sub(8) {
+            let mut sealed = file[..body].to_vec();
+            sealed.extend_from_slice(&crate::stored_read::fnv1a(&sealed).to_le_bytes());
+            let _ = StoredFoliage::decode_counted(&sealed);
+        }
+    });
+}
