@@ -314,7 +314,22 @@ impl FoliageVolume {
     }
 }
 
-/// Points the component at the file `file` names; the world loads and binds it.
+impl FoliageVolume {
+    /// Takes the plants out of the arrays, so nothing draws, picks or collides with them: a volume
+    /// switched off, or naming no file. Its types and plant edits are kept.
+    pub(crate) fn unload(&mut self) {
+        self.stream = None;
+        self.key = StoredLayerKey::default();
+        self.instances = Arc::from([]);
+        self.cells = Arc::from([]);
+        self.pick = Default::default();
+        #[cfg(feature = "gpu")]
+        self.lay_out_types();
+    }
+}
+
+/// Points the component at the file `file` names; the world loads and binds it. Without one (no
+/// file, or switched off) its plants are unloaded.
 fn attach(component: &mut FoliageVolume) {
     component.layer_flags = vec![if component.virtual_geometry {
         LAYER_VIRTUAL_GEOMETRY
@@ -335,6 +350,10 @@ fn attach(component: &mut FoliageVolume) {
     } else {
         AssetId::ZERO
     };
+    // Nothing binds a volume that names no asset: what an earlier one bound goes here.
+    if component.asset == AssetId::ZERO {
+        component.unload();
+    }
 }
 
 /// The absolute path of a project-relative file (an absolute one stays).
