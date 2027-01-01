@@ -114,6 +114,9 @@ const FOLIAGE_KIND_MESH: u32 = 2u;
 const FOLIAGE_KIND_BLOCK: u32 = 3u;
 const FOLIAGE_TYPE_FLAG_RECEIVES_INTERACTION: u32 = 1024u;
 const FOLIAGE_TYPE_FLAG_GROUND_COLOUR: u32 = 2048u;
+const FOLIAGE_TYPE_FLAG_PATCH_GROWTH: u32 = 4096u;
+/// How much of a tuft's height the ground's richness sets, the rest its own draw.
+const FOLIAGE_VIGOUR_HEIGHT: f32 = 0.75;
 
 // `BAND_LOD_*`: how a band's records are stored and drawn.
 const FOLIAGE_BAND_LOD_BLADES: u32 = 0u;
