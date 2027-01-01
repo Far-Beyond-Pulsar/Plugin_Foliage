@@ -312,7 +312,7 @@ impl Volume {
         let Some(cell) = self.cells.get_mut(&id) else {
             return false;
         };
-        self.pool.write(slot, &std::mem::take(&mut cell.records));
+        self.pool.write(slot, std::mem::take(&mut cell.records));
         let file = &self.file.head.cells[index];
         self.table[index] = file.placed_at(slot, file.count);
         true
@@ -334,7 +334,7 @@ impl Volume {
         for (index, records) in held {
             // They fitted before, one after another at most.
             if let Some(slot) = self.pool.alloc(records.len() as u32) {
-                self.pool.write(slot, &records);
+                self.pool.write(slot, records);
                 self.table[index] = self.table[index].placed_at(slot, self.table[index].count);
             } else {
                 self.table[index] = self.table[index].placed_at(0, 0);
@@ -389,7 +389,7 @@ impl Volume {
             return;
         }
         if let Some(mut component) = world.get_mut::<FoliageVolume>(entity) {
-            component.instances = Arc::from(self.pool.records());
+            component.instances = self.pool.publish();
             component.cells = Arc::from(self.table.as_slice());
             component.key = StoredLayerKey(revised_key(self.file.key()));
             self.published = component.key;
