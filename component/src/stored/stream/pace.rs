@@ -1,5 +1,5 @@
-//! When a volume gives its component what changed. A publish copies every record in, and the
-//! renderer hashes them and draws cached shadows again, so changes are gathered: at once for a
+//! When a volume gives its component what changed. The renderer hashes every record of a publish
+//! and draws cached shadows again, so changes are gathered: at once for a
 //! cell somebody is waiting for, else [`PACE`] steps after the first change or as soon as nothing
 //! is being read, and never two such within [`PACE`] steps.
 

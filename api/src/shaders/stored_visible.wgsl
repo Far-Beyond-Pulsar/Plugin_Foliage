@@ -48,6 +48,10 @@ struct StoredTypeAtlas {
 // `helio_foliage_api::CLASS_NEAR` and `CLASS_FAR`.
 const CLASS_NEAR: u32 = 1u;
 const CLASS_FAR: u32 = 2u;
+// A bit of `kind_class` above the class bits and below the depth bin: a plant listed near only because its
+// type has no resident atlas yet (the cull's stand-in fill). Its near drawer gives it what room the plants
+// that are near by size leave.
+const STORED_STAND_IN_FILL: u32 = 0x40000u;
 
 // `kind_class`'s depth bin and size octave (`helio_foliage_api::DEPTH_BIN_SHIFT`,
 // `SIZE_SHIFT`, `DEPTH_BINS`, `DEPTH_BIN_FIRST_METRES`, `DEPTH_BIN_LOG2`, `depth_bin_of_distance`,

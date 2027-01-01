@@ -296,6 +296,47 @@ fn slots_are_used_again_and_the_array_stays_as_it_is() {
 }
 
 #[test]
+fn a_publish_writes_into_the_array_published_before_last() {
+    let mut pool = SlotPool::new(8192);
+    let records = |kind| vec![PlacedInstance::upright(kind, [0.0; 3], 0.0, 1.0); 10];
+    let records = |kind| {
+        let plants = records(kind);
+        StoredFoliage::build(EDGE as f32, types(), plants).instances
+    };
+    let place = |pool: &mut SlotPool, kind| {
+        let records = records(kind);
+        let slot = pool.alloc(records.len() as u32).unwrap();
+        pool.write(slot, records.clone());
+        (slot as usize..slot as usize + records.len(), records)
+    };
+    let first = place(&mut pool, 0);
+    let one = pool.publish();
+    let second = place(&mut pool, 1);
+    let two = pool.publish();
+    let old = one.as_ptr();
+    drop(one);
+
+    // Nothing reads the first any more: it is written again, and has everything.
+    let third = place(&mut pool, 0);
+    let three = pool.publish();
+    assert_eq!(three.as_ptr(), old);
+    for (run, records) in [&first, &second, &third] {
+        assert_eq!(&three[run.clone()], &records[..]);
+    }
+
+    // Someone still reads the second: it stays as it was.
+    let was = two.to_vec();
+    let fourth = place(&mut pool, 1);
+    let four = pool.publish();
+    assert_ne!(four.as_ptr(), two.as_ptr());
+    assert_eq!(&two[..], &was[..]);
+    for (run, records) in [&first, &second, &third, &fourth] {
+        assert_eq!(&four[run.clone()], &records[..]);
+    }
+    assert!(Arc::ptr_eq(&four, &pool.publish()), "nothing was written");
+}
+
+#[test]
 fn slots_that_are_given_up_cool_before_they_are_used_again() {
     let mut pool = SlotPool::new(8192);
     let (a, b) = (pool.alloc(4096).unwrap(), pool.alloc(4096).unwrap());
@@ -338,8 +379,43 @@ fn the_limit_leaves_out_the_furthest_cells() {
         .unwrap();
     assert_eq!(game.held(middle), game.expected(middle));
     let volume = game.streams();
-    assert!(volume.0.lock().unwrap().volumes[&game.volume].full);
+    assert!(
+        !volume.0.lock().unwrap().volumes[&game.volume]
+            .short
+            .is_empty()
+    );
     assert!(is_ready(&game.world, &StreamingSource::at(game.viewer)));
+}
+
+/// Having once passed the limit says nothing about another place, or about a larger limit.
+#[test]
+fn a_volume_that_passed_its_limit_still_waits_elsewhere() {
+    let mut game = Game::drawn("full", 24);
+    let cell = PER_CELL as u64 * 16;
+    let short = |game: &Game| {
+        let streams = game.streams();
+        let state = streams.0.lock().unwrap();
+        !state.volumes[&game.volume].short.is_empty()
+    };
+    game.set(|job| job(), Some(cell * 16));
+    game.settle();
+    assert!(short(&game));
+
+    let there = StreamingSource::at([500.0, 0.0, 500.0]);
+    assert!(!is_ready(&game.world, &there), "nothing is in there");
+    game.viewer = there.position;
+    game.settle();
+    assert!(short(&game));
+    assert!(is_ready(&game.world, &there));
+
+    game.set(|job| job(), None);
+    game.settle();
+    assert!(!short(&game), "all fit");
+    game.assert_all_drawn_are_in();
+    assert!(!is_ready(
+        &game.world,
+        &StreamingSource::at([-500.0, 0.0, 0.0])
+    ));
 }
 
 #[test]
@@ -414,7 +490,7 @@ fn an_old_file_is_read_whole() {
         whole.cells[..],
         StoredFoliage::decode(OLD).unwrap().cells[..]
     );
-    let short = file("short", &OLD[..12]);
+    let short = file("old_short", &OLD[..12]);
     assert!(load_by_distance(short.to_str().unwrap()).is_err());
 }
 

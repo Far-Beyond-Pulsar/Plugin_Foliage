@@ -1550,9 +1550,28 @@ impl FoliagePlacePass {
     }
 }
 
+/// Whether some row of [`FOLIAGE_TYPES`](helio_foliage_api::FOLIAGE_TYPES) is live. Placement's
+/// boxes and draws are members by the same answer, so none is left asking for draws nothing placed.
+pub fn scene_has_types(scene: &mut helio_core::SceneContent<'_>) -> bool {
+    scene.holds_rows(helio_foliage_api::FOLIAGE_TYPES.name())
+}
+
 impl RenderPass for FoliagePlacePass {
     fn name(&self) -> &'static str {
         "FoliagePlace"
+    }
+
+    /// A member while the scene has foliage types ([`scene_has_types`]), or lists stored layers
+    /// ([`crate::lists_layers`]): those plants lean in the wind this pass resolves, types or not.
+    /// Types that appear in a scene that had none join the pass a frame or two later.
+    fn is_member(&mut self, scene: &mut helio_core::SceneContent<'_>) -> bool {
+        let types = scene_has_types(scene);
+        types || scene.scene_buffers().is_some_and(crate::lists_layers)
+    }
+
+    /// Nothing is placed while it is out, so no tile keeps a still view drawing.
+    fn on_leave(&mut self, _device: &wgpu::Device) {
+        self.active = false;
     }
 
     /// Tiles are placed a budget a frame, each a frame after its ground was
@@ -2353,6 +2372,12 @@ impl RenderPass for FoliagePlaceNode {
     }
     fn publish(&self, io: &mut PassIo<'_>) {
         self.pass.lock().publish(io);
+    }
+    fn is_member(&mut self, scene: &mut helio_core::SceneContent<'_>) -> bool {
+        self.pass.lock().is_member(scene)
+    }
+    fn on_leave(&mut self, device: &wgpu::Device) {
+        self.pass.lock().on_leave(device);
     }
     fn needs_frame(&self) -> bool {
         self.pass.lock().needs_frame()

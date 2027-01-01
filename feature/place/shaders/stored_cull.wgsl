@@ -477,13 +477,14 @@ fn stored_decide(source: vec2<u32>, cell: StoredCell, index: u32, type_base: u32
     if late_stage && (class_ & CLASS_NEAR) != 0u {
         class_ = CLASS_FAR;
     }
-    // A plant whose impostor has no atlas yet (being baked or loaded, or let go for its budget) is drawn as its
-    // Clade however small it is: its proxy or its coarsest placements, counted in the Clade budget where it
-    // stands, so the nearest plants keep the budget. In the switch's band it is all geometry, with no impostor
-    // to dissolve into. The second half cannot (the near plants are drawn): a plant it recovers without an
-    // atlas shows from the next frame on.
+    // A plant whose impostor has no atlas (being baked or loaded, let go for its budget, or one the mesh cannot
+    // have) is drawn as geometry however small it is. A virtual-geometry layer's as its Clade: its proxy or its
+    // coarsest placements, counted in the Clade budget where it stands, so the nearest plants keep the budget.
+    // Another layer's by the classic drawer, in the rows the plants near by size leave (`STORED_STAND_IN_FILL`).
+    // In the switch's band it is all geometry, with no impostor to dissolve into. The second half cannot (the near
+    // plants are drawn): a plant it recovers without an atlas shows from the next frame on.
     var filled = false;
-    if cull.stand_in_slots != 0u && !late_stage && (class_ & CLASS_FAR) != 0u && stored_layer_draws_vg(layer) {
+    if cull.stand_in_slots != 0u && !late_stage && (class_ & CLASS_FAR) != 0u {
         if stored_atlas_slot(layer, kind) >= cull.stand_in_slots {
             filled = (class_ & CLASS_NEAR) == 0u;
             class_ = CLASS_NEAR;
@@ -495,7 +496,7 @@ fn stored_decide(source: vec2<u32>, cell: StoredCell, index: u32, type_base: u32
     // known, while the run's pipelines compile, and past the Clade budget's cut, the plant is listed far
     // (its impostor, or nothing where it has no atlas). It is never drawn as its mesh. A layer that did not ask draws
     // its near plants with the classic drawer (`stored_near.wgsl`) where the meshes hold the type's
-    // sections; any other plant draws as an impostor at every distance.
+    // sections; any other plant draws as an impostor at every distance, or nothing where it has none.
     var clade_bin = CLADE_NONE;
     if (class_ & CLASS_NEAR) != 0u {
         var held = OWNED_NONE;
@@ -536,6 +537,8 @@ fn stored_decide(source: vec2<u32>, cell: StoredCell, index: u32, type_base: u32
     let octave = stored_size_octave(width);
     var decision = dropped;
     var widen = 1.0;
+    // The classic drawer alone reads the mark: a Clade's budget is by distance.
+    let filler = select(0u, STORED_STAND_IN_FILL, filled && (class_ & CLASS_NEAR) != 0u && !stored_layer_draws_vg(layer));
     // A far plant under the handover size is a point, listed from the end of the list for the point
     // rasteriser and never expanded; each plant changes hands at its own size inside the band
     // (the web far field's `in_far_field`: `wpx < x (1 + band (2h - 1))`, h a hash of the plant).
@@ -556,7 +559,7 @@ fn stored_decide(source: vec2<u32>, cell: StoredCell, index: u32, type_base: u32
             widen = stored_thin_widen(octave);
         }
         let band_octave = (stored_depth_bin_of(away) << STORED_DEPTH_BIN_SHIFT) | (octave << STORED_SIZE_SHIFT);
-        decision = StoredDecision(STORED_LISTED, StoredVisible(index, source.y, layer, kind | (class_ << 16u) | band_octave), clade_bin);
+        decision = StoredDecision(STORED_LISTED, StoredVisible(index, source.y, layer, kind | (class_ << 16u) | filler | band_octave), clade_bin);
     }
     // Depth, for the plants no near drawer takes. The first half sets aside what the last frame's depth
     // hid; the second half drops what this frame's depth hides.

@@ -233,6 +233,10 @@ impl FoliageVolume {
         self.instances = Arc::from(layer.instances);
         self.lay_out_types();
         self.pick = Arc::default();
+        // An edit that reaches a volume switched off is taken in, and drawn when it is on again.
+        if !self.enabled {
+            self.unload();
+        }
     }
 
     /// Takes over the plant edits of `previous`, the value this one replaces: an undo step, an
@@ -257,10 +261,7 @@ impl FoliageVolume {
         self.pick = Arc::default();
         // Off: nothing is drawn; turning it on binds the file and shows the edits.
         if !self.enabled || previous.key == StoredLayerKey::default() {
-            self.key = StoredLayerKey::default();
-            self.instances = Arc::from([]);
-            self.cells = Arc::from([]);
-            self.lay_out_types();
+            self.unload();
             if self.enabled {
                 self.publish();
                 self.replay_shared();
@@ -1155,6 +1156,17 @@ mod tests {
         on.take_edits(&off);
         assert_eq!(held(&on), 19);
         assert_eq!(on.types.len(), 1);
+    }
+
+    #[test]
+    fn switching_a_volume_off_unloads_its_plants_and_keeps_its_edits() {
+        let mut volume = volume(20);
+        volume.remove_plants(&HandleSet::from_ranges(vec![(0, 1)]));
+        volume.enabled = false;
+        crate::stored::property_written(&mut volume, Some("enabled"));
+        assert_eq!((held(&volume), volume.key), (0, StoredLayerKey::default()));
+        assert_eq!(volume.types.len(), 1);
+        assert!(volume.unsaved_layer().is_some());
     }
 
     #[test]
