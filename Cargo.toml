@@ -75,6 +75,7 @@ glam = { workspace = true }
 # The render graph node tests (`tests/graph_node.rs`).
 helio-graph-asset = { workspace = true }
 helio-presets = { workspace = true }
+helio-feature-api = { workspace = true }
 
 [lints]
 workspace = true

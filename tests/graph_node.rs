@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex};
 
 use engine_backend::subsystems::render::helio_renderer::{pipelines, render_features};
 use helio::{DebugDrawState, PassBuildContext, RendererConfig};
+use helio_feature_api::{ExtensionPoint, Feature, FeatureRegistrar};
+use helio_frame_api::lighting::{LightingModel, RegisterLightingModel, Shading, model};
 use helio_graph_asset::{NodeInstance, NodeRegistry, validate};
 use helio_presets::Preset;
 use pulsar_scenedb::gpu::{EngineGpuContext, GpuMirrorHandle, SceneGpuConfig, SceneGpuStore};
@@ -79,7 +81,10 @@ const CASES: &[Case] = &[
         passes: &["FoliagePlace", "FoliageBoxes", "FoliageGBuffer"],
     },
     // The G-buffer's draw is there for a frame whose surfaces something changes in the
-    // G-buffer; in others its stand-in lights the foliage as it draws it.
+    // G-buffer; in others its stand-in lights the foliage as it draws it. The
+    // stand-in is a member only while the scene holds foliage types, so the
+    // scene-less graph lists neither draw (`feature/gbuffer/tests/like_deferred_gpu.rs`
+    // draws a meadow through it).
     Case {
         name: "forward",
         preset: |_| Preset::Forward,
@@ -90,7 +95,7 @@ const CASES: &[Case] = &[
             "helio.pass.foliage_gbuffer_portal_occurrences",
             "helio.pass.foliage_forward",
         ],
-        passes: &["FoliagePlace", "FoliageBoxes", "FoliageForward"],
+        passes: &["FoliagePlace", "FoliageBoxes"],
     },
 ];
 
@@ -140,7 +145,26 @@ fn configured() -> RendererConfig {
 }
 
 fn registry() -> NodeRegistry {
-    helio_presets::graphs::registry_with(&render_features::plugin_features())
+    let features = render_features::plugin_features().with(ForwardModel);
+    helio_presets::graphs::registry_with(&features)
+}
+
+/// The `forward` lighting model, which the light plugin registers in a game and
+/// this test links no other plugin for. Without a model the forward preset
+/// resolves to unlit and has no forward phase to place a node in.
+struct ForwardModel;
+
+impl Feature for ForwardModel {
+    fn id(&self) -> &'static str {
+        "test.forward_model"
+    }
+
+    fn register(&self, registrar: &mut FeatureRegistrar<'_>) {
+        registrar.lighting_model(
+            LightingModel::new(model::FORWARD, Shading::Forward)
+                .at(ExtensionPoint("test.forward_model")),
+        );
+    }
 }
 
 fn is_ours(kind: &str) -> bool {
