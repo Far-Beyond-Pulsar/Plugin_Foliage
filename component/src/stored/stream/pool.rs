@@ -38,8 +38,9 @@ impl SlotPool {
         &self.slots
     }
 
-    pub(super) fn set_limit(&mut self, limit: u32) {
-        self.limit = limit;
+    /// True when `limit` is another than before.
+    pub(super) fn set_limit(&mut self, limit: u32) -> bool {
+        std::mem::replace(&mut self.limit, limit) != limit
     }
 
     /// The first of `len` slots in one piece, growing the array up to the limit for them.

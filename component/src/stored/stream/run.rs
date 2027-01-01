@@ -99,8 +99,13 @@ pub(super) struct Volume {
     sources: HashSet<SourceKey>,
     /// Metres from a source that cells are wanted; [`WHOLE`] for all.
     pub(super) range: f64,
-    /// The limit left a cell in range out, and that was said.
-    pub(super) full: bool,
+    /// The squares of the viewers that lack a cell in range because of the limit; none when all
+    /// fit.
+    pub(super) short: Vec<[i64; 2]>,
+    /// The squares of the viewers when `short` was last found.
+    checked: Vec<[i64; 2]>,
+    /// That the limit leaves cells out was said.
+    said: bool,
     /// The key of what the component was last given: another one means that it was bound anew.
     published: StoredLayerKey,
     /// Cells came or went since it was looked whether all in range fit.
@@ -200,10 +205,18 @@ impl Volume {
             reading: 0,
             sources: HashSet::new(),
             range: WHOLE,
-            full: false,
+            short: Vec::new(),
+            checked: Vec::new(),
+            said: false,
             published,
             unchecked: true,
         }
+    }
+
+    /// The square of the ground, a cell to the side, that `at` is over.
+    fn square(&self, at: [f64; 3]) -> [i64; 2] {
+        let edge = f64::from(self.file.head.cell_edge);
+        [at[0], at[2]].map(|v| (v / edge).floor() as i64)
     }
 
     /// Whether the component has everything within range of `at`, but for damaged cells.
@@ -398,25 +411,47 @@ impl Volume {
         }
     }
 
-    /// Says once that the limit leaves a cell near a viewer out. With nothing under way, one
-    /// that is not in was left out for room.
+    /// Finds the viewers that lack a cell because of the limit, again once cells came or went
+    /// or a viewer is over another square, and says it the first time. With nothing under way,
+    /// a cell that is not in was left out for room.
     fn check_full(&mut self, limit: u64, memory: u64, wanted: &[(SourceKey, Wanted)]) {
-        if self.full || !self.unchecked || self.reading > 0 || memory == u64::MAX {
+        if memory == u64::MAX {
+            self.short.clear();
+            self.checked.clear();
+            return;
+        }
+        let viewers = wanted.iter().filter(|(_, wanted)| wanted.reach.is_none());
+        let mut squares: Vec<[i64; 2]> = viewers
+            .clone()
+            .map(|(_, wanted)| self.square(wanted.at))
+            .collect();
+        squares.sort_unstable();
+        if self.reading > 0 || (!self.unchecked && squares == self.checked) {
             return;
         }
         self.unchecked = false;
-        let mut viewers = wanted.iter().filter(|(_, wanted)| wanted.reach.is_none());
         // A cell that could not be read is not one the limit left out.
         let failed = |index| {
             let mut failed = self.failed.iter();
             failed.any(|(id, _)| self.cells.get(id).is_some_and(|cell| cell.index == index))
         };
-        self.full = self.grid.memory(PLANTS) > memory / 2
-            && !viewers.all(|(_, wanted)| {
-                let mut cells = self.cells.values();
-                cells.all(|cell| failed(cell.index) || self.has_cell(&self.table, cell, wanted.at))
-            });
-        if self.full {
+        let short: Vec<[i64; 2]> = if self.grid.memory(PLANTS) > memory / 2 {
+            viewers
+                .filter(|(_, wanted)| {
+                    let mut cells = self.cells.values();
+                    !cells.all(|cell| {
+                        failed(cell.index) || self.has_cell(&self.table, cell, wanted.at)
+                    })
+                })
+                .map(|(_, wanted)| self.square(wanted.at))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.short = short;
+        self.checked = squares;
+        if !self.short.is_empty() && !self.said {
+            self.said = true;
             tracing::warn!(
                 "'{}': the plants in range pass the {limit} bytes a layer may hold: the furthest \
                  are left out",
@@ -649,6 +684,8 @@ pub fn step(world: &mut World) {
         if !Arc::ptr_eq(&volume.file, &file) {
             *volume = Volume::new(file, key);
         }
+        // Another distance or limit: what fits is another matter.
+        volume.unchecked |= volume.range != range;
         volume.range = range;
         // A layer that keeps all of its cells has no limit: nothing visible may be missing. The
         // grid gets less than the array holds, for the gaps between the cells.
@@ -658,7 +695,7 @@ pub fn step(world: &mut World) {
             let slots = (limit / SLOT_BYTES).min(u64::from(MOST_SLOTS));
             (slots as u32, limit / 4 * 3)
         };
-        volume.pool.set_limit(slots);
+        volume.unchecked |= volume.pool.set_limit(slots);
         let edge = f64::from(volume.file.head.cell_edge);
         volume.grid.set_channel(PLANTS, config(edge, range, memory));
         volume.pool.reclaim(step);
@@ -683,6 +720,10 @@ pub fn is_ready(world: &World, source: &StreamingSource) -> bool {
         .filter(|(_, volume)| volume.stream.is_some());
     streamed.all(|(entity, _)| {
         let volume = state.volumes.get(&entity);
-        volume.is_some_and(|volume| volume.full || volume.has_all_near(source.position))
+        volume.is_some_and(|volume| {
+            // What the limit leaves out there is not waited for.
+            volume.short.contains(&volume.square(source.position))
+                || volume.has_all_near(source.position)
+        })
     })
 }

@@ -338,8 +338,43 @@ fn the_limit_leaves_out_the_furthest_cells() {
         .unwrap();
     assert_eq!(game.held(middle), game.expected(middle));
     let volume = game.streams();
-    assert!(volume.0.lock().unwrap().volumes[&game.volume].full);
+    assert!(
+        !volume.0.lock().unwrap().volumes[&game.volume]
+            .short
+            .is_empty()
+    );
     assert!(is_ready(&game.world, &StreamingSource::at(game.viewer)));
+}
+
+/// Having once passed the limit says nothing about another place, or about a larger limit.
+#[test]
+fn a_volume_that_passed_its_limit_still_waits_elsewhere() {
+    let mut game = Game::drawn("full", 24);
+    let cell = PER_CELL as u64 * 16;
+    let short = |game: &Game| {
+        let streams = game.streams();
+        let state = streams.0.lock().unwrap();
+        !state.volumes[&game.volume].short.is_empty()
+    };
+    game.set(|job| job(), Some(cell * 16));
+    game.settle();
+    assert!(short(&game));
+
+    let there = StreamingSource::at([500.0, 0.0, 500.0]);
+    assert!(!is_ready(&game.world, &there), "nothing is in there");
+    game.viewer = there.position;
+    game.settle();
+    assert!(short(&game));
+    assert!(is_ready(&game.world, &there));
+
+    game.set(|job| job(), None);
+    game.settle();
+    assert!(!short(&game), "all fit");
+    game.assert_all_drawn_are_in();
+    assert!(!is_ready(
+        &game.world,
+        &StreamingSource::at([-500.0, 0.0, 0.0])
+    ));
 }
 
 #[test]
