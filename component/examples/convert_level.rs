@@ -9,8 +9,13 @@
 //! A rules file is JSON of the `PlantRules` shape; missing fields keep their defaults.
 //! Plant sizes come from the glTF beside each mesh (`<mesh>.gltf`, else `<folder>.gltf`), when there
 //! is one.
+//!
+//! Records of the replaced `StoredFoliageComponent` and `FoliageComponent` classes are rewritten as
+//! `FoliageVolume`s, so a level converted before the volume existed draws again.
 
-use foliage_component::stored_level::{PlantRules, RawLevel, add_layer, extract, mesh_size};
+use foliage_component::stored_level::{
+    PlantRules, RawLevel, add_layer, extract, mesh_size, upgrade_old_records,
+};
 use std::path::{Path, PathBuf};
 
 fn main() {
@@ -41,6 +46,10 @@ fn main() {
     let mut level: RawLevel =
         serde_json::from_reader(std::io::BufReader::with_capacity(1 << 20, file))
             .expect("the level is JSON");
+    println!(
+        "{} records of replaced foliage classes rewritten as volumes",
+        upgrade_old_records(&mut level)
+    );
     let size = |mesh: &str| mesh_size(root, mesh);
     let out = extract(&mut level, &rules, None, &size);
     // The files as the output project names them: relative to the folder above the output level's folder.
