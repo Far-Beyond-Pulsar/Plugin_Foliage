@@ -296,6 +296,47 @@ fn slots_are_used_again_and_the_array_stays_as_it_is() {
 }
 
 #[test]
+fn a_publish_writes_into_the_array_published_before_last() {
+    let mut pool = SlotPool::new(8192);
+    let records = |kind| vec![PlacedInstance::upright(kind, [0.0; 3], 0.0, 1.0); 10];
+    let records = |kind| {
+        let plants = records(kind);
+        StoredFoliage::build(EDGE as f32, types(), plants).instances
+    };
+    let place = |pool: &mut SlotPool, kind| {
+        let records = records(kind);
+        let slot = pool.alloc(records.len() as u32).unwrap();
+        pool.write(slot, records.clone());
+        (slot as usize..slot as usize + records.len(), records)
+    };
+    let first = place(&mut pool, 0);
+    let one = pool.publish();
+    let second = place(&mut pool, 1);
+    let two = pool.publish();
+    let old = one.as_ptr();
+    drop(one);
+
+    // Nothing reads the first any more: it is written again, and has everything.
+    let third = place(&mut pool, 0);
+    let three = pool.publish();
+    assert_eq!(three.as_ptr(), old);
+    for (run, records) in [&first, &second, &third] {
+        assert_eq!(&three[run.clone()], &records[..]);
+    }
+
+    // Someone still reads the second: it stays as it was.
+    let was = two.to_vec();
+    let fourth = place(&mut pool, 1);
+    let four = pool.publish();
+    assert_ne!(four.as_ptr(), two.as_ptr());
+    assert_eq!(&two[..], &was[..]);
+    for (run, records) in [&first, &second, &third, &fourth] {
+        assert_eq!(&four[run.clone()], &records[..]);
+    }
+    assert!(Arc::ptr_eq(&four, &pool.publish()), "nothing was written");
+}
+
+#[test]
 fn slots_that_are_given_up_cool_before_they_are_used_again() {
     let mut pool = SlotPool::new(8192);
     let (a, b) = (pool.alloc(4096).unwrap(), pool.alloc(4096).unwrap());
