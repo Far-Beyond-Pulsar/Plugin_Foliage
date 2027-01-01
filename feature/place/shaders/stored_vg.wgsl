@@ -98,6 +98,9 @@ struct VgExpandUniforms {
     // The wind clock of the plants' lean (`stored_lean`): t, the previous frame's, the setting's
     // strength (0: nothing leans), unused.
     sway: vec4<f32>,
+    // w over 0: the rows are shadow casters (`stored_clade_casters.rs`): every placement is
+    // written, whatever any camera sees, and a plant's form is chosen from the eye in xyz.
+    eye: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> cull: VgExpandUniforms;
@@ -229,7 +232,7 @@ fn pixels_per_metre(away: f32) -> f32 {
 // the last frame drew, or it is narrower than the size floor. A sphere that is not known (radius 0) is
 // never hidden. Called after `publish_frustum_planes` and a barrier.
 fn placement_hidden(placement: OwnedPlacement, plant: mat4x4<f32>, scale: f32, lean: StoredLean) -> bool {
-    if !(placement.sphere.w > 0.0) {
+    if !(placement.sphere.w > 0.0) || cull.eye.w > 0.0 {
         return false;
     }
     let centre = (plant * vec4<f32>(placement.sphere.xyz, 1.0)).xyz;
@@ -304,7 +307,11 @@ fn cs_list(@builtin(workgroup_id) workgroup: vec3<u32>, @builtin(local_invocatio
     }
     if is_composed {
         let composed = owned_composed[found];
-        if !clade_draws_proxy(composed, cameras[0], cull.limits.x, sphere, scale, cull.limits.y) {
+        var view = cameras[0];
+        if cull.eye.w > 0.0 {
+            view.position_near = vec4<f32>(cull.eye.xyz, view.position_near.w);
+        }
+        if !clade_draws_proxy(composed, view, cull.limits.x, sphere, scale, cull.limits.y) {
             // Drawn as its placements: queued here, written by `cs_compose`.
             let job = atomicAdd(&work[W_JOBS], 1u);
             if job < min(cull.job_capacity, arrayLength(&jobs)) {

@@ -214,6 +214,7 @@ fn the_foliage_shaders_validate() {
     let expand = STORED_EXPAND_SNIPPETS;
     let shadow = STORED_SHADOW_SNIPPETS;
     let stored_vg = STORED_VG_SNIPPETS;
+    let clade_casters = helio_pass_foliage_place::STORED_CLADE_CASTERS_SNIPPETS;
     let traced = helio_pass_foliage_place::STORED_TRACED_SNIPPETS;
     let draw = helio_pass_foliage_gbuffer::SHADER_SNIPPETS;
     for (name, text, snippets) in [
@@ -226,6 +227,11 @@ fn the_foliage_shaders_validate() {
             "foliage_cull.wgsl",
             include_str!("../../place/shaders/foliage_cull.wgsl"),
             &cull[..],
+        ),
+        (
+            "stored_clade_casters.wgsl",
+            helio_pass_foliage_place::STORED_CLADE_CASTERS_SOURCE,
+            &clade_casters[..],
         ),
         (
             "foliage_interactors.wgsl",
