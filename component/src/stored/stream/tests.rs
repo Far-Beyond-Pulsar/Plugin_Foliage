@@ -490,7 +490,7 @@ fn an_old_file_is_read_whole() {
         whole.cells[..],
         StoredFoliage::decode(OLD).unwrap().cells[..]
     );
-    let short = file("short", &OLD[..12]);
+    let short = file("old_short", &OLD[..12]);
     assert!(load_by_distance(short.to_str().unwrap()).is_err());
 }
 
