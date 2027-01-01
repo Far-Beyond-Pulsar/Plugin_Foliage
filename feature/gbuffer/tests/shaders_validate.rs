@@ -316,6 +316,40 @@ fn the_foliage_shaders_validate() {
     }
 }
 
+/// The forward draw validates with every set of parts a device may have room for, and
+/// with either form of the scene's textures.
+#[test]
+fn the_forward_foliage_shader_validates() {
+    use helio_light_api::{ForwardLightParts, ForwardLighting};
+    use helio_mats::{MaterialBindingConfig, MaterialBindingMode};
+    use helio_pass_foliage_gbuffer::{forward_program, forward_snippets};
+    for (shadows, probes) in [(false, false), (true, false), (true, true)] {
+        for mode in [
+            MaterialBindingMode::BindingArray,
+            MaterialBindingMode::Expanded,
+        ] {
+            let name = format!("shadows {shadows}, probes {probes}, {mode:?}");
+            let program = forward_program(MaterialBindingConfig {
+                mode,
+                max_textures: 4,
+            });
+            let parts = ForwardLightParts { shadows, probes };
+            let light = ForwardLighting::snippets(parts, &Default::default());
+            let source = helio_core::shader::resolve_with(&program, &forward_snippets(light));
+            let reserved = reserved_names(&source);
+            assert!(reserved.is_empty(), "{name}: {reserved:?}");
+            let module = naga::front::wgsl::parse_str(&source)
+                .unwrap_or_else(|error| panic!("{name}: {}", error.emit_to_string(&source)));
+            naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        }
+    }
+}
+
 /// The WGSL of the stored foliage rows has the sizes of the Rust rows the pools and lists hold,
 /// and the expansion's words are the ones the Rust names.
 #[test]

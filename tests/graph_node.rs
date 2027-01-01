@@ -5,6 +5,9 @@
 
 // The plugin as a game links it: its root, with every registration.
 use foliage_plugin as _;
+// The forward lighting model is the lights': without them a forward preset has
+// no forward phase.
+use lights_plugin as _;
 
 use std::sync::{Arc, Mutex};
 
@@ -45,6 +48,12 @@ const NODES: &[(&str, &str, &str, bool)] = &[
         "FoliageGBufferPortalOccurrences",
         true,
     ),
+    (
+        "helio.pass.foliage_forward",
+        "helio.foliage",
+        "FoliageForward",
+        true,
+    ),
 ];
 
 /// A pipeline the plugin's nodes are placed in.
@@ -58,19 +67,44 @@ struct Case {
     passes: &'static [&'static str],
 }
 
-const CASES: &[Case] = &[Case {
-    name: "deferred",
-    preset: |_| Preset::Deferred,
-    kinds: &[
-        "helio.pass.foliage_place",
-        "helio.pass.foliage_boxes",
-        "helio.pass.foliage_gbuffer",
-        "helio.pass.foliage_gbuffer_portal_occurrences",
-    ],
-    // The draw through portals builds but is a member only while the frame
-    // has portal chains: not among the scene-less graph's passes.
-    passes: &["FoliagePlace", "FoliageBoxes", "FoliageGBuffer"],
-}];
+const CASES: &[Case] = &[
+    Case {
+        name: "deferred",
+        preset: |_| Preset::Deferred,
+        kinds: &[
+            "helio.pass.foliage_place",
+            "helio.pass.foliage_boxes",
+            "helio.pass.foliage_gbuffer",
+            "helio.pass.foliage_gbuffer_portal_occurrences",
+        ],
+        passes: &[
+            "FoliagePlace",
+            "FoliageBoxes",
+            "FoliageGBuffer",
+            "FoliageGBufferPortalOccurrences",
+        ],
+    },
+    // The G-buffer's draw is there for a frame whose surfaces something changes in the
+    // G-buffer; in others its stand-in lights the foliage as it draws it.
+    Case {
+        name: "forward",
+        preset: |_| Preset::Forward,
+        kinds: &[
+            "helio.pass.foliage_place",
+            "helio.pass.foliage_boxes",
+            "helio.pass.foliage_gbuffer",
+            "helio.pass.foliage_gbuffer_portal_occurrences",
+            "helio.pass.foliage_forward",
+        ],
+        passes: &[
+            "FoliagePlace",
+            "FoliageBoxes",
+            "FoliageGBuffer",
+            "FoliageGBufferPortalOccurrences",
+            "FoliageForward",
+        ],
+    },
+];
 
 /// The plugin gate is process-wide state and a wgpu device is one at a time
 /// (Pulsar-Native#1647): every test takes this first.
@@ -140,7 +174,9 @@ fn instances_mut(
         .chain(asset.sections.iter_mut().flat_map(|s| s.nodes.iter_mut()))
 }
 
-/// Compiles `asset` and lists the plugin's passes in order (`None`: no GPU).
+/// Compiles `asset` and lists the plugin's passes in order (`None`: no GPU). The graph holds each
+/// pass whether or not it is a member of a frame: a scene without foliage types has none of them in
+/// its frames.
 fn plugin_passes(asset: &helio_graph_asset::GraphAsset) -> Option<Vec<&'static str>> {
     let (device, queue) = device()?;
     let gpu = EngineGpuContext::new(Arc::clone(&device), Arc::clone(&queue));
@@ -172,7 +208,6 @@ fn plugin_passes(asset: &helio_graph_asset::GraphAsset) -> Option<Vec<&'static s
         graph
             .pass_states()
             .into_iter()
-            .filter(|state| state.state != helio_core::graph::RunState::NotMember)
             .filter_map(|state| {
                 NODES
                     .iter()

@@ -75,6 +75,9 @@ glam = { workspace = true }
 # The render graph node tests (`tests/graph_node.rs`).
 helio-graph-asset = { workspace = true }
 helio-presets = { workspace = true }
+# The lights plugin registers the forward lighting model: without it the
+# forward preset has none.
+lights_plugin = { workspace = true }
 
 [lints]
 workspace = true

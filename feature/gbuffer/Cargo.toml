@@ -15,6 +15,8 @@ helio-foliage-api = { workspace = true }
 helio-mesh-api = { workspace = true }
 # Whether rays shadow the sun's surfaces (`ShadowSettings::sun_mode`), which decides where stored plants cast.
 helio-light-api = { workspace = true }
+# The scene's textures, which decals on lit foliage read.
+helio-mats = { workspace = true }
 helio-frame-api = { workspace = true }
 helio-feature-api = { workspace = true }
 helio-core         = { workspace = true }
@@ -30,6 +32,16 @@ log                = { workspace = true }
 [dev-dependencies]
 # The shaders validate without a GPU (tests/shaders_validate.rs).
 naga = { workspace = true, features = ["wgsl-in"] }
+helio-mats = { workspace = true, features = ["host-rows"] }
+helio-pass-foliage-place = { workspace = true, features = ["host-rows"] }
+# The pictures `tests/like_deferred_gpu.rs` compares.
+helio = { workspace = true }
+helio-presets = { workspace = true }
+helio-mesh-host = { workspace = true }
+helio-light-host = { workspace = true }
+glam = { workspace = true }
+pollster = { workspace = true }
+pulsar_scenedb = { workspace = true }
 
 [lints]
 workspace = true

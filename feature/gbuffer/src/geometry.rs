@@ -1,4 +1,4 @@
-//! CPU mirror of the procedural tuft geometry in `foliage_gbuffer.wgsl`.
+//! CPU mirror of the procedural tuft geometry in `foliage_draw.wgsl`.
 //!
 //! There is no vertex buffer and no index buffer anywhere in the grass path. Every vertex
 //! is derived from `@builtin(vertex_index)` and a 16-byte record
