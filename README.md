@@ -47,7 +47,8 @@ registered plant kind (`PlantKindRegistration`): `blades` (smooth strips) or `bl
 ground); `mesh` is the kind of the stored plants. A type holds its own placement, tufts, wind, interaction and
 look. A volume with no file and only procedural types is what a `FoliageComponent` was. There is no alias for that
 class: an old record is kept in the level but draws nothing until it is rewritten as a volume with the settings
-under `plants[0]`.
+under `plants[0]`. The `convert_level` example of `foliage_component` rewrites those records, and the
+`StoredFoliageComponent` ones, when it converts a level. Opening a level in the editor does not.
 
 ## Grass under feet and wheels
 
