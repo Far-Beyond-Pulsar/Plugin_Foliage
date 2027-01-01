@@ -77,9 +77,12 @@ const CASES: &[Case] = &[
             "helio.pass.foliage_gbuffer",
             "helio.pass.foliage_gbuffer_portal_occurrences",
         ],
-        // The draw through portals builds but is a member only while the frame
-        // has portal chains: not among the scene-less graph's passes.
-        passes: &["FoliagePlace", "FoliageBoxes", "FoliageGBuffer"],
+        passes: &[
+            "FoliagePlace",
+            "FoliageBoxes",
+            "FoliageGBuffer",
+            "FoliageGBufferPortalOccurrences",
+        ],
     },
     // The G-buffer's draw is there for a frame whose surfaces something changes in the
     // G-buffer; in others its stand-in lights the foliage as it draws it.
@@ -93,9 +96,13 @@ const CASES: &[Case] = &[
             "helio.pass.foliage_gbuffer_portal_occurrences",
             "helio.pass.foliage_forward",
         ],
-        // The forward draw builds but is a member only while the level has
-        // foliage types: not among the scene-less graph's passes.
-        passes: &["FoliagePlace", "FoliageBoxes"],
+        passes: &[
+            "FoliagePlace",
+            "FoliageBoxes",
+            "FoliageGBuffer",
+            "FoliageGBufferPortalOccurrences",
+            "FoliageForward",
+        ],
     },
 ];
 
@@ -167,7 +174,9 @@ fn instances_mut(
         .chain(asset.sections.iter_mut().flat_map(|s| s.nodes.iter_mut()))
 }
 
-/// Compiles `asset` and lists the plugin's passes in order (`None`: no GPU).
+/// Compiles `asset` and lists the plugin's passes in order (`None`: no GPU). The graph holds each
+/// pass whether or not it is a member of a frame: a scene without foliage types has none of them in
+/// its frames.
 fn plugin_passes(asset: &helio_graph_asset::GraphAsset) -> Option<Vec<&'static str>> {
     let (device, queue) = device()?;
     let gpu = EngineGpuContext::new(Arc::clone(&device), Arc::clone(&queue));
@@ -199,7 +208,6 @@ fn plugin_passes(asset: &helio_graph_asset::GraphAsset) -> Option<Vec<&'static s
         graph
             .pass_states()
             .into_iter()
-            .filter(|state| state.state != helio_core::graph::RunState::NotMember)
             .filter_map(|state| {
                 NODES
                     .iter()
