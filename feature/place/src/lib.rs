@@ -182,11 +182,13 @@ pub use components::FOLIAGE_WIND;
 pub use frame_data::FoliageTerrainViews;
 pub use lazy_buffer::{foliage_present, LazyBuffer};
 pub use pass::{
+    scene_has_types, FoliagePlaceNode, FoliagePlaceNodePorts, SharedFoliagePlace, FOLIAGE_PLACE,
+};
+pub use pass::{
     trail_origin, FoliagePlacePass, PlacePorts, CULL_SNIPPETS, INTERACTORS_HEADER_BYTES,
     INTERACTOR_BYTES, INTERACTOR_SNIPPETS, MAX_FOLIAGE_LAYERS, MAX_FOLIAGE_TYPES, PLACE_SNIPPETS,
     TRAIL_CELL, TRAIL_CELLS, TRAIL_CELL_BYTES,
 };
-pub use pass::{FoliagePlaceNode, FoliagePlaceNodePorts, SharedFoliagePlace, FOLIAGE_PLACE};
 pub use reference::{
     chart_noise, flat_ground, patch_weight, place_tile_reference, type_grows, ReferenceCandidate,
     ReferenceGround, ReferencePlacement,
