@@ -81,6 +81,7 @@ mod lazy_buffer;
 mod pass;
 mod reference;
 mod residency;
+mod stored_clade_casters;
 mod stored_expand;
 mod stored_hold;
 mod stored_late;
@@ -99,6 +100,10 @@ pub use clade_budget::{
     clade_clusters, held_eye, row_capped, CladeRowBudget, CLADE_ASKED, CLADE_BINS,
     CLADE_BIN_DIVISOR, CLADE_CANDIDATES, CLADE_CUT, CLADE_EYE_STEP, CLADE_FORM_SNIPPET, CLADE_KEPT,
     CLADE_LISTED, CLADE_WORDS,
+};
+pub use stored_clade_casters::{
+    CladeCasterInputs, CladeCasterPools, StoredCladeCasters, CASTER_EYE_STEP,
+    STORED_CLADE_CASTERS_SNIPPETS, STORED_CLADE_CASTERS_SOURCE,
 };
 pub use stored_expand::{
     dispatch_of, expand_layout, expand_pipelines, far_split, grown_rows, near_bands_of,
