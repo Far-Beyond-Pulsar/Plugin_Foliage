@@ -5,6 +5,9 @@
 
 // The plugin as a game links it: its root, with every registration.
 use foliage_plugin as _;
+// The forward lighting model is the lights': without them a forward preset has
+// no forward phase.
+use lights_plugin as _;
 
 use std::sync::{Arc, Mutex};
 
@@ -90,7 +93,9 @@ const CASES: &[Case] = &[
             "helio.pass.foliage_gbuffer_portal_occurrences",
             "helio.pass.foliage_forward",
         ],
-        passes: &["FoliagePlace", "FoliageBoxes", "FoliageForward"],
+        // The forward draw builds but is a member only while the level has
+        // foliage types: not among the scene-less graph's passes.
+        passes: &["FoliagePlace", "FoliageBoxes"],
     },
 ];
 
