@@ -1,5 +1,6 @@
 //! Foliage G-buffer pass — grass blades and cards rasterised into the shared 8-target
-//! G-buffer.
+//! G-buffer, and the forward pass that lights the same blades as it draws them
+//! ([`FoliageForwardPass`]).
 //!
 //! Phase 2 of the foliage plan (`docs/foliage_rendering_plan.md`). This is the consumer
 //! half of the grass pipeline: `FoliagePlacePass` decides *which* blades are visible and
@@ -64,13 +65,17 @@
 pub mod feature;
 pub use feature::FoliageFeature;
 
+mod draw;
+mod forward;
 mod geometry;
 mod points_resolve;
+pub use draw::{lod_uniforms, FoliageLook};
+use draw::{raster, BladeDraw, Producer, DRAW_SNIPPET};
+pub use forward::{forward_program, forward_snippets, FoliageForwardPass};
 pub use points_resolve::{StoredPointsResolvePass, POINTS_RESOLVE_SNIPPETS};
 
 pub use geometry::*;
 
-use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
@@ -80,7 +85,7 @@ use helio_core::{
     Result as HelioResult,
 };
 use helio_frame_api::gbuffer::{self, GBufferTargets};
-use helio_pass_foliage_place::{FoliageQuality, GpuFoliageType, LazyBuffer};
+use helio_pass_foliage_place::{GpuFoliageType, LazyBuffer};
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Ports
@@ -206,7 +211,7 @@ pub const DRAW_INDIRECT_STRIDE: u64 = 16;
 //
 // The live encoding. A `visible_blades[]` entry is **not** a flat arena index: it is the
 // owning tile's ring slot in the high 16 bits and the blade's tile-local index in the low
-// 16. `foliage_cull.wgsl` writes it, `foliage_gbuffer.wgsl` reads it back with the same
+// 16. `foliage_cull.wgsl` writes it, `foliage_draw.wgsl` reads it back with the same
 // shift and mask, and both must change together.
 //
 // Packing rather than a flat index because the consumer needs the *tile* regardless — a
@@ -243,7 +248,7 @@ pub const fn unpack_visible_blade(packed: u32) -> (u32, u32) {
 ///
 /// `visible_blades` is one buffer holding four **equal-size, contiguous** regions, in
 /// LOD order, and region `r` begins at element `r * stride`. The stride is derived from
-/// the buffer's own size in [`FoliageGBufferPass::new`] as
+/// the buffer's own size as
 /// `buffer.size() / 4 / size_of::<u32>()`, so the producer sizes the buffer and the
 /// consumer follows — there is no third place for the two to disagree. For
 /// `FoliagePlacePass`'s 16 MiB buffer that comes out at `1 << 20` elements per region,
@@ -323,7 +328,7 @@ fn debug_lod_enabled() -> bool {
     })
 }
 
-/// Per-frame foliage globals. Mirrors `FoliageGlobals` in `foliage_gbuffer.wgsl`
+/// Per-frame foliage globals. Mirrors `FoliageGlobals` in `foliage_draw.wgsl`
 /// (48 bytes).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, Pod, Zeroable)]
@@ -356,13 +361,13 @@ const _: () = {
     assert!(
         std::mem::size_of::<FoliageGlobals>() == 48,
         "FoliageGlobals must be 48 bytes and match `struct FoliageGlobals` in \
-         foliage_gbuffer.wgsl field for field; a mismatch here does not fail to compile, \
+         foliage_draw.wgsl field for field; a mismatch here does not fail to compile, \
          it silently feeds the vertex shader the wrong numbers"
     );
 };
 
 /// Per-LOD constants, bound with a dynamic offset so all four draws share one pipeline
-/// and one buffer. Mirrors `FoliageLod` in `foliage_gbuffer.wgsl` (32 bytes).
+/// and one buffer. Mirrors `FoliageLod` in `foliage_draw.wgsl` (32 bytes).
 ///
 /// A dynamic-offset uniform rather than immediate/push constants because immediate data
 /// availability varies by backend, and rather than `first_instance` because that would
@@ -508,21 +513,6 @@ struct Occurrences {
     live: bool,
 }
 
-/// `FoliagePlacePass`'s buffers as a draw and its box expansion read them.
-#[derive(Clone)]
-struct Producer {
-    blade_arena: LazyBuffer,
-    tile_table: Arc<wgpu::Buffer>,
-    /// `GpuTileFrame[]`, each slot's frame (origin, axes, up) in render space.
-    tile_frames: Arc<wgpu::Buffer>,
-    /// The cull's visible list, or the occurrence list of what portals show.
-    visible_blades: LazyBuffer,
-    foliage_indirect: Arc<wgpu::Buffer>,
-    bands: Arc<wgpu::Buffer>,
-    interactors: Arc<wgpu::Buffer>,
-    wind: Arc<wgpu::Buffer>,
-}
-
 /// Rasterises grass blades and cards into the shared G-buffer.
 ///
 /// Construct it with the four buffers `FoliagePlacePass` owns, following the
@@ -536,52 +526,7 @@ pub struct FoliageGBufferPass {
     pipeline: helio_core::shader::DeferredRender,
     /// Blocky foliage: the boxes `FoliageBoxesPass` expands, nine corners each.
     box_pipeline: helio_core::shader::DeferredRender,
-    bind_group_layout_0: wgpu::BindGroupLayout,
-
-    // ── Producer-owned buffers (the pinned contract) ─────────────────────────
-    producer: Producer,
-
-    // ── Pass-owned buffers ───────────────────────────────────────────────────
-    globals_buf: Arc<wgpu::Buffer>,
-    /// `FoliageBox[]` and the boxes' count and draw arguments (`BoxState`), shared
-    /// with [`FoliageBoxesPass`].
-    boxes: LazyBuffer,
-    box_state: Arc<wgpu::Buffer>,
-    /// Valid only when the SceneDB columns have not been registered yet. Authored
-    /// foliage never enters this placeholder; the bind group resolves the mirror's
-    /// `foliage_types` buffer directly each frame.
-    placeholder_type: wgpu::Buffer,
-    lod_buf: wgpu::Buffer,
-    lod_uniforms_written: bool,
-
-    bind_group_0: Option<wgpu::BindGroup>,
-    bind_group_0_key: Option<(wgpu::Buffer, wgpu::Buffer)>,
-    bind_group_1: wgpu::BindGroup,
-
-    /// Elements per `visible_blades` region. See [`visible_region_offset`].
-    region_stride: u32,
-
-    decision: FoliageFrameDecision,
-    uploaded_generation: Option<u64>,
-    /// Whether any type row has a density; see
-    /// [`helio_pass_foliage_place::foliage_type_liveness`].
-    type_liveness: helio_core::SceneBufferLiveness,
-
-    /// Quality preset. Drives the ring radius and the LOD ladder scale, and must match
-    /// what `FoliagePlacePass` was configured with — the two independently apply the
-    /// same scale, and a mismatch shears the switch.
-    pub quality: FoliageQuality,
-    /// Times the quality's near LOD distances, as placement scales them.
-    pub lod_distance_scale: f32,
-    /// Width of the band (metres) the near tufts switch from L0 to L1 across, a tuft at a
-    /// time ([`lod_draws`]): wide enough that tufts change one by one, narrow enough
-    /// that the doubled cull output inside it stays small.
-    pub lod_fade_band: f32,
-    /// Global multiplier on how far interactors (`FoliageInteractorRow` rows) press
-    /// foliage over.
-    pub interaction_strength: f32,
-    /// The light a blade lets through from behind, a multiple of its colour (`FoliageSettings::blade_transmission`).
-    pub blade_transmission: f32,
+    pub(crate) blades: BladeDraw,
     /// The occurrence draw ([`Self::new_portal_occurrences`]); `None` for the frame's.
     occurrences: Option<Occurrences>,
     decls: Vec<PortDecl>,
@@ -669,88 +614,7 @@ impl FoliageGBufferPass {
             (io.into_ports(), ports)
         };
 
-        // ── Region stride ─────────────────────────────────────────────────────
-        // Derived from the buffer the producer sized, so there is no third place for
-        // the two sides to disagree. `max(1)` keeps a degenerate (test-sized) buffer
-        // from producing a zero stride that silently aliases all four regions onto
-        // region 0.
-        let region_stride =
-            ((producer.visible_blades.full_size() / (LOD_COUNT as u64 * 4)) as u32).max(1);
-
-        // ── Buffers ───────────────────────────────────────────────────────────
-        // Made with the producer's buffers, the first frame the level has foliage.
-        let boxes = LazyBuffer::new(
-            "FoliageGBuffer/Boxes",
-            MAX_FOLIAGE_BOXES * BOX_BYTES,
-            wgpu::BufferUsages::STORAGE,
-        );
-        let box_state = Arc::new(device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("FoliageGBuffer/BoxState"),
-            size: BOX_STATE_BYTES,
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::INDIRECT
-                | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        }));
-        let globals_buf = Arc::new(device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("FoliageGBuffer/Globals"),
-            size: std::mem::size_of::<FoliageGlobals>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        }));
-        let placeholder_type = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("FoliageGBuffer/TypesPlaceholder"),
-            size: std::mem::size_of::<GpuFoliageType>() as u64,
-            usage: wgpu::BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
-        let lod_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("FoliageGBuffer/LodConstants"),
-            size: (LOD_COUNT as u32 * LOD_UNIFORM_STRIDE) as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        // ── Bind group layouts ────────────────────────────────────────────────
-        //
-        // Everything here is VERTEX-visible except `globals`, which the fragment stage
-        // also reads for the screen size and the dither's frame index. Blade geometry,
-        // wind, LOD selection and the interaction bend are all vertex-stage work; the
-        // fragment stage only shades.
-        let bind_group_layout_0 = layout_0(device, "FoliageGBuffer BGL 0", true);
-
-        let bind_group_layout_1 =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("FoliageGBuffer BGL 1"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        // One buffer, four slots, one dynamic offset per draw.
-                        has_dynamic_offset: true,
-                        min_binding_size: NonZeroU64::new(
-                            std::mem::size_of::<FoliageLodUniform>() as u64
-                        ),
-                    },
-                    count: None,
-                }],
-            });
-
-        let bind_group_1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("FoliageGBuffer BG 1"),
-            layout: &bind_group_layout_1,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &lod_buf,
-                    offset: 0,
-                    // One slot's worth, so `offset + size` stays inside the buffer at
-                    // every dynamic offset including the last.
-                    size: NonZeroU64::new(LOD_UNIFORM_STRIDE as u64),
-                }),
-            }],
-        });
+        let blades = BladeDraw::new(device, producer);
 
         // ── Pipeline ──────────────────────────────────────────────────────────
         let shader = helio_core::shader::module_with(
@@ -766,14 +630,11 @@ impl FoliageGBufferPass {
             .map(|_| layout_3(device, "FoliageGBuffer BGL 3", true));
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("FoliageGBuffer PL"),
-            bind_group_layouts: &match &layout_3 {
-                Some(layout_3) => vec![
-                    Some(&bind_group_layout_0),
-                    Some(&bind_group_layout_1),
-                    None,
-                    Some(layout_3),
-                ],
-                None => vec![Some(&bind_group_layout_0), Some(&bind_group_layout_1)],
+            bind_group_layouts: &match (blades.layouts(), &layout_3) {
+                ([group_0, group_1], Some(layout_3)) => {
+                    vec![Some(group_0), Some(group_1), None, Some(layout_3)]
+                }
+                ([group_0, group_1], None) => vec![Some(group_0), Some(group_1)],
             },
             immediate_size: 0,
         });
@@ -784,59 +645,15 @@ impl FoliageGBufferPass {
         };
         let targets = color_target_states();
         let raster = |label: &str, entry: &str| {
-            helio_core::shader::create_render_pipeline_deferred(
+            let entries = [entry, fragment_entry];
+            raster(
                 device,
-                wgpu::RenderPipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(&pipeline_layout),
-                    vertex: wgpu::VertexState {
-                        module: &shader,
-                        entry_point: Some(entry),
-                        compilation_options: Default::default(),
-                        // No vertex buffer. Every attribute is derived from `vertex_index` and
-                        // the packed instance record — see `geometry`.
-                        buffers: &[],
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &shader,
-                        entry_point: Some(fragment_entry),
-                        // The view's clip (`helio_frame_api::view`): compiled in
-                        // only where the view has one.
-                        compilation_options: wgpu::PipelineCompilationOptions {
-                            constants: &[(
-                                helio_frame_api::view::CLIP_CONSTANT,
-                                if view.clipped { 1.0 } else { 0.0 },
-                            )],
-                            ..Default::default()
-                        },
-                        targets: &targets,
-                    }),
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleStrip,
-                        // The view's winding: `front_facing` (which side of a
-                        // blade lights) follows a mirrored view.
-                        front_face: view.front_face(),
-                        // No effect on a non-indexed draw, but on Vulkan a `Some` value sets
-                        // `primitiveRestartEnable`, and `None` is the correct state here.
-                        strip_index_format: None,
-                        // Blades are two-sided: a grass blade is a surface with no back. The
-                        // fragment shader flips the normal by `@builtin(front_facing)`.
-                        cull_mode: None,
-                        ..Default::default()
-                    },
-                    depth_stencil: Some(wgpu::DepthStencilState {
-                        format: wgpu::TextureFormat::Depth32Float,
-                        // Grass is opaque geometry and must occlude what is behind it.
-                        depth_write_enabled: Some(true),
-                        depth_compare: Some(helio_core::depth::NEARER_EQUAL),
-                        stencil: wgpu::StencilState::default(),
-                        bias: wgpu::DepthBiasState::default(),
-                    }),
-                    // Single-sampled, like every other Helio raster pass.
-                    multisample: wgpu::MultisampleState::default(),
-                    multiview_mask: None,
-                    cache: None,
-                },
+                label,
+                &pipeline_layout,
+                &shader,
+                entries,
+                &targets,
+                view,
             )
         };
         let (pipeline, box_pipeline) = if occurrences.is_some() {
@@ -867,26 +684,7 @@ impl FoliageGBufferPass {
             io,
             pipeline,
             box_pipeline,
-            bind_group_layout_0,
-            producer,
-            globals_buf,
-            boxes,
-            box_state,
-            placeholder_type,
-            lod_buf,
-            lod_uniforms_written: false,
-            bind_group_0: None,
-            bind_group_0_key: None,
-            bind_group_1,
-            region_stride,
-            decision: decide_frame(None, None),
-            uploaded_generation: None,
-            type_liveness: helio_pass_foliage_place::foliage_type_liveness(),
-            quality: FoliageQuality::default(),
-            lod_distance_scale: 1.0,
-            lod_fade_band: 4.0,
-            interaction_strength: 1.0,
-            blade_transmission: 1.0,
+            blades,
             occurrences,
         }
     }
@@ -895,34 +693,13 @@ impl FoliageGBufferPass {
     /// See [`visible_region_offset`].
     #[inline]
     pub fn region_stride(&self) -> u32 {
-        self.region_stride
+        self.blades.region_stride
     }
 
     /// What the pass decided to do this frame. See [`decide_frame`].
     #[inline]
     pub fn decision(&self) -> FoliageFrameDecision {
-        self.decision
-    }
-
-    /// The per-LOD constants, in the order they are written into `lod_buf`.
-    ///
-    /// Public so the LOD ladder's vertex counts can be asserted against
-    /// [`LOD_VERTEX_COUNTS`] without a GPU.
-    pub fn lod_uniforms(
-        region_stride: u32,
-        cluster_granularity: u32,
-    ) -> [FoliageLodUniform; LOD_COUNT] {
-        let _ = cluster_granularity;
-        std::array::from_fn(|lod| FoliageLodUniform {
-            lod: lod as u32,
-            segments: LOD_SEGMENTS[lod],
-            vertex_count: LOD_VERTEX_COUNTS[lod],
-            region_base: visible_region_offset(lod as u32, region_stride),
-            width_scale: 1.0,
-            height_scale: 1.0,
-            is_card: (lod == 2) as u32,
-            _pad: 0,
-        })
+        self.blades.decision
     }
 }
 
@@ -944,6 +721,11 @@ impl RenderPass for FoliageGBufferPass {
             occurrences.live = helio_portal_api::portal_chain_set(buffers).is_some();
         }
         occurrences.live
+    }
+
+    /// Without a foliage type there is no blade to draw.
+    fn draws_nothing(&mut self, scene: &mut helio_core::SceneContent<'_>) -> bool {
+        !scene.holds_rows(helio_foliage_api::FOLIAGE_TYPES.name())
     }
 
     fn ports(&self) -> &[PortDecl] {
@@ -981,72 +763,7 @@ impl RenderPass for FoliageGBufferPass {
     }
 
     fn prepare(&mut self, ctx: &PrepareContext) -> HelioResult<()> {
-        let type_handle = ctx.rows(self.io.types);
-        self.type_liveness
-            .update(ctx.device, ctx.queue, type_handle.as_ref());
-        let type_handle = type_handle.filter(|handle| self.type_liveness.maybe_live(handle));
-        let wind_handle = ctx.rows(self.io.wind);
-        let tables = type_handle.as_ref().map(|handle| FoliageTables {
-            type_count: (handle.buffer.size() / std::mem::size_of::<GpuFoliageType>() as u64)
-                .min(MAX_FOLIAGE_TYPES as u64) as u32,
-            generation: handle.epoch,
-        });
-        self.decision = decide_frame(tables, self.uploaded_generation);
-        if !self.decision.enabled {
-            // The zero-overhead path: not one buffer write. See `decide_frame`.
-            return Ok(());
-        }
-        if wind_handle.is_none() {
-            return Ok(());
-        }
-        self.uploaded_generation = tables.map(|t| t.generation);
-
-        // ── Per-LOD constants (once) ──────────────────────────────────────────
-        if !self.lod_uniforms_written {
-            for (lod, uniform) in
-                Self::lod_uniforms(self.region_stride, self.quality.cluster_granularity())
-                    .iter()
-                    .enumerate()
-            {
-                ctx.write_buffer(
-                    &self.lod_buf,
-                    lod as u64 * LOD_UNIFORM_STRIDE as u64,
-                    bytemuck::bytes_of(uniform),
-                );
-            }
-            self.lod_uniforms_written = true;
-        }
-
-        // ── Globals ───────────────────────────────────────────────────────────
-        let globals = FoliageGlobals {
-            screen_size: [ctx.width as f32, ctx.height as f32],
-            frame: ctx.frame_num as u32,
-            flags: if debug_lod_enabled() {
-                FLAG_DEBUG_LOD
-            } else {
-                0
-            },
-            clock: [
-                ctx.time,
-                ctx.time - ctx.time_delta,
-                self.blade_transmission.max(0.0),
-                0.0,
-            ],
-            // Sanitised here so the shader does not have to repeat
-            // `select_blade_lod`'s defensive branch on every vertex.
-            lod_quality_scale: {
-                let scale = self.quality.lod_distance_scale() * self.lod_distance_scale;
-                if scale.is_finite() && scale > 0.0 {
-                    scale
-                } else {
-                    1.0
-                }
-            },
-            lod_fade_band: self.lod_fade_band.max(0.0),
-            region_stride: self.region_stride,
-            interaction_strength: self.interaction_strength.max(0.0),
-        };
-        ctx.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
+        self.blades.prepare(ctx, self.io.types, self.io.wind);
         Ok(())
     }
 
@@ -1055,107 +772,20 @@ impl RenderPass for FoliageGBufferPass {
             log::debug!(
                 "[foliage][raster] frame={} enabled={} render_pass_open={} interactors={}",
                 ctx.frame_num,
-                self.decision.enabled,
+                self.blades.decision.enabled,
                 ctx.render_cmds().is_some(),
-                self.producer.interactors.size(),
+                self.blades.producer.interactors.size(),
             );
         }
-        if !self.decision.enabled {
-            // Zero recorded commands. Not four empty draws — nothing.
+        if !self.blades.bind(ctx, self.io.types) {
             return Ok(());
         }
-        // Placement makes these the first frame the level has foliage; until then there
-        // is nothing to draw.
-        let (Some(blade_arena), Some(visible_blades)) = (
-            self.producer.blade_arena.get().cloned(),
-            self.producer.visible_blades.get().cloned(),
-        ) else {
-            return Ok(());
-        };
-        let boxes = self.boxes.allocate(ctx.device).clone();
         let Some(mut pass) = ctx.render_cmds() else {
             // The executor did not open our render pass, which means
             // `render_pass_descriptor` returned `None` (no G-buffer). Nothing to draw
             // into; not an error.
             return Ok(());
         };
-
-        // ── Bind group 0 ──────────────────────────────────────────────────────
-        //
-        // Rebuilt when the camera buffer or a SceneDB column reallocates. The producer's
-        // buffers are made once and never replaced, so they are not part of the key.
-        //
-        // Built inside a block that ends before the assignment: the scene's buffers are
-        // borrowed out of `ctx` or `self`, and holding that borrow across
-        // `self.bind_group_0 = ...` would not compile. The created bind group owns its
-        // references, so nothing escapes the block.
-        let (key, rebuilt) = {
-            let type_buffer = ctx
-                .rows(self.io.types)
-                .map(|h| h.buffer)
-                .unwrap_or_else(|| self.placeholder_type.clone());
-            let key = (ctx.camera.clone(), type_buffer.clone());
-            let rebuilt = if self.bind_group_0_key.as_ref() != Some(&key) {
-                log::debug!("FoliageGBuffer: rebuilding bind group 0");
-                Some(ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("FoliageGBuffer BG 0"),
-                    layout: &self.bind_group_layout_0,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: ctx.camera.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: self.globals_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: self.producer.wind.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: type_buffer.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 4,
-                            resource: blade_arena.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 5,
-                            resource: self.producer.tile_table.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 6,
-                            resource: visible_blades.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 7,
-                            resource: self.producer.interactors.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 9,
-                            resource: self.producer.tile_frames.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 10,
-                            resource: self.producer.bands.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 11,
-                            resource: boxes.as_entire_binding(),
-                        },
-                    ],
-                }))
-            } else {
-                None
-            };
-            (key, rebuilt)
-        };
-        if let Some(bind_group) = rebuilt {
-            self.bind_group_0 = Some(bind_group);
-            self.bind_group_0_key = Some(key);
-        }
 
         // ── The chains (the occurrence draw) ─────────────────────────────────
         if let Some(occurrences) = self.occurrences.as_mut() {
@@ -1195,20 +825,8 @@ impl RenderPass for FoliageGBufferPass {
             );
         }
 
-        // ── Four draws, one per LOD ───────────────────────────────────────────
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, self.bind_group_0.as_ref().unwrap(), &[]);
-        for lod in 0..self.decision.draw_count {
-            pass.set_bind_group(1, &self.bind_group_1, &[lod * LOD_UNIFORM_STRIDE]);
-            pass.draw_indirect(
-                &self.producer.foliage_indirect,
-                lod as u64 * DRAW_INDIRECT_STRIDE,
-            );
-        }
-        // Blocky foliage: the boxes `FoliageBoxesPass` expanded this frame.
-        pass.set_pipeline(&self.box_pipeline);
-        pass.set_bind_group(1, &self.bind_group_1, &[0]);
-        pass.draw_indirect(&self.box_state, BOX_DRAW_OFFSET);
+        self.blades
+            .record(&mut pass, &self.pipeline, &self.box_pipeline);
         Ok(())
     }
 }
@@ -1232,13 +850,17 @@ fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
 }
 
 /// Group 0 of the foliage shader: the camera, globals, wind, types, records, tiles, the
-/// visible list, interactors, frames and bands, and (the draw's) the expanded boxes.
-fn layout_0(device: &wgpu::Device, label: &str, boxes: bool) -> wgpu::BindGroupLayout {
-    let stages =
-        wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE;
+/// visible list, interactors, frames and bands, and (`draw`) the expanded boxes. A draw
+/// works everything out in its vertex stage: its fragment reads the camera and the globals
+/// alone, which leaves its buffers to the light. Without `draw`, the boxes expansion's.
+fn layout_0(device: &wgpu::Device, label: &str, draw: bool) -> wgpu::BindGroupLayout {
     let buffer = |binding: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry {
         binding,
-        visibility: stages,
+        visibility: match (draw, binding) {
+            (true, 0 | 1) => wgpu::ShaderStages::VERTEX_FRAGMENT,
+            (true, _) => wgpu::ShaderStages::VERTEX,
+            (false, _) => wgpu::ShaderStages::COMPUTE,
+        },
         ty: wgpu::BindingType::Buffer {
             ty,
             has_dynamic_offset: false,
@@ -1261,7 +883,7 @@ fn layout_0(device: &wgpu::Device, label: &str, boxes: bool) -> wgpu::BindGroupL
         buffer(9, storage),                           // tile_frames
         buffer(10, wgpu::BufferBindingType::Uniform), // bands
     ];
-    if boxes {
+    if draw {
         entries.push(buffer(11, storage));
     }
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1272,7 +894,8 @@ fn layout_0(device: &wgpu::Device, label: &str, boxes: bool) -> wgpu::BindGroupL
 
 /// The snippets the foliage G-buffer module (draw and boxes) includes (the
 /// pass and the shader validation test share this list, so they cannot drift).
-pub const SHADER_SNIPPETS: [helio_core::shader::ShaderSnippet; 9] = [
+pub const SHADER_SNIPPETS: [helio_core::shader::ShaderSnippet; 10] = [
+    DRAW_SNIPPET,
     helio_frame_api::wind::SNIPPET,
     helio_foliage_api::SWAY_SNIPPET,
     helio_foliage_api::PRESS_SNIPPET,
@@ -1495,10 +1118,10 @@ impl FoliageBoxesPass {
             group_2: None,
             group_3: None,
             chains,
-            globals: Arc::clone(&draw.globals_buf),
-            producer: draw.producer.clone(),
-            boxes: draw.boxes.clone(),
-            box_state: Arc::clone(&draw.box_state),
+            globals: Arc::clone(&draw.blades.globals_buf),
+            producer: draw.blades.producer.clone(),
+            boxes: draw.blades.boxes.clone(),
+            box_state: Arc::clone(&draw.blades.box_state),
         });
     }
 }

@@ -12,7 +12,7 @@ use helio_pass_foliage_gbuffer::*;
 
 #[test]
 fn foliage_globals_is_forty_eight_bytes() {
-    // Mirrored by `struct FoliageGlobals` in foliage_gbuffer.wgsl. 48 is also a multiple
+    // Mirrored by `struct FoliageGlobals` in foliage_draw.wgsl. 48 is also a multiple
     // of 16, which a uniform-address-space struct has to be.
     assert_eq!(std::mem::size_of::<FoliageGlobals>(), 48);
     assert_eq!(std::mem::size_of::<FoliageGlobals>() % 16, 0);
@@ -80,7 +80,7 @@ fn the_ladder_has_no_vertex_or_index_buffer_and_the_counts_are_pinned() {
 #[test]
 fn lod_uniforms_carry_the_ladder_verbatim() {
     let stride = 4096;
-    let uniforms = FoliageGBufferPass::lod_uniforms(stride, 16);
+    let uniforms = lod_uniforms(stride);
     for (lod, uniform) in uniforms.iter().enumerate() {
         assert_eq!(uniform.lod, lod as u32);
         assert_eq!(uniform.segments, LOD_SEGMENTS[lod]);
