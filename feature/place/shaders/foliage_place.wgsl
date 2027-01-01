@@ -361,6 +361,24 @@ fn patch_weight(ty: FoliageType, coord: vec2<i32>, uv: vec2<f32>, span: u32) -> 
     return mix(1.0 - clamp(ty.patch_strength, 0.0, 1.0), 1.0, f);
 }
 
+/// How rich the ground is at the candidate (`0..1`, half on average), for the types of
+/// `FOLIAGE_TYPE_FLAG_PATCH_GROWTH`: lattices 16 m and 4 m across, the same for every type.
+fn ground_vigour(coord: vec2<i32>, uv: vec2<f32>, span: u32) -> f32 {
+    let n = 0.7 * chart_noise(coord, uv, span, 1, 0x5f356495u) + 0.3 * chart_noise(coord, uv, span, -1, 0x2545f491u);
+    return smoothstep(0.3, 0.7, n);
+}
+
+/// A ground colour (RGBA8) on ground of `vigour`: poor ground's paler and yellower, rich
+/// ground's darker and cooler.
+fn vigour_tint(rgba8: u32, vigour: f32) -> u32 {
+    if rgba8 == 0u {
+        return 0u;
+    }
+    let c = unpack4x8unorm(rgba8);
+    let tint = mix(vec3<f32>(1.12, 1.04, 0.92), vec3<f32>(0.88, 0.96, 1.08), vigour);
+    return pack4x8unorm(vec4<f32>(c.rgb * tint, c.a));
+}
+
 // ── 1. Queries ──────────────────────────────────────────────────────────────────
 
 @compute @workgroup_size(64)
@@ -665,13 +683,20 @@ fn cs_place(
                     count = select(1u, blades_in_tuft, blade_records);
                     record.packed_pos = pack_pos(uv.x, uv.y);
                     record.packed_height_tuft = pack_height_tuft(g.h - center, 0u, blades_in_tuft, hash_to_unit(rotl(seed, 23u)));
+                    var height = hash_to_unit(rotl(seed, 29u));
+                    var colour = g.colour;
+                    if (types[type_id].kind_and_flags & FOLIAGE_TYPE_FLAG_PATCH_GROWTH) != 0u {
+                        let vigour = ground_vigour(coord, uv, band.tile_span);
+                        height = mix(height, vigour, FOLIAGE_VIGOUR_HEIGHT);
+                        colour = vigour_tint(colour, vigour);
+                    }
                     record.packed_scale_type = pack_scale_type(
-                        hash_to_unit(rotl(seed, 29u)),
+                        height,
                         (seed >> 9u) & 0xffu,
                         type_id,
                         (seed >> 30u) & 3u,
                     );
-                    record.packed_colour_seed = pack_ground_colour(g.colour) | ((seed & 0xffffu) << 16u);
+                    record.packed_colour_seed = pack_ground_colour(colour) | ((seed & 0xffffu) << 16u);
                 }
             }
         }

@@ -508,13 +508,25 @@ pub const FOLIAGE_FLAG_RECEIVES_INTERACTION: u32 = 1 << 10;
 /// the meadow.
 pub const FOLIAGE_FLAG_GROUND_COLOUR: u32 = 1 << 11;
 
+/// The type grows as its ground does: where the ground is rich its tufts stand taller
+/// and greener, where it is poor shorter and paler (one noise for every type that asks,
+/// so they agree). The mean height stays that of [`crate::GpuFoliageType::height_range`].
+/// The tint is of the ground's colour, so it needs [`FOLIAGE_FLAG_GROUND_COLOUR`].
+pub const FOLIAGE_FLAG_PATCH_GROWTH: u32 = 1 << 12;
+
+/// How much of a tuft's height the ground's richness sets under
+/// [`FOLIAGE_FLAG_PATCH_GROWTH`], the rest its own draw (the shaders'
+/// `FOLIAGE_VIGOUR_HEIGHT`).
+pub const FOLIAGE_VIGOUR_HEIGHT: f32 = 0.75;
+
 /// Every flag bit currently defined. Bits outside this mask and outside
 /// [`FOLIAGE_KIND_MASK`] are reserved and must be written as zero, so that a future
 /// build can tell "this flag was not set" from "this build predates the flag".
 pub const FOLIAGE_FLAG_MASK: u32 = FOLIAGE_FLAG_TWO_SIDED
     | FOLIAGE_FLAG_CASTS_SHADOW
     | FOLIAGE_FLAG_RECEIVES_INTERACTION
-    | FOLIAGE_FLAG_GROUND_COLOUR;
+    | FOLIAGE_FLAG_GROUND_COLOUR
+    | FOLIAGE_FLAG_PATCH_GROWTH;
 
 /// Combine a [`FoliageKind`] and a set of `FOLIAGE_FLAG_*` bits into `kind_and_flags`.
 ///
