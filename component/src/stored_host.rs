@@ -1113,6 +1113,28 @@ mod tests {
         assert!(world.get::<ImpostorWants>(a).is_some());
     }
 
+    /// Unloading a level or a frame despawns the whole object, not only its component: the host
+    /// lets go of that layer and leaves the others.
+    #[test]
+    fn an_unloaded_layer_is_let_go_and_the_others_stay() {
+        let mut world = World::new();
+        let (a, b) = (world.spawn(), world.spawn());
+        world.insert(a, layer(11, &["assets/tree.mesh"]));
+        world.insert(b, layer(11, &["assets/tree.mesh"]));
+        let mut wants = Wants::default();
+        wants.apply(&mut world);
+
+        world.despawn(b);
+        assert!(wants.differs(&world));
+        assert_eq!(wants.apply(&mut world).len(), 1);
+        assert_eq!(wants.held.keys().collect::<Vec<_>>(), [&a]);
+        assert!(world.get::<ImpostorWants>(a).is_some() && world.get::<RayPlants>(a).is_some());
+        assert!(
+            !wants.differs(&world),
+            "nothing of the unloaded layer is left"
+        );
+    }
+
     /// A layer that draws its near plants with virtual geometry wants its meshes as composed plants (Clades),
     /// so the meshes' host derives and cooks a plant only for those; flipping the layer's switch remakes its
     /// wants though its file (its key) is the same.
