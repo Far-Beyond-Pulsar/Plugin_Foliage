@@ -13,6 +13,8 @@
 //! Records of the replaced `StoredFoliageComponent` and `FoliageComponent` classes are rewritten as
 //! `FoliageVolume`s, so a level converted before the volume existed draws again.
 
+#![expect(clippy::disallowed_methods)]
+
 use foliage_component::stored_level::{
     PlantRules, RawLevel, add_layer, extract, mesh_size, upgrade_old_records,
 };

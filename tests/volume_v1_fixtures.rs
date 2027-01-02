@@ -4,6 +4,9 @@
 //! class by hand in the level makes them `FoliageVolume`s with the rows the stored layer had.
 
 // The plugin as a game links it: its root, with every registration.
+
+#![expect(clippy::disallowed_methods)]
+
 use foliage_plugin as _;
 
 use engine_backend::scene::RuntimeLevel;

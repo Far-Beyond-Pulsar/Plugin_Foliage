@@ -390,6 +390,17 @@ const _: () = {
     );
 };
 
+/// Width of the LOD cross-fade overlap band, in metres.
+///
+/// Inside this band a cluster is emitted into *both* adjacent LODs, and the consumer
+/// blends them with complementary weights so their coverage sums to one blade's worth.
+/// Must match `FoliageGBufferPass`'s `lod_fade_band`: this pass decides which clusters get
+/// a second instance, the consumer decides the weights, and a mismatch leaves a gap (too
+/// little emitted) or a double-density ring (too much).
+///
+/// Zero is legal and means hard LOD switching — visible banding, but not a crash.
+pub const FOLIAGE_LOD_FADE_BAND_METERS: f32 = 4.0;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -455,7 +466,7 @@ mod tests {
     fn a_single_lod_region_holds_the_perf_gate_scene() {
         // LOD occupancy is bimodal: looking down puts everything in L0, looking at the
         // horizon puts everything in L3. Either extreme must fit.
-        assert!(FOLIAGE_VISIBLE_PER_LOD_CAPACITY >= 1_000_000);
+        const { assert!(FOLIAGE_VISIBLE_PER_LOD_CAPACITY >= 1_000_000) };
     }
 
     #[test]
@@ -481,14 +492,3 @@ mod tests {
         );
     }
 }
-
-/// Width of the LOD cross-fade overlap band, in metres.
-///
-/// Inside this band a cluster is emitted into *both* adjacent LODs, and the consumer
-/// blends them with complementary weights so their coverage sums to one blade's worth.
-/// Must match `FoliageGBufferPass`'s `lod_fade_band`: this pass decides which clusters get
-/// a second instance, the consumer decides the weights, and a mismatch leaves a gap (too
-/// little emitted) or a double-density ring (too much).
-///
-/// Zero is legal and means hard LOD switching — visible banding, but not a crash.
-pub const FOLIAGE_LOD_FADE_BAND_METERS: f32 = 4.0;

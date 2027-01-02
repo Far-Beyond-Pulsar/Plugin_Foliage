@@ -423,7 +423,7 @@ fn the_frames_wind_is_the_games() {
     let row = told(&mut join, &mut scene);
     assert_eq!((row.epoch, row.size), (2, 33.0));
     let air = pulsar_air::air(&scene.world).expect("the level has a wind");
-    let travel = f64::from(0.4 * 33.0);
+    let travel = 0.4 * 33.0;
     assert!((air.carried.length() - 13.0 * travel).abs() < 1e-2);
     // The word is of the eleventh second.
     let gone = glam::Vec3::from_array(row.blown);

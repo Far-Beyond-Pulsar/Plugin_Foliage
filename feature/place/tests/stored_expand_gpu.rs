@@ -75,7 +75,7 @@ fn run(
 }
 
 /// [`run`] with thinning by size under `thin_pixels` of width.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn run_px(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -100,7 +100,7 @@ fn run_px(
 }
 
 /// run_px with the far rectangle's split (far_split).
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn run_full(
     device: &wgpu::Device,
     queue: &wgpu::Queue,

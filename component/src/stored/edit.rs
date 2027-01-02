@@ -12,6 +12,8 @@
 //! this volume (`#[gpu(patch)]`), writes the edited cells only. The first edit of a file several
 //! volumes draw uploads this volume's own copy whole.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

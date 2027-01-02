@@ -566,7 +566,7 @@ pub(crate) mod tests {
         let grid = StoredPickGrid::build(&layer.cells, &layer.types);
         let build_ms = built.elapsed().as_secs_f64() * 1e3;
         let rays = 20_000;
-        let mut time = |name: &str, ray: &dyn Fn(f32) -> (Vec3, Vec3)| {
+        let time = |name: &str, ray: &dyn Fn(f32) -> (Vec3, Vec3)| {
             let started = std::time::Instant::now();
             let mut hits = 0_u32;
             for k in 0..rays {
