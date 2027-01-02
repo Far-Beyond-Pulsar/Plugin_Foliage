@@ -5,6 +5,10 @@ edition = "2021"
 description = "The foliage feature's public contract: GPU records, packing, placement reference maths, the ground protocol, SceneDB rows and the shared WGSL. No wgpu."
 license = "MPL-2.0"
 
+[package.metadata.cargo-shear]
+# Named only by what the macros expand to.
+ignored = ["pulsar_reflection"]
+
 [features]
 default = ["gpu"]
 # The passes. Without it the crate is its rows' plain data: what a dedicated
@@ -16,14 +20,12 @@ gpu = [
 # Row components for standalone hosts (`host_rows`): examples and tests
 # enable it (through the placement crate's `host-rows`); engines derive the
 # rows from their own components.
-host-rows = ["gpu", "dep:helio-components", "dep:pulsar_scenedb_derive", "dep:pulsar_reflection", "dep:serde_json", "dep:wgpu"]
+host-rows = ["gpu", "dep:helio-components", "dep:pulsar_scenedb_derive", "dep:pulsar_reflection"]
 
 [dependencies]
 helio-components = { workspace = true, optional = true }
 pulsar_scenedb_derive = { workspace = true, optional = true }
 pulsar_reflection = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
-wgpu = { workspace = true, optional = true }
 helio-core = { workspace = true, optional = true }
 # The 32-byte placement a stored plant at any rotation is packed as (`MeshInstanceRecord`).
 helio-mesh-api = { path = "../../meshes/api", default-features = false }
