@@ -119,7 +119,7 @@ mod tests {
         let settings = Arc::new(std::sync::Mutex::new(FoliageSettings::default()));
         let held = Arc::clone(&settings);
         let live = StoredLive::from_source(move || StoredLiveValues::from(&*held.lock().unwrap()));
-        let pass = live.clone();
+        let pass = live;
         assert_eq!(pass.get(), StoredLive::default().get());
         settings.lock().unwrap().clade_max_clusters = 500;
         assert_eq!(pass.get().clade_max_clusters, 500);

@@ -1238,8 +1238,8 @@ impl RenderPass for StoredVgPass {
                 buffers: held,
                 composed: composed.is_some(),
                 near_list: near_list.is_some(),
-                hiz: hiz.clone(),
-                wind: wind.clone(),
+                hiz,
+                wind,
                 group,
             });
         }

@@ -1093,7 +1093,7 @@ impl RenderPass for StoredExpandPass {
         };
         // The pools can be replaced when they grow: rebuilt only then.
         let held = vec![
-            visible.clone(),
+            visible,
             counters.clone(),
             instances,
             cells,
