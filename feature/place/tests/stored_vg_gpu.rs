@@ -294,7 +294,7 @@ impl<'a> Rig<'a> {
             }),
         );
         let class = |far: bool, near: bool| {
-            (u32::from(far) * CLASS_FAR | u32::from(near) * CLASS_NEAR) << 16
+            ((u32::from(far) * CLASS_FAR) | (u32::from(near) * CLASS_NEAR)) << 16
         };
         let listed = [
             StoredVisible {
@@ -407,12 +407,12 @@ impl<'a> Rig<'a> {
         let sections = upload(device, "sections", &sections);
 
         let eye = glam::Vec3::new(0.0, 2.0, 0.0);
-        let view = glam::Mat4::look_to_rh(
+        let view = glam::camera::rh::view::look_to_mat4(
             eye,
             glam::Vec3::new(1.0, 0.0, 1.0).normalize(),
             glam::Vec3::Y,
         );
-        let proj = glam::Mat4::perspective_infinite_reverse_rh(1.5, 1.0, 0.1);
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.5, 1.0, 0.1);
         let camera = helio_core::GpuCameraUniforms::new(
             view,
             proj,

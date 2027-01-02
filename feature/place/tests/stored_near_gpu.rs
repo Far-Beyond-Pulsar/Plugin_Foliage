@@ -128,8 +128,9 @@ fn run_in(
             PlacedInstance::upright(kind, [at + shift[0], shift[1], at + shift[2]], 0.0, 1.0)
         }),
     );
-    let class =
-        |far: bool, near: bool| (u32::from(far) * CLASS_FAR | u32::from(near) * CLASS_NEAR) << 16;
+    let class = |far: bool, near: bool| {
+        ((u32::from(far) * CLASS_FAR) | (u32::from(near) * CLASS_NEAR)) << 16
+    };
     let listed = [
         StoredVisible {
             instance: 0,
@@ -185,7 +186,7 @@ fn near_list_of(entries: &[u32]) -> Vec<u32> {
 
 /// The near stages over `layer`'s plants, the visible list `listed` with its `counters`, and the near list
 /// `near_list`.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments)]
 fn run_listed(
     device: &wgpu::Device,
     queue: &wgpu::Queue,

@@ -10,6 +10,8 @@
 //! time has to be divided by. Plants hidden behind terrain or other plants are not removed
 //! (the GPU's Hi-Z does that for terrain), so the counts are upper bounds on the listed set.
 
+#![expect(clippy::disallowed_methods)]
+
 use helio_foliage_api::{placed_instance, StoredFoliage};
 use serde_json::Value;
 

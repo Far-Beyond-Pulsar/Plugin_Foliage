@@ -362,7 +362,6 @@ pub fn reference_candidate(
 ///
 /// Heights are stored as f16 offsets from the centre of the tile's ground range (every
 /// candidate's ground, accepted or not), so the reference takes the same centre.
-#[expect(clippy::too_many_arguments)]
 pub fn place_tile_reference(
     uniforms: &PlaceUniforms,
     band: &GpuFoliageBand,

@@ -83,7 +83,6 @@ fn run_at(
 
 /// [`run_at`] over `plants` (type, x, z; None: the six of the other tests) with thinning by size under
 /// `thin_pixels` of width (0: off).
-#[allow(clippy::too_many_arguments)]
 fn run_scene(
     device: &wgpu::Device,
     queue: &wgpu::Queue,

@@ -1,7 +1,7 @@
 //! The grass cull (`foliage_cull.wgsl`) keeps what the wind bends into the view, on a software
 //! adapter. Skipped (it says so) where the machine has no software adapter.
 
-use glam::{Mat4, Vec3};
+use glam::Vec3;
 use helio_core::GpuCameraUniforms;
 use helio_frame_api::wind::{FRAME_BYTES, SNIPPET as WIND};
 use helio_pass_foliage_place::bands::{GpuFoliageBand, GpuFoliageBands};
@@ -142,7 +142,7 @@ fn drawn_from_outside(
         })
     };
     // Looking along -z with a right angle between the sides: the left one goes along x = z.
-    let view = Mat4::look_to_rh(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
+    let view = glam::camera::rh::view::look_to_mat4(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
     let proj = helio_core::depth::perspective(std::f32::consts::FRAC_PI_2, 1.0, 0.1);
     let vp = proj * view;
     let camera = GpuCameraUniforms::new(view, proj, Vec3::ZERO, 0.1, 1000.0, 0, [0.0; 2], vp);

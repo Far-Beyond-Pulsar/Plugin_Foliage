@@ -656,7 +656,7 @@ mod tests {
             assert!(ring.is_resident([3, z]));
             assert!(!ring.is_resident([-2, z]));
         }
-        assert_eq!(ring.resident_count(), (ACROSS * ACROSS) as u32);
+        assert_eq!(ring.resident_count(), (ACROSS * ACROSS));
     }
 
     #[test]

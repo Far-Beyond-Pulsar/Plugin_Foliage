@@ -1,5 +1,7 @@
 //! What a stored layer's file names, for packaging and for the editor's References view.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use std::collections::BTreeSet;
 use std::path::Path;
 

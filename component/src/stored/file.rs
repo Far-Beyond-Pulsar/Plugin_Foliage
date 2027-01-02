@@ -1,6 +1,8 @@
 //! A stored layer's file: decoded on a SceneDB worker and handed to the component. A dedicated server reads it
 //! too: it draws no plant, and they are in the way of its players.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use super::*;
 
 use helio_foliage_api::{StoredError, StoredFoliage, stored_content_key};
