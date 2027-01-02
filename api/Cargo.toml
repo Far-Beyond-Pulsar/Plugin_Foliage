@@ -33,6 +33,7 @@ glam = { workspace = true }
 
 [dev-dependencies]
 pulsar_fuzz = { workspace = true }
+proptest = { workspace = true }
 # The rows' WGSL twins (naga's layout).
 naga = { workspace = true, features = ["wgsl-in"] }
 

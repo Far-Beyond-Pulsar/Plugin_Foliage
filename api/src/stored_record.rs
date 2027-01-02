@@ -375,6 +375,7 @@ pub fn placed_instance(
 mod tests {
     use super::*;
     use crate::{StoredFoliage, StoredType};
+    use proptest::prelude::*;
 
     /// `placed` through a layer and back.
     fn stored(placed: PlacedInstance) -> (StoredForm, PlacedInstance) {
@@ -409,24 +410,6 @@ mod tests {
             (0..13)
                 .map(move |k| Quat::from_axis_angle(axis, k as f32 / 12.0 * std::f32::consts::PI))
         })
-    }
-
-    #[test]
-    fn every_rotation_comes_back() {
-        for (i, turn) in rotations().enumerate() {
-            let placed = PlacedInstance::new(0, [10.0, 3.0, 20.0], turn, Vec3::splat(1.3));
-            let (form, back) = stored(placed);
-            let within = if form == StoredForm::Free {
-                0.0003
-            } else {
-                0.012
-            };
-            assert!(
-                miss(&placed, &back) < within,
-                "{i} {form:?}: {}",
-                miss(&placed, &back)
-            );
-        }
     }
 
     #[test]
@@ -560,5 +543,86 @@ mod tests {
             (2, 16, 13)
         );
         assert_eq!(StoredFoliage::decode(&mixed.encode()).as_ref(), Ok(&mixed));
+    }
+
+    /// Any turn: about the vertical only, leaning within what one slot holds, or anywhere.
+    fn any_turn() -> impl Strategy<Value = Quat> {
+        use std::f32::consts::PI;
+        let tilt = MAX_TILT_DEGREES.to_radians();
+        prop_oneof![
+            (-PI..PI).prop_map(Quat::from_rotation_y),
+            (-PI..PI, -tilt..=tilt, -tilt..=tilt).prop_map(|(yaw, x, z)| Quat::from_euler(
+                EulerRot::YXZ,
+                yaw,
+                x,
+                z
+            )),
+            prop::array::uniform4(-1.0f32..1.0)
+                .prop_filter("too short to be a direction", |v| {
+                    v.iter().map(|x| x * x).sum::<f32>() > 0.01
+                })
+                .prop_map(|v| Quat::from_array(v).normalize()),
+        ]
+    }
+
+    /// Where a plant stands from the others (east, up, north), how it is turned and its scale.
+    fn any_plant() -> impl Strategy<Value = ([f64; 3], Quat, f32)> {
+        (
+            (-200.0f64..200.0, -1000.0f64..1000.0, -200.0f64..200.0).prop_map(<[f64; 3]>::from),
+            any_turn(),
+            0.1f32..16.0,
+        )
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        /// Position to half a step of the cell; turn and scale to what the plant's form holds.
+        #[test]
+        fn any_plants_position_and_rotation_come_back(
+            edge in 1.0f32..1024.0,
+            origin in (-100_000.0f64..100_000.0, -100_000.0f64..100_000.0),
+            plants in prop::collection::vec(any_plant(), 1..8),
+        ) {
+            let placed: Vec<_> = (0u16..)
+                .zip(&plants)
+                .map(|(variant, &([x, y, z], turn, scale))| PlacedInstance {
+                    variant,
+                    ..PlacedInstance::new(0, [origin.0 + x, y, origin.1 + z], turn, Vec3::splat(scale))
+                })
+                .collect();
+            let types = vec![StoredType {
+                radius: 2.0,
+                height: 5.0,
+                ..Default::default()
+            }];
+            let layer = StoredFoliage::build(edge, types, placed.clone());
+            let read = StoredFoliage::decode(&layer.encode()).unwrap();
+            prop_assert_eq!(&read, &layer);
+            prop_assert_eq!(read.plants(), placed.len());
+
+            let heights = placed.iter().map(|p| p.position[1]);
+            let span = heights.clone().fold(f64::MIN, f64::max) - heights.fold(f64::MAX, f64::min);
+            let across = f64::from(edge) * 0.5 / 65535.0 + 1.0e-6;
+            // Heights are counted from `f32` ends.
+            let up = span * 0.5 / 65535.0 + 2.0e-4;
+            for back in read.iter_placed() {
+                let index = usize::from(back.variant);
+                let (want, scale) = (&placed[index], plants[index].2);
+                for (axis, most) in [across, up, across].into_iter().enumerate() {
+                    let error = (back.position[axis] - want.position[axis]).abs();
+                    prop_assert!(error <= most, "axis {axis} off by {error}, allowed {most}");
+                }
+                let most = if want.form() == StoredForm::Free {
+                    // Axes in 1/32767 of the next power of two.
+                    2.0e-4 * scale + 1.0e-5
+                } else {
+                    // Two tilts in 127ths of 30 degrees and the scale in 1/2048, at a corner.
+                    3f32.sqrt() * (0.0043 * scale + 0.00025)
+                };
+                let error = miss(want, &back);
+                prop_assert!(error <= most, "{:?}: off by {error}, allowed {most}", want.form());
+            }
+        }
     }
 }

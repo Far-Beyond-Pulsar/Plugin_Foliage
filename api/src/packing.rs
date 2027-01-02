@@ -191,6 +191,7 @@ pub fn unpack_f16x2(packed: u32) -> [f32; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     #[test]
     fn unorm16_round_trips_every_code() {
@@ -258,21 +259,6 @@ mod tests {
     }
 
     #[test]
-    fn yaw_quantisation_error_stays_under_half_a_step() {
-        const STEP: f32 = std::f32::consts::TAU / 65536.0;
-        let mut worst = 0.0f32;
-        for i in 0..4096u32 {
-            let angle = i as f32 * (std::f32::consts::TAU / 4096.0);
-            let error = (unpack_yaw(pack_yaw(angle)) - angle).abs();
-            worst = worst.max(error.min((std::f32::consts::TAU - error).abs()));
-        }
-        assert!(
-            worst <= STEP * 0.5 + 1.0e-6,
-            "worst yaw error {worst} exceeds half a step"
-        );
-    }
-
-    #[test]
     fn f16_round_trips_exactly_representable_values() {
         // Every finite f16 decodes to an f32 that re-encodes to the same bits. This is
         // the property the placement determinism test leans on.
@@ -321,20 +307,6 @@ mod tests {
     }
 
     #[test]
-    fn f16_relative_error_is_within_binary16_precision() {
-        // Everything the type descriptor stores as f16 lives in this range: blade
-        // dimensions in metres, cosines, and LOD distances out to a few hundred metres.
-        for i in 1..20_000u32 {
-            let value = i as f32 * 0.0625;
-            let error = (f16_bits_to_f32(f32_to_f16_bits(value)) - value).abs();
-            assert!(
-                error <= value * 5.0e-4,
-                "f16 relative error {error} at {value} exceeds binary16 precision"
-            );
-        }
-    }
-
-    #[test]
     fn f16x2_packs_low_half_first() {
         let packed = pack_f16x2(1.0, 2.0);
         assert_eq!(
@@ -350,5 +322,37 @@ mod tests {
         assert_eq!(unpack_f16x2(packed), [1.0, 2.0]);
         assert_eq!(unpack_f16x2(pack_f16x2(0.0, 0.0)), [0.0, 0.0]);
         assert_eq!(unpack_f16x2(pack_f16x2(-3.5, 65504.0)), [-3.5, 65504.0]);
+    }
+
+    proptest! {
+        #[test]
+        fn unorm_comes_back_within_half_a_step(value in -2.0f32..3.0) {
+            let want = value.clamp(0.0, 1.0);
+            let fine = (unpack_unorm16(pack_unorm16(value)) - want).abs();
+            prop_assert!(fine <= 0.5 / 65535.0 + 2.0e-7, "unorm16 off by {fine}");
+            let coarse = (unpack_unorm8(pack_unorm8(value)) - want).abs();
+            prop_assert!(coarse <= 0.5 / 255.0 + 2.0e-7, "unorm8 off by {coarse}");
+        }
+
+        #[test]
+        fn yaw_comes_back_within_half_a_step(
+            radians in -2.0 * std::f32::consts::TAU..2.0 * std::f32::consts::TAU,
+        ) {
+            const TAU: f64 = std::f64::consts::TAU;
+            let around = (f64::from(unpack_yaw(pack_yaw(radians))) - f64::from(radians))
+                .rem_euclid(TAU);
+            let error = around.min(TAU - around);
+            prop_assert!(error <= 0.5 * TAU / 65536.0 + 3.0e-6, "yaw off by {error}");
+        }
+
+        /// Half a unit in the last place of binary16: relative for normal values, fixed below them.
+        #[test]
+        fn f16_comes_back_within_binary16_precision(
+            value in prop_oneof![-65504.0f32..=65504.0, -1.0e-3f32..1.0e-3],
+        ) {
+            let error = (f16_bits_to_f32(f32_to_f16_bits(value)) - value).abs();
+            let most = (value.abs() * 2.0f32.powi(-11)).max(2.0f32.powi(-25));
+            prop_assert!(error <= most, "f16 off by {error}");
+        }
     }
 }
