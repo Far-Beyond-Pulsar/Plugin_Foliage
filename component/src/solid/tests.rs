@@ -336,7 +336,9 @@ fn a_forest_of_millions() {
     time(
         "a line of 1 km over the trees",
         500,
-        Box::new(|i| drop(solids.raycast(&over(i)))),
+        Box::new(|i| {
+            solids.raycast(&over(i));
+        }),
     );
     let area = ColumnArea {
         min: [500.0; 2],
@@ -346,7 +348,9 @@ fn a_forest_of_millions() {
     time(
         "an NPC's tile",
         20,
-        Box::new(|_| drop(solids.footing(&area, &mut SolidColumns::default()))),
+        Box::new(|_| {
+            solids.footing(&area, &mut SolidColumns::default());
+        }),
     );
     let again = layer(&shapes(), &plants[1..]);
     let same = Arc::new(Layer::new(

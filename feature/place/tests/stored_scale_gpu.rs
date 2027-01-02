@@ -25,14 +25,16 @@
 //! Not measured: occlusion (no depth pyramid), far points, the near, Clade, virtual-geometry and
 //! shadow passes, drawing, and what SceneDB holds beside the component's arrays.
 
-#[allow(dead_code)]
+#![expect(clippy::disallowed_methods)]
+
+#[expect(dead_code)]
 mod common;
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use common::{read, upload};
-use glam::{Mat4, Vec3};
+use glam::Vec3;
 use helio_core::{CommandRecorder, GpuCameraUniforms};
 use helio_foliage_api::{
     StoredCell, StoredCounters, StoredFoliage, StoredInstance, StoredTypeAtlas, StoredTypeGeometry,
@@ -534,7 +536,7 @@ fn measure(device: &wgpu::Device, queue: &wgpu::Queue, loaded: &Loaded) {
         let (sin_yaw, cos_yaw) = station.yaw.sin_cos();
         let (sin_pitch, cos_pitch) = station.pitch.sin_cos();
         let forward = Vec3::new(sin_yaw * cos_pitch, sin_pitch, -cos_yaw * cos_pitch);
-        let view = Mat4::look_to_rh(station.eye, forward, Vec3::Y);
+        let view = glam::camera::rh::view::look_to_mat4(station.eye, forward, Vec3::Y);
         let proj = helio_core::depth::perspective(FOV_Y, VIEW.0 as f32 / VIEW.1 as f32, NEAR_PLANE);
         let camera = GpuCameraUniforms::new(
             view,

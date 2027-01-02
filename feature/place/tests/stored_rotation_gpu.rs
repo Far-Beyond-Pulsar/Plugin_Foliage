@@ -353,8 +353,8 @@ fn geometry(
     section.index_count = 30;
     let sections = upload(device, "sections", &[section]);
     let eye = Vec3::new(30.0, 0.0, 120.0);
-    let view = glam::Mat4::look_to_rh(eye, Vec3::NEG_Z, Vec3::Y);
-    let proj = glam::Mat4::perspective_infinite_reverse_rh(1.5, 1.0, 0.1);
+    let view = glam::camera::rh::view::look_to_mat4(eye, Vec3::NEG_Z, Vec3::Y);
+    let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.5, 1.0, 0.1);
     let camera = GpuCameraUniforms::new(view, proj, eye, 0.1, 1000.0, 0, [0.0; 2], proj * view);
     let cameras = upload(device, "cameras", &[camera, camera]);
     let buffers = StoredVgBuffers::with_jobs(device, MIN_INSTANCES, MIN_OBJECTS, MIN_JOBS);
@@ -538,8 +538,9 @@ fn culled(device: &wgpu::Device, queue: &wgpu::Queue, placed: Vec<PlacedInstance
     let (layout, stages) = &stages(device).cull;
     let scene = Scene::new(device, placed);
     let eye = Vec3::new(0.0, 2.0, 0.0);
-    let view = glam::Mat4::look_to_rh(eye, Vec3::new(1.0, 0.0, 1.0).normalize(), Vec3::Y);
-    let proj = glam::Mat4::perspective_infinite_reverse_rh(1.0, 1.0, 0.1);
+    let view =
+        glam::camera::rh::view::look_to_mat4(eye, Vec3::new(1.0, 0.0, 1.0).normalize(), Vec3::Y);
+    let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.0, 0.1);
     let camera = GpuCameraUniforms::new(view, proj, eye, 0.1, 1000.0, 0, [0.0; 2], proj * view);
     let cameras = upload(device, "cameras", &[camera, camera]);
     let uniforms = StoredCullUniforms {

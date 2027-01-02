@@ -331,8 +331,12 @@ impl Grove {
 
 fn camera(at: View) -> helio_core::GpuCameraUniforms {
     let turn = std::f32::consts::FRAC_PI_4 + at.yaw;
-    let view = glam::Mat4::look_to_rh(at.eye, Vec3::new(turn.sin(), 0.0, turn.cos()), Vec3::Y);
-    let proj = glam::Mat4::perspective_infinite_reverse_rh(1.5, 1.0, NEAR);
+    let view = glam::camera::rh::view::look_to_mat4(
+        at.eye,
+        Vec3::new(turn.sin(), 0.0, turn.cos()),
+        Vec3::Y,
+    );
+    let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.5, 1.0, NEAR);
     helio_core::GpuCameraUniforms::new(view, proj, at.eye, NEAR, 1000.0, 0, [0.0; 2], proj * view)
 }
 

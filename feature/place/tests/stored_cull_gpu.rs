@@ -198,12 +198,12 @@ fn cull(device: &wgpu::Device, queue: &wgpu::Queue, setup: &Setup) -> Outcome {
         }),
     );
     let eye = glam::Vec3::new(0.0, 2.0, 0.0);
-    let view = glam::Mat4::look_to_rh(
+    let view = glam::camera::rh::view::look_to_mat4(
         eye,
         glam::Vec3::new(1.0, 0.0, 1.0).normalize(),
         glam::Vec3::Y,
     );
-    let proj = glam::Mat4::perspective_infinite_reverse_rh(1.5, 1.0, NEAR);
+    let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.5, 1.0, NEAR);
     // The camera did not move: the last frame's view-projection is this frame's.
     let camera =
         helio_core::GpuCameraUniforms::new(view, proj, eye, NEAR, 1000.0, 0, [0.0; 2], proj * view);

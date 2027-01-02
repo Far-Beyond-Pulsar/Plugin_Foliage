@@ -1438,9 +1438,9 @@ mod tests {
     /// is dropped for its size only under a pixel.
     #[test]
     fn the_size_limits_are_under_a_pixel() {
-        assert!(PROXY_MAX_ERROR_PIXELS > 0.0 && PROXY_MAX_ERROR_PIXELS <= 1.0);
+        const { assert!(PROXY_MAX_ERROR_PIXELS > 0.0 && PROXY_MAX_ERROR_PIXELS <= 1.0) };
         assert!((0.0..=1.0).contains(&PLACEMENT_FLOOR_PIXELS));
-        assert!(PLACEMENT_GROWTH_PIXELS >= 0.0);
+        const { assert!(PLACEMENT_GROWTH_PIXELS >= 0.0) };
     }
 
     #[test]

@@ -886,7 +886,7 @@ mod tests {
         let _ = layer.pick_grid();
         let rays = 2_000;
         let layer = (&layer, vec![Some(tree_outline())]);
-        let mut time = |name: &str, ray: &dyn Fn(f32) -> (Vec3, Vec3)| {
+        let time = |name: &str, ray: &dyn Fn(f32) -> (Vec3, Vec3)| {
             let started = std::time::Instant::now();
             let mut hits = 0_u32;
             for k in 0..rays {
