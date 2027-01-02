@@ -434,8 +434,8 @@ impl RenderPass for StoredPointsPass {
         };
         let held = vec![
             ctx.camera.clone(),
-            visible.clone(),
-            counters.clone(),
+            visible,
+            counters,
             instances,
             cells,
             types,

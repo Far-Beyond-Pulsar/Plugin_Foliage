@@ -1169,7 +1169,7 @@ impl FoliagePlacePass {
             }
             return;
         };
-        let bound = [wind_handle.buffer.clone(), ctx.buffer(self.io.level_wind)];
+        let bound = [wind_handle.buffer, ctx.buffer(self.io.level_wind)];
         if self
             .wind_bind_group
             .as_ref()
@@ -2104,7 +2104,7 @@ impl RenderPass for FoliagePlacePass {
                         entry(2, self.interactors.as_entire_binding()),
                     ],
                 });
-                self.gather_bind_group = Some((source.clone(), group));
+                self.gather_bind_group = Some((source, group));
             }
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Foliage Interactors"),

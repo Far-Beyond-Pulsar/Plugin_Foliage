@@ -220,7 +220,7 @@ fn a_damaged_head_is_refused() {
         let read = decode_head(&flipped);
         assert!(!matches!(read, Ok(StoredHeadRead::Head(_))), "byte {at}");
     }
-    let mut other = file.clone();
+    let mut other = file;
     other[8] = 9;
     assert_eq!(StoredFoliage::decode(&other), Err(StoredError::Version(9)));
     assert_eq!(decode_head(b"nope"), Err(StoredError::NotStoredFoliage));
@@ -259,7 +259,7 @@ fn the_head_counts_the_plants_of_each_type() {
     assert_eq!(head.kind_counts, [250, 250]);
     assert_eq!(
         StoredFoliage::decode_counted(&file).map(|(_, counts)| counts),
-        Ok(head.kind_counts.clone())
+        Ok(head.kind_counts)
     );
     // The counts end where the padding before the cell table begins.
     let types: usize = forest

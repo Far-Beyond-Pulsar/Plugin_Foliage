@@ -117,6 +117,6 @@ mod tests {
         let buffer = LazyBuffer::new("test", 4096, wgpu::BufferUsages::STORAGE);
         assert_eq!(buffer.full_size(), 4096);
         assert!(buffer.get().is_none());
-        assert!(buffer.clone().get().is_none());
+        assert!(buffer.get().is_none());
     }
 }

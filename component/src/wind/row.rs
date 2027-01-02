@@ -49,7 +49,7 @@ mod tests {
         );
         let stormy = WindComponent {
             weathers: Some(glam::Vec3::new(0.0, 0.0, -10.0)),
-            ..wind.clone()
+            ..wind
         };
         let row = stormy.to_row();
         assert_eq!(row.direction_speed, [0.0, 0.0, -1.0, 10.0]);

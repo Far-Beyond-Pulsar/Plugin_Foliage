@@ -491,7 +491,6 @@ impl Render for FoliagePanel {
             });
 
         let new_volume = {
-            let state = state.clone();
             Button::new("foliage_new_volume")
                 .label(t!("LevelEditor.FoliagePanel.NewVolume"))
                 .small()
