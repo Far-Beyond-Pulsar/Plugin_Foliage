@@ -379,6 +379,7 @@ fn shape(
     (0..frames)
         .flat_map(|frame| {
             let out = run_listed(device, queue, &[(60.0, 1020.0)], Some(atlas), frame, None);
+            #[expect(clippy::needless_collect, reason = "`out` ends with this closure")]
             let owned: Vec<_> = (0..out.ids.len() as i32)
                 .filter(|&i| out.ids[i as usize] != 0)
                 .collect();

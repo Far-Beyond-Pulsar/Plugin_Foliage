@@ -389,8 +389,8 @@ fn follow(planes: Vec<Vec<Outline>>) -> Vec<Track> {
             }
         }
         let is_fork = |to: &usize| is_start || forks.contains(to);
-        let new = (0..next.len()).filter(is_fork).collect::<Vec<_>>();
-        open.extend(new.into_iter().filter_map(|to| {
+        let new = (0..next.len()).filter(is_fork);
+        open.extend(new.filter_map(|to| {
             Some(Track {
                 first: plane,
                 outlines: vec![next[to].take()?],
